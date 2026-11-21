@@ -61,10 +61,11 @@ var presetScriptFrame = regexp.MustCompile(`\(preset-hook\.js:([0-9]+):([0-9]+)\
 var presetDataHostSource string
 
 type presetDataHost struct {
-	Settings      json.RawMessage `json:"settings"`
-	Metadata      json.RawMessage `json:"metadata"`
-	MetadataLimit int             `json:"metadata_limit"`
-	Client        json.RawMessage `json:"-"`
+	Settings      json.RawMessage            `json:"settings"`
+	Metadata      json.RawMessage            `json:"metadata"`
+	MetadataLimit int                        `json:"metadata_limit"`
+	Client        json.RawMessage            `json:"-"`
+	ToolSelection *presetScriptToolSelection `json:"-"`
 }
 
 func runPresetScript(source string, input any, target any, deadline time.Time) error {
@@ -117,14 +118,17 @@ export function run(serialized) {
   const envelope = JSON.parse(serialized);
   const input = envelope.input;
   const metadata = envelope.host ? createPresetDataHost(envelope.host.settings, envelope.host.metadata, {}, envelope.host.metadata_limit) : null;
+  const serialize = result => {
+    const output = JSON.stringify({result, metadata: metadata ? metadata() : null});
+    if (typeof output !== 'string' || output.length > 8388608)
+      throw new TypeError('Invalid hook result');
+    return output;
+  };
   const result = (`+source+`)(input);
-  if (result && typeof result.then === 'function')
-    throw new TypeError('Asynchronous hooks are unsupported');
-  const output = JSON.stringify({result, metadata: metadata ? metadata() : null});
-  if (typeof output !== 'string' || output.length > 8388608)
-    throw new TypeError('Invalid hook result');
-  return output;
-}`)
+  return result && typeof result.then === 'function'
+    ? Promise.resolve(result).then(serialize) : serialize(result);
+}
+export function reject(value) { throw value; }`)
 	if err != nil || len(module.Requests()) != 0 {
 		return fmt.Errorf("preset script could not compile as an isolated function expression")
 	}
@@ -155,7 +159,37 @@ export function run(serialized) {
 	if err != nil {
 		return fmt.Errorf("preset script input conversion failed")
 	}
+	// Call drains local promise jobs under the same interrupt and memory budget.
+	// No event loop, timers, I/O, or state shared with another request is added.
+	unhandled := make(map[*moejs.Object]bool)
+	rejectionOverflow := false
+	runtime.SetPromiseRejectionTracker(func(value moejs.Value, operation moejs.PromiseRejectionOperation) {
+		if operation == moejs.PromiseRejectionHandle {
+			delete(unhandled, value.AsObject())
+		} else if len(unhandled) < 256 {
+			unhandled[value.AsObject()] = true
+		} else {
+			rejectionOverflow = true
+		}
+	})
+	defer runtime.SetPromiseRejectionTracker(nil)
 	result, err := runtime.Call(hook, argument)
+	if err == nil {
+		if state, value, promise := moejs.PromiseResult(result); promise {
+			switch state {
+			case moejs.PromiseFulfilled:
+				result = value
+			case moejs.PromiseRejected:
+				reject, hookErr := module.Hook("reject")
+				if hookErr != nil {
+					return fmt.Errorf("preset script rejection entry point is unavailable")
+				}
+				_, err = runtime.Call(reject, value)
+			default:
+				return fmt.Errorf("preset script returned an unresolved promise; external asynchronous APIs are unavailable")
+			}
+		}
+	}
 	if err != nil {
 		if errors.Is(err, executionTimeout) {
 			return fmt.Errorf("preset script execution exceeded its deadline")
@@ -187,6 +221,9 @@ export function run(serialized) {
 			}
 		}
 		return detail
+	}
+	if rejectionOverflow || len(unhandled) > 0 {
+		return fmt.Errorf("preset script left an unhandled promise rejection")
 	}
 	value, err := runtime.ToGo(result)
 	if err != nil {

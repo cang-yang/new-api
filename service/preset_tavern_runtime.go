@@ -373,7 +373,7 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	}, &result); err != nil {
 		return nil, nil, err
 	}
-	if err := applyPresetRequestChanges(before, result.Request, request); err != nil {
+	if err := applyPresetRequestChanges(before, result.Request, request, nil); err != nil {
 		return nil, nil, err
 	}
 	warnings := []string{"Tavern data scripts use request-local messages and variables; browser, persistence, external IO and autonomous generation are unavailable"}

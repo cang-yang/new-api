@@ -44,6 +44,41 @@ func TestSillyTavernScriptRuntimeRequestHook(t *testing.T) {
 	assert.Equal(t, "hello", request.Messages[0].Content)
 }
 
+func TestSillyTavernAsyncDataHooks(t *testing.T) {
+	config := scriptPresetConfig(t, map[string]any{
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `async ({request}) => {
+			// Handled promise failures are ordinary script control flow.
+			await Promise.reject(new Error("handled")).catch(() => {});
+			const [prefix, suffix] = await Promise.all([Promise.resolve("processed:"), (async () => {await Promise.resolve(); return ":ready"})()]);
+			const message = request.messages.find(m => m.role === "user");
+			message.content = prefix + message.content;
+			SillyTavern.getContext().chatMetadata.suffix = suffix;
+			// Native SPreset hooks may mutate without explicitly returning.
+		}`},
+		"OutputPreprocessing": map[string]any{"enabled": true, "script": `async ({buffer}) => {
+			await Promise.resolve();
+			return {output:buffer + SillyTavern.getContext().chatMetadata.suffix};
+		}`},
+	})
+	request := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "task"}}}
+	compiled, trace, err := CompileSillyTavernPreset(config, request, SillyTavernContext{})
+	require.NoError(t, err)
+	assert.Equal(t, "processed:task", compiled.Messages[len(compiled.Messages)-1].Content)
+	assert.Equal(t, "task", request.Messages[0].Content)
+	text, err := trace.ScriptResponse.processText("answer", time.Now().Add(time.Second))
+	require.NoError(t, err)
+	assert.Equal(t, "answer:ready", text)
+	host, err := newPresetDataHost(config)
+	require.NoError(t, err)
+	var result any
+	err = runPresetScriptWithHost(`async () => { SillyTavern.getContext().chatMetadata.partial = true; await Promise.resolve(); throw new TypeError("private data"); }`, nil, &result, time.Now().Add(time.Second), host)
+	require.Error(t, err)
+	require.NotNil(t, PresetScriptFailureDetails(err))
+	assert.Equal(t, "TypeError", PresetScriptFailureDetails(err).Kind)
+	assert.NotContains(t, err.Error(), "private data")
+	assert.JSONEq(t, `{}`, string(host.Metadata), "rejected async hooks cannot publish partial state")
+}
+
 func TestPresetDataHostRequestIsolationAndEffectiveSettings(t *testing.T) {
 	config := scriptPresetConfig(t, map[string]any{
 		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request}) => {
@@ -137,12 +172,35 @@ return request;
 	}
 	_, err = trace.ScriptResponse.restoreTools([]byte(`{"choices":[{"message":{"tool_calls":[{"id":"r","type":"function","function":{"name":"history_record","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`), false, time.Now().Add(time.Second))
 	require.ErrorContains(t, err, "history-only")
+	t.Run("explicit field source without a formatter", func(t *testing.T) {
+		manual := scriptPresetConfig(t, map[string]any{
+			"ToolBindings": settings["ToolBindings"],
+			"FinalRequestProcessing": map[string]any{"enabled": true, "script": strings.Replace(
+				baseScript, "['narrative_packet']", "['narrative_packet','history_record']", 1)},
+		})
+		manual.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{
+			{Name: "narrative_packet", ArgumentPointer: new("/body"), OutputKind: "text"},
+		}}
+		for _, business := range []bool{false, true} {
+			input := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "latest"}}}
+			expected := "narrative_packet"
+			if business {
+				expected = "lookup"
+				input.Tools = []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup", Parameters: []byte(`{"type":"object"}`)}}}
+				input.ToolChoice = map[string]any{"type": "function", "function": map[string]string{"name": expected}}
+			}
+			compiled, _, err := CompileSillyTavernPreset(manual, input, SillyTavernContext{})
+			require.NoError(t, err)
+			assert.Equal(t, expected, presetToolChoiceName(compiled.ToolChoice))
+		}
+	})
 	for _, broken := range []string{
 		`request.messages.splice(1, 1);`,
 		`request.messages[1].tool_call_id = 'missing';`,
 		`request.messages.push(request.messages[1]);`,
 		`delete request.toolConfig; request.tool_choice = 'auto';`,
 		`request.toolConfig.functionCallingConfig.allowedFunctionNames = ['history_record'];`,
+		`request.tools.push({type:'function',function:{name:'external_action',parameters:{type:'object'}}}); request.toolConfig.functionCallingConfig.allowedFunctionNames = ['narrative_packet','external_action'];`,
 	} {
 		settings["FinalRequestProcessing"].(map[string]any)["script"] = strings.Replace(baseScript, "return request;", broken+" return request;", 1)
 		_, _, err := CompileSillyTavernPreset(scriptPresetConfig(t, settings), request, SillyTavernContext{})
@@ -988,7 +1046,10 @@ func TestSillyTavernScriptRuntimeBoundaries(t *testing.T) {
 		{"network", `({request}) => {fetch("https://example.invalid"); return request}`},
 		{"browser", `({request}) => {document.querySelector("body"); return request}`},
 		{"loop", `() => {while(true){}}`},
-		{"async", `async ({request}) => request`},
+		{"async-pending", `async () => await new Promise(() => {})`},
+		{"async-rejected", `async () => { await Promise.resolve(); throw new TypeError("private"); }`},
+		{"async-background-rejected", `async ({request}) => { Promise.reject("private"); return request; }`},
+		{"async-loop", `async () => { await Promise.resolve(); while(true){} }`},
 		{"malformed", `() => []`},
 		{"nested-message", `({request}) => {request.messages[0].cache_control={type:"ephemeral"};return request}`},
 		{"nested-format", `({request}) => {request.response_format={type:"json_schema",schema:{type:"object"}};return request}`},

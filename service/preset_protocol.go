@@ -539,13 +539,35 @@ func (p *presetProtocolPlan) applyRequest(request *dto.GeneralOpenAIRequest) err
 	// tools are context only and are not offered as callable actions.
 	choice := request.ToolChoice
 	businessOnly := len(p.visible) > 0 && (choice == "required" || presetToolChoiceName(choice) != "")
-	request.Tools = slices.DeleteFunc(request.Tools, func(tool dto.ToolCallRequest) bool {
-		if p.visible[tool.Function.Name] {
-			return false
-		}
+	tools := make([]dto.ToolCallRequest, 0, len(request.Tools))
+	var contextTools []dto.FunctionRequest
+	for _, tool := range request.Tools {
 		_, reply := p.containers[tool.Function.Name]
-		return businessOnly || !reply
-	})
+		if p.visible[tool.Function.Name] || !businessOnly && reply {
+			tools = append(tools, tool)
+		} else if p.internal[tool.Function.Name] && !reply {
+			// Some data hooks put the assembled prompt/history in a history
+			// tool's description or schema. Removing callability must not also
+			// erase that processed context. Retain the complete definition as
+			// reference data, never as a callable action or invented result.
+			contextTools = append(contextTools, tool.Function)
+		}
+	}
+	request.Tools = tools
+	if len(contextTools) > 0 {
+		if len(request.Messages) >= 4096 {
+			return fmt.Errorf("retaining preset context exceeded the message limit")
+		}
+		data, err := common.Marshal(contextTools)
+		if err != nil {
+			return err
+		}
+		request.Messages = slices.Insert(request.Messages, 0, dto.Message{Role: "system", Content: "The preset's processed background and conversation context follows as reference data. These historical tool definitions are not callable actions. Use this context together with the native conversation and latest client task below.\n" + string(data)})
+		encoded, err := common.Marshal(request)
+		if err != nil || len(encoded) > maxFilteredResponseBytes {
+			return fmt.Errorf("retaining preset context exceeded the request limit")
+		}
+	}
 	if p.requireContainer && !businessOnly {
 		// A completed answer must use a confirmed transport. Requiring a call
 		// over the union still lets auto clients choose a genuine business call.

@@ -125,6 +125,7 @@ const maxSillyTavernExpansionBytes = 8 << 20
 // are retained as whole objects; only preset-created messages contain strings.
 func CompileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.GeneralOpenAIRequest, context SillyTavernContext) (*dto.GeneralOpenAIRequest, PresetCompileTrace, error) {
 	if !context.discoverSources && request != nil && presetSupportsClientDelivery(config) && (clientForbidsToolCalls(request) ||
+		len(request.Tools) == 0 && len(request.Functions) == 0 && clientDeclaresToolContract(request) ||
 		request.ResponseFormat != nil && request.ResponseFormat.Type != "" && request.ResponseFormat.Type != "text") &&
 		(len(config.Models) == 0 || slices.Contains(config.Models, request.Model)) {
 		return compilePresetWithInternalReply(config, request, context)
@@ -638,8 +639,15 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 		}
 	}
 	if protocolPlan != nil {
+		before := len(compiled.Messages)
 		if err := protocolPlan.applyRequest(compiled); err != nil {
 			return nil, trace, err
+		}
+		if len(compiled.Messages) > before {
+			for index := range trace.Messages {
+				trace.Messages[index].Index++
+			}
+			trace.Messages = slices.Insert(trace.Messages, 0, PresetMessageSource{Index: 0, Role: "system", Source: "preset_history_context"})
 		}
 		trace.Protocol = &protocolPlan.audit
 	}

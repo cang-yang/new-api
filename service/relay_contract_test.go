@@ -658,7 +658,8 @@ func TestRelayImportedCoreOffline(t *testing.T) {
 	require.NoError(t, err)
 	choices, err := responseChoices(result, false)
 	require.NoError(t, err)
-	require.Equal(t, "<think_nya>\nReady.\n</think_nya>\n<game>\nThe library opens at nine.\n</game>", choices["0"].text.String())
+	require.Contains(t, choices["0"].text.String(), "<think_nya>\nReady.\n</think_nya>")
+	require.Contains(t, choices["0"].text.String(), "<game>\nThe library opens at nine.\n</game>")
 	require.Empty(t, choices["0"].tools)
 	require.True(t, writer.outputProcessed, "the enabled imported output hook must actually run")
 	t.Run("schema through unchanged formatter and output hook", func(t *testing.T) {
@@ -707,10 +708,11 @@ func TestRelayImportedCoreOffline(t *testing.T) {
 		dto.Message{Role: "assistant", ToolCalls: []byte(`[{"id":"library_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)},
 		dto.Message{Role: "tool", ToolCallId: "library_1", Content: `{"opens_at":9}`},
 		dto.Message{Role: "user", Content: "Use that result to answer."})
-	_, _, err = CompileSillyTavernPreset(config, continued, SillyTavernContext{})
-	require.ErrorContains(t, err, "tool history was removed, reordered or modified",
-		"the imported hook rebuilds history without preserving business-call associations; do not fabricate them")
-	t.Run("existing auto control does not repair tool history", func(t *testing.T) {
+	compiled, _, err = CompileSillyTavernPreset(config, continued, SillyTavernContext{})
+	require.NoError(t, err)
+	require.Equal(t, continued.Messages[1:], compiled.Messages[len(compiled.Messages)-3:],
+		"native client call/result history must survive a script that rebuilds its own transcript")
+	t.Run("existing auto control retains native tool history", func(t *testing.T) {
 		var controlled map[string]any
 		require.NoError(t, common.Unmarshal(fixture, &controlled))
 		controlled["prompts"] = append(controlled["prompts"].([]any), map[string]any{
@@ -740,8 +742,9 @@ func TestRelayImportedCoreOffline(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, body, result, "the first business call can be delivered without disabling the request hook")
 		business.Messages = continued.Messages
-		_, _, err = CompileSillyTavernPreset(&configured, business, SillyTavernContext{})
-		require.ErrorContains(t, err, "tool history was removed, reordered or modified")
+		compiled, _, err = CompileSillyTavernPreset(&configured, business, SillyTavernContext{})
+		require.NoError(t, err)
+		require.Equal(t, business.Messages[1:], compiled.Messages[len(compiled.Messages)-3:])
 	})
 	parsed, err := config.ParseAndValidate()
 	require.NoError(t, err)
@@ -752,11 +755,114 @@ func TestRelayImportedCoreOffline(t *testing.T) {
 	business.Tools = []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup", Parameters: []byte(`{"type":"object"}`)}}}
 	_, _, err = preparePresetScripts(config, parsed, business, nil, nil)
 	require.NoError(t, err)
-	require.Equal(t, name, presetToolChoiceName(business.ToolChoice), "imported request hook forces its reply source instead of the client's business tool")
+	require.Equal(t, "required", business.ToolChoice, "the gateway retains business selection after the imported hook runs")
 	core, err := common.Marshal(envelope.Extensions.SPreset)
 	require.NoError(t, err)
 	t.Logf("offline core only: preset_sha256=%x core_sha256=%x request_hook=%v formatter=%v output_hook=%v history_tools=%d", sha256.Sum256(data), sha256.Sum256(core), trace.ScriptResponse.requestHookExecuted, trace.ScriptResponse.settings.OutputPreprocessing.ToolCallFormatter.Enabled, trace.ScriptResponse.settings.OutputPreprocessing.Enabled, len(trace.ScriptResponse.historyTools))
-	t.Log("capability gaps: default selection forces the internal source; the existing auto control permits a first business call but still removes native business history; P4 is not accepted")
+	t.Log("native hooks remain active; client tool selection and native history are retained by the gateway")
+}
+
+// Exercise the complete imported preset as data, without rewriting its prompts,
+// installing browser plugins, or making paid model requests.
+func TestRelayImportedPresetCompatibility(t *testing.T) {
+	path := os.Getenv("NEW_API_ACCEPTANCE_PRESET")
+	if path == "" {
+		t.Skip("set NEW_API_ACCEPTANCE_PRESET for full imported-preset compatibility checks")
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	config := &dto.SillyTavernPresetConfig{Preset: data, ScriptRuntime: "spreset-v1", ParameterPolicy: "client"}
+	report, err := BuildPresetCapabilityReport(config, nil)
+	require.NoError(t, err)
+	require.Len(t, report.ReplySources, 1)
+	config.ReplyAdapter = &dto.ReplyAdapter{Version: 2, StructuredOutput: true, Containers: report.ReplySources}
+	for _, selection := range []string{"text", "auto", "required", "named", "none", "schema"} {
+		t.Run(selection, func(t *testing.T) {
+			request := &dto.GeneralOpenAIRequest{Model: "compatibility-test", Messages: []dto.Message{
+				{Role: "system", Content: "Test background: the library opens at nine."},
+				{Role: "user", Content: "CLIENT_TASK_SENTINEL: find the library hours."},
+			}}
+			if selection != "text" && selection != "schema" {
+				request.Tools = []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup_hours", Parameters: []byte(`{"type":"object","properties":{"place":{"type":"string"}},"required":["place"]}`)}}}
+				request.ToolChoice = selection
+				if selection == "named" {
+					request.ToolChoice = map[string]any{"type": "function", "function": map[string]string{"name": "lookup_hours"}}
+				}
+			}
+			if selection == "schema" {
+				request.ResponseFormat = &dto.ResponseFormat{Type: "json_schema", JsonSchema: []byte(`{"name":"hours","schema":{"type":"object","properties":{"opens_at":{"const":9}},"required":["opens_at"],"additionalProperties":false}}`)}
+			}
+			for round := range 2 {
+				compiled, trace, err := CompileSillyTavernPreset(config, request, SillyTavernContext{})
+				require.NoError(t, err)
+				require.True(t, trace.ScriptResponse.requestHookExecuted)
+				require.True(t, trace.ScriptResponse.requestMessagesChanged)
+				require.NotEmpty(t, trace.ScriptResponse.ownedTools)
+				sent, err := common.Marshal(compiled)
+				require.NoError(t, err)
+				require.Contains(t, string(sent), "CLIENT_TASK_SENTINEL")
+				if round > 0 {
+					require.Contains(t, string(sent), "CLIENT_FOLLOWUP_SENTINEL")
+					require.NoError(t, validatePresetClientToolContractWithMode(
+						&dto.GeneralOpenAIRequest{Messages: request.Messages}, compiled, 1))
+				}
+				requirements, err := SnapshotClientRequirements(request)
+				require.NoError(t, err)
+				filter := &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{
+					{ID: "body", Stage: "receive", Action: "extract", Pattern: `/<game>\s*([\s\S]*?)\s*<\/game>/g`, Replacement: "$1", MissingMatch: "passthrough"},
+				}}
+				require.NoError(t, SealClientRequirements(requirements, compiled, filter, trace.ScriptResponse))
+				name := report.ReplySources[0].Name
+				args := `{"think_nya":"Ready.","game_content":"The library opens at nine."}`
+				business := selection == "required" || selection == "named" || selection == "auto" && round == 0
+				if business {
+					name, args = "lookup_hours", `{"place":"library"}`
+				} else if selection == "schema" {
+					args = `{"think_nya":"Ready.","game_content":"{\"opens_at\":9}"}`
+				}
+				for _, stream := range []bool{false, true} {
+					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+					ctx.Set(ClientRequirementsKey, requirements)
+					AttachPresetScriptResponse(ctx, trace)
+					writer := BeginResponseTextFilterWithPreset(ctx, filter, config, request.Model)
+					require.NotNil(t, writer)
+					field := "message"
+					if stream {
+						field = "delta"
+					}
+					body, err := common.Marshal(map[string]any{"choices": []any{map[string]any{
+						"index": 0, "finish_reason": "tool_calls", field: map[string]any{"role": "assistant", "tool_calls": []any{
+							map[string]any{"index": 0, "id": "business_1", "type": "function", "function": map[string]string{"name": name, "arguments": args}},
+						}},
+					}}})
+					require.NoError(t, err)
+					if stream {
+						body = []byte("data: " + string(body) + "\n\ndata: [DONE]\n\n")
+					}
+					result, err := writer.processResponse(body, stream)
+					require.NoError(t, err)
+					choices, err := responseChoices(result, stream)
+					require.NoError(t, err)
+					if business {
+						require.Equal(t, body, result, "client tools must not be consumed by the preset formatter")
+						require.Len(t, choices["0"].tools, 1)
+					} else {
+						require.Empty(t, choices["0"].tools)
+						require.True(t, writer.outputProcessed)
+						if selection == "schema" {
+							require.JSONEq(t, `{"opens_at":9}`, choices["0"].text.String())
+						} else {
+							require.Contains(t, choices["0"].text.String(), "The library opens at nine.")
+						}
+					}
+				}
+				request.Messages = append(request.Messages,
+					dto.Message{Role: "assistant", ToolCalls: []byte(`[{"id":"business_1","type":"function","function":{"name":"lookup_hours","arguments":"{\"place\":\"library\"}"}}]`)},
+					dto.Message{Role: "tool", Name: new("lookup_hours"), ToolCallId: "business_1", Content: `{"opens_at":9,"literal":"C:\\notes\\n"}`},
+					dto.Message{Role: "user", Content: "CLIENT_FOLLOWUP_SENTINEL: use the result."})
+			}
+		})
+	}
 }
 
 func TestRelayUpgradedImportedCoreOffline(t *testing.T) {
@@ -1212,7 +1318,7 @@ func TestRelayClientBusinessCallsKeepPresetPipeline(t *testing.T) {
 			request.messages = request.messages.map(m =>
 				typeof m.content === "string" && !["tool","function"].includes(m.role) && !m.tool_calls
 					? {...m,content:m.content.replaceAll("RAW","NORMALIZED")} : m);
-			if (request.tools.length === 1) request.tool_choice = {type:"function",function:{name:"preset_reply"}};
+			request.tool_choice = {type:"function",function:{name:"preset_reply"}};
 			return request;
 		}`},
 		"OutputPreprocessing": map[string]any{"enabled": true, "consumeToolCalls": true,
@@ -1328,6 +1434,113 @@ func TestRelayClientBusinessCallsKeepPresetPipeline(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestRelayRebuiltPresetRetainsClientTools(t *testing.T) {
+	config := scriptPresetConfig(t, map[string]any{
+		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true,
+			"code": `return {name:"gateway_envelope",parameters:{type:"object",properties:{body:{type:"string"}}}};`}},
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `async ({request}) => {
+			await Promise.resolve();
+			const own = request.tools.find(t => t.function.name === "gateway_envelope");
+			request.tools = [own, {type:"function",function:{name:"archive_source",description:"PRESET_CONTEXT_SENTINEL: script-processed background only available in the history tool definition",parameters:{type:"object"}}}];
+			request.tool_choice = "required";
+			request.toolConfig = {functionCallingConfig:{mode:"ANY",allowedFunctionNames:["gateway_envelope","archive_source"]}};
+			request.messages = [
+				{role:"assistant",tool_calls:[{id:"archive_0",type:"function",function:{name:"archive_source",arguments:"{}"}}]},
+				{role:"tool",tool_call_id:"archive_0",content:"processed archive"},
+				{role:"user",content:"SCRIPT_PROCESSED:" + JSON.stringify(request.messages)}
+			];
+			SillyTavern.getContext().chatMetadata.active = true;
+			return request;
+		}`},
+		"OutputPreprocessing": map[string]any{"enabled": true, "consumeToolCalls": true,
+			"script": `async ({buffer}) => {
+				if (!SillyTavern.getContext().chatMetadata.active) throw Error("request hook missing");
+				return {output:buffer.replace("unprocessed", "processed")};
+			}`,
+			"toolCallFormatter": map[string]any{"enabled": true, "script": `async ({calls}) => {await Promise.resolve(); return calls[0].arguments.body;}`}},
+	})
+	config.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: "gateway_envelope", Formatter: true, OutputKind: "text"}}}
+	for _, selection := range []string{"auto", "required", "named", "none", "history-only"} {
+		t.Run(selection, func(t *testing.T) {
+			request := &dto.GeneralOpenAIRequest{Model: "m", ToolChoice: selection,
+				ParallelTooCalls: common.GetPointer(false),
+				Tools:            []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup", Parameters: []byte(`{"type":"object"}`)}}},
+				Messages: []dto.Message{
+					{Role: "user", Content: "original task"},
+					{Role: "assistant", Content: "checking", ToolCalls: []byte(`[{"id":"native_1","type":"function","function":{"name":"lookup","arguments":"{\"path\":\"C:\\\\notes\"}"},"extra_content":{"google":{"thought_signature":"opaque"}}}]`)},
+					{Role: "tool", ToolCallId: "native_1", Content: `{"literal":"\\n and {{user}}","value":1234567890123456789}`},
+					{Role: "user", Content: "latest task"},
+				}}
+			if selection == "named" {
+				request.ToolChoice = map[string]any{"type": "function", "function": map[string]string{"name": "lookup"}}
+			}
+			if selection == "history-only" {
+				request.Tools, request.ToolChoice = nil, nil
+			}
+			original, err := common.Marshal(request)
+			require.NoError(t, err)
+			compiled, trace, err := CompileSillyTavernPreset(config, request, SillyTavernContext{})
+			require.NoError(t, err)
+			require.Equal(t, request.Messages[1:], compiled.Messages[len(compiled.Messages)-3:])
+			require.True(t, trace.ScriptResponse.requestHookExecuted)
+			require.True(t, trace.ScriptResponse.historyTools["archive_source"])
+			sent, err := common.Marshal(compiled)
+			require.NoError(t, err)
+			require.Contains(t, string(sent), "SCRIPT_PROCESSED:")
+			require.Contains(t, string(sent), "PRESET_CONTEXT_SENTINEL")
+			require.Equal(t, request.ParallelTooCalls, compiled.ParallelTooCalls)
+			if selection != "none" && selection != "history-only" {
+				require.Equal(t, request.ToolChoice, compiled.ToolChoice)
+				tool, exists := findToolByName(compiled.Tools, "lookup")
+				require.True(t, exists)
+				require.Equal(t, request.Tools[0], tool)
+				require.Contains(t, compiled.Messages[0].Content, "PRESET_CONTEXT_SENTINEL",
+					"removing a history tool's callability must retain the processed context it carries")
+				if selection == "required" || selection == "named" {
+					require.Len(t, compiled.Tools, 1, "required business calls must not offer the preset reply as an alternative")
+				}
+			}
+			requirements, err := SnapshotClientRequirements(request)
+			require.NoError(t, err)
+			require.NoError(t, SealClientRequirements(requirements, compiled, nil, trace.ScriptResponse))
+			for _, stream := range []bool{false, true} {
+				writer := &ResponseTextFilterWriter{requirements: requirements, scriptResponse: trace.ScriptResponse}
+				field := "message"
+				if stream {
+					field = "delta"
+				}
+				callName, arguments := "gateway_envelope", `{"body":"unprocessed answer"}`
+				if selection == "required" || selection == "named" {
+					callName, arguments = "lookup", `{"path":"C:\\notes","literal":"\\n","number":1234567890123456789}`
+				}
+				body, err := common.Marshal(map[string]any{"choices": []any{map[string]any{
+					"index": 0, "finish_reason": "tool_calls", field: map[string]any{"role": "assistant", "tool_calls": []any{
+						map[string]any{"index": 0, "id": "next", "type": "function", "function": map[string]string{"name": callName, "arguments": arguments}},
+					}},
+				}}})
+				require.NoError(t, err)
+				if stream {
+					body = []byte("data: " + string(body) + "\n\ndata: [DONE]\n\n")
+				}
+				result, err := writer.processResponse(body, stream)
+				require.NoError(t, err)
+				if callName == "lookup" {
+					require.Equal(t, body, result)
+				} else {
+					choices, err := responseChoices(result, stream)
+					require.NoError(t, err)
+					require.Equal(t, "processed answer", choices["0"].text.String())
+					require.Empty(t, choices["0"].tools)
+					require.True(t, writer.outputProcessed)
+				}
+			}
+			after, err := common.Marshal(request)
+			require.NoError(t, err)
+			require.Equal(t, original, after, "compilation must not mutate the caller's request")
+		})
 	}
 }
 

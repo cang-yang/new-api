@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -19,6 +20,14 @@ import (
 type presetScriptHook struct {
 	Enabled bool   `json:"enabled"`
 	Script  string `json:"script"`
+}
+
+// A preset may choose its reply transport, but not replace client business
+// controls. Keep this authority on the host, outside the script's JSON data.
+type presetScriptToolSelection struct {
+	ClientTools  bool
+	ClientChoice any
+	ReplySources map[string]dto.ReplyContainer
 }
 
 // SPreset is an adapter for a plugin configuration contract, not a preset name.
@@ -120,10 +129,13 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		return nil, nil, err
 	}
 	// The compiler supplies the effective client history before preset assembly.
-	// This separate view is for cooperating hooks; it never restores messages
-	// that a hook dropped or silently changes the final upstream request.
+	// Keep an immutable view for cooperating hooks and protocol reconciliation;
+	// script mutations must not also change the original client contract.
 	if clientRequest == nil {
-		clientRequest = request
+		clientRequest, err = cloneGeneralRequest(request)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	host.Client, err = common.Marshal(map[string]any{
 		"messages": clientRequest.Messages, "tools": clientRequest.Tools, "tool_choice": clientRequest.ToolChoice,
@@ -179,6 +191,19 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 	if err != nil {
 		return nil, nil, err
 	}
+	hasReplyTransport := len(response.replySources) > 0 || config.ReplyAdapter != nil && len(config.ReplyAdapter.Containers) > 0
+	if hasReplyTransport && (config.ToolText == nil || !config.ToolText.Enabled) {
+		host.ToolSelection = &presetScriptToolSelection{
+			ClientTools:  len(clientRequest.Tools) > 0 && !clientForbidsToolCalls(clientRequest),
+			ClientChoice: clientRequest.ToolChoice,
+			ReplySources: maps.Clone(response.replySources),
+		}
+		if config.ReplyAdapter != nil {
+			for _, source := range config.ReplyAdapter.Containers {
+				host.ToolSelection.ReplySources[source.Name] = source
+			}
+		}
+	}
 	if settings.FinalRequestProcessing.Enabled {
 		if err := applyPresetRequestScriptWithHost(settings.FinalRequestProcessing.Script, request, deadline, host); err != nil {
 			return nil, nil, err
@@ -186,6 +211,23 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		response.requestHookExecuted = true
 	}
 	response.requestInputMessages = len(beforeScript.Messages)
+	var warnings []string
+	if host.ToolSelection != nil {
+		// A reply formatter authorizes a private transport, not ownership of
+		// the client's business-tool selection or native call/result records.
+		// Reconcile before ownership classification and contract validation.
+		restored, err := reconcilePresetClientTools(clientRequest, request)
+		if err != nil {
+			return nil, nil, err
+		}
+		if restored {
+			encoded, err := common.Marshal(request)
+			if err != nil || len(encoded) > maxFilteredResponseBytes || len(request.Messages) > 4096 {
+				return nil, nil, fmt.Errorf("retaining client tool conversation exceeded the request limit")
+			}
+			warnings = append(warnings, "Client tool controls and native conversation were retained after preset processing")
+		}
+	}
 	response.requestOutputMessages = len(request.Messages)
 	response.requestMessagesChanged = !samePresetValue(beforeScript.Messages, request.Messages)
 	if err := validatePresetScriptTools(request.Tools, clientTools, response.ownedTools); err != nil {
@@ -214,7 +256,7 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		source.SourceFingerprintVersion = 2
 		response.replySources[name] = source
 	}
-	warnings := []string{"SPreset data hooks run in an isolated server runtime; browser APIs, remote scripts, tool actions and log uploads are not executed"}
+	warnings = append(warnings, "SPreset data hooks run in an isolated server runtime; browser APIs, remote scripts, tool actions and log uploads are not executed")
 	// Do not pretend that other enabled plugin features are supported.
 	var raw struct {
 		Extensions struct {
@@ -258,6 +300,101 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		}
 	}
 	return response, warnings, nil
+}
+
+// reconcilePresetClientTools keeps client-owned protocol data out of the
+// preset's delivery policy. It uses only this request, never stored chat state,
+// inferred tool results, or a second generation that bypasses the preset.
+func reconcilePresetClientTools(client, compiled *dto.GeneralOpenAIRequest) (bool, error) {
+	if client == nil {
+		return false, nil
+	}
+	changed := false
+	if len(client.Tools) > 0 && !clientForbidsToolCalls(client) {
+		changed = true
+		compiled.ToolChoice = client.ToolChoice
+		tools := make([]dto.ToolCallRequest, 0, len(compiled.Tools)+len(client.Tools))
+		present := map[string]bool{}
+		for _, tool := range compiled.Tools {
+			original, exists := findToolByName(client.Tools, tool.Function.Name)
+			if exists {
+				tool = original
+				if present[tool.Function.Name] {
+					return false, fmt.Errorf("preset returned duplicate client tool definitions")
+				}
+				present[tool.Function.Name] = true
+			}
+			tools = append(tools, tool)
+		}
+		for _, tool := range client.Tools {
+			if !present[tool.Function.Name] {
+				tools = append(tools, tool)
+			}
+		}
+		compiled.Tools = tools
+		choice := client.ToolChoice
+		if choice == nil {
+			choice = "auto"
+		}
+		selection, err := common.Marshal(choice)
+		if err != nil {
+			return false, err
+		}
+		compiled.Messages = append(compiled.Messages, dto.Message{Role: "system", Content: "The client's business tool selection takes precedence over the preset's private reply selection. Client tool_choice: " + string(selection) + ". Required or named selection must call a client business tool, never the preset reply transport. Auto selection may call a business tool or deliver a completed answer through the preset reply transport. Do not invent business tool results."})
+	}
+
+	first := slices.IndexFunc(client.Messages, clientToolConversationMessage)
+	if first < 0 {
+		return changed, nil
+	}
+	// Cooperative hooks retain the transcript in place. A hook that rebuilds
+	// all messages can encode it as plain text, but that is not native history.
+	// Retain the exact client suffix once, with its chronological text and IDs.
+	tail := client.Messages[first:]
+	remaining := compiled.Messages
+	intact := true
+	for _, message := range tail {
+		if !clientToolConversationMessage(message) {
+			continue
+		}
+		index := slices.IndexFunc(remaining, func(candidate dto.Message) bool {
+			return samePresetValue(message, candidate)
+		})
+		if index < 0 {
+			intact = false
+			break
+		}
+		remaining = remaining[index+1:]
+	}
+	if intact {
+		return changed, nil
+	}
+	ids := map[string]bool{}
+	for _, message := range tail {
+		if message.ToolCallId != "" {
+			ids[message.ToolCallId] = true
+		}
+		for _, call := range parsePresetProtocolToolCalls(message.ToolCalls) {
+			ids[call.ID] = true
+		}
+	}
+	kept := make([]dto.Message, 0, len(compiled.Messages)+len(tail)+1)
+	for _, message := range compiled.Messages {
+		claimsID := message.ToolCallId != "" && ids[message.ToolCallId]
+		for _, call := range parsePresetProtocolToolCalls(message.ToolCalls) {
+			claimsID = claimsID || ids[call.ID]
+		}
+		if !claimsID {
+			kept = append(kept, message)
+		}
+	}
+	kept = append(kept, dto.Message{Role: "system", Content: "The following is the client's native tool conversation for the current request. Preserve its tool results and follow the latest client task. The preset's private reply transport is for completed answers only; it must not replace a required client business tool call."})
+	kept = append(kept, tail...)
+	if len(kept) > 4096 {
+		return false, fmt.Errorf("retaining client tool conversation exceeded the message limit")
+	}
+	compiled.Messages = kept
+	return true, nil
 }
 
 func validatePresetScriptTools(tools, clientTools []dto.ToolCallRequest, owned map[string]bool) error {
@@ -439,7 +576,7 @@ func applyPresetRequestScriptWithHost(script string, request *dto.GeneralOpenAIR
 	}
 	var after map[string]json.RawMessage
 	source := strings.TrimRight(strings.TrimSpace(script), "; \r\n\t")
-	source = "input => { if (input.client) freezePresetDataView(input.client); if (input.preset) freezePresetDataView(input.preset); const result = (" + source + ")(input); return result === undefined ? input.request : result; }"
+	source = "input => { if (input.client) freezePresetDataView(input.client); if (input.preset) freezePresetDataView(input.preset); const result = (" + source + ")(input); const requestResult = value => value === undefined ? input.request : value; return result && typeof result.then === 'function' ? Promise.resolve(result).then(requestResult) : requestResult(result); }"
 	var client, preset json.RawMessage
 	if host != nil {
 		client = host.Client
@@ -455,10 +592,14 @@ func applyPresetRequestScriptWithHost(script string, request *dto.GeneralOpenAIR
 	if err != nil {
 		return presetScriptHookError("FinalRequestProcessing", err)
 	}
-	return applyPresetRequestChanges(encoded, after, request)
+	var selection *presetScriptToolSelection
+	if host != nil {
+		selection = host.ToolSelection
+	}
+	return applyPresetRequestChanges(encoded, after, request, selection)
 }
 
-func applyPresetRequestChanges(encoded []byte, after map[string]json.RawMessage, request *dto.GeneralOpenAIRequest) error {
+func applyPresetRequestChanges(encoded []byte, after map[string]json.RawMessage, request *dto.GeneralOpenAIRequest, selection *presetScriptToolSelection) error {
 	var before map[string]json.RawMessage
 	if err := common.Unmarshal(encoded, &before); err != nil {
 		return err
@@ -498,8 +639,46 @@ func applyPresetRequestChanges(encoded []byte, after map[string]json.RawMessage,
 				}
 				seen[name] = true
 			}
-			if mode == "ANY" && len(names) == 1 {
+			if selection != nil && selection.ClientTools {
+				// The client owns current business selection. The checked
+				// provider hint may not restrict it to private preset tools.
+				if selection.ClientChoice == nil {
+					delete(after, "tool_choice")
+				} else {
+					after["tool_choice"], err = common.Marshal(selection.ClientChoice)
+					if err != nil {
+						return err
+					}
+				}
+			} else if mode == "ANY" && len(names) == 1 {
 				after["tool_choice"], _ = common.Marshal(map[string]any{"type": "function", "function": map[string]string{"name": names[0]}})
+			} else if mode == "ANY" && selection != nil && len(selection.ReplySources) == 1 {
+				// A provider hint can allow both a reply source and synthetic
+				// history tools. History is context, not an executable action.
+				// Narrow to the single registered reply only when every other
+				// allowed name is used in the script's history. Full history
+				// and ownership validation still follows before admission.
+				var messages []dto.Message
+				if common.Unmarshal(after["messages"], &messages) != nil {
+					return fmt.Errorf("FinalRequestProcessing returned invalid request fields")
+				}
+				historyNames := map[string]bool{}
+				for _, message := range messages {
+					for _, call := range parsePresetProtocolToolCalls(message.ToolCalls) {
+						historyNames[call.Function.Name] = true
+					}
+				}
+				for name := range selection.ReplySources {
+					if !seen[name] {
+						return fmt.Errorf("FinalRequestProcessing toolConfig excludes the preset reply source")
+					}
+					for _, allowed := range names {
+						if allowed != name && !historyNames[allowed] {
+							return fmt.Errorf("FinalRequestProcessing restricted toolConfig contains an unsupported action")
+						}
+					}
+					after["tool_choice"], _ = common.Marshal(map[string]any{"type": "function", "function": map[string]string{"name": name}})
+				}
 			} else if mode != "NONE" && len(names) != len(tools) {
 				return fmt.Errorf("FinalRequestProcessing restricted toolConfig cannot be represented without changing tool selection")
 			}
