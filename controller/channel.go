@@ -540,9 +540,12 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 	}
 	if isAdd || channel.OtherSettings != "" {
-		// Saving publishes the submitted configuration directly. Static checks
-		// run before any writes, without executing scripts or calling a model.
+		// Validate before publishing. The cached, bounded source probe runs
+		// outside database write locks and never calls an upstream model.
 		if err := validateAdaptationCandidate(channel); err != nil {
+			return err
+		}
+		if err := service.ValidatePresetReplySources(channel.GetOtherSettings().SillyTavernPreset); err != nil {
 			return err
 		}
 	}

@@ -260,6 +260,30 @@ func BuildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *d
 	return clonePresetCapabilityReport(report)
 }
 
+// ValidatePresetReplySources runs the existing bounded, cached discovery before
+// a management write. It must not be called while holding a database write lock.
+// Runtime compilation still validates request-dependent tools independently.
+func ValidatePresetReplySources(config *dto.SillyTavernPresetConfig) error {
+	if config == nil || config.ScriptRuntime == "" || config.ReplyAdapter == nil || len(config.ReplyAdapter.Containers) == 0 {
+		return nil
+	}
+	report, err := BuildPresetCapabilityReport(config, nil)
+	if err != nil {
+		return err
+	}
+	current := make([]string, 0, len(report.ToolNames))
+	for _, name := range report.ToolNames {
+		if !slices.Contains(report.HistoryTools, name) {
+			current = append(current, name)
+		}
+	}
+	sources := make(map[string]dto.ReplyContainer, len(report.ReplySources))
+	for _, source := range report.ReplySources {
+		sources[source.Name] = source
+	}
+	return validatePresetReplySources(config.ReplyAdapter.Containers, current, sources)
+}
+
 func buildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *dto.GeneralOpenAIRequest) (*PresetCapabilityReport, error) {
 	if config == nil {
 		return &PresetCapabilityReport{

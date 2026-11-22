@@ -158,14 +158,18 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 			for _, tc := range []struct {
 				name, body, script, want string
 				audit                    bool
+				errorLogOff              bool
 			}{
-				{"invalid-json", `{"model":`, "", "error", true},
-				{"script-exception", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, `() => { throw new TypeError("PRIVATE EXCEPTION"); }`, "TypeError", true},
-				{"missing-api", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, `() => unavailablePresetAPI()`, "ReferenceError", true},
-				{"audit-off", `{"model":`, "", "error", false},
+				{"invalid-json", `{"model":`, "", "error", true, false},
+				{"script-exception", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, `() => { throw new TypeError("PRIVATE EXCEPTION"); }`, "TypeError", true, false},
+				{"missing-api", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, `() => unavailablePresetAPI()`, "ReferenceError", true, false},
+				{"audit-off", `{"model":`, "", "error", false, false},
+				{"audited-failure-with-error-log-off", `{"model":`, "", "error", true, true},
+				{"logging-disabled", `{"model":`, "", "error", false, true},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					constant.BodyAuditEnabled = tc.audit
+					constant.ErrorLogEnabled = !tc.errorLogOff
 					recorder := httptest.NewRecorder()
 					ctx, _ := gin.CreateTestContext(recorder)
 					ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(tc.body))
@@ -194,6 +198,10 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 					assert.NotContains(t, recorder.Body.String(), "PRIVATE EXCEPTION")
 					var rows []model.Log
 					require.NoError(t, db.Where("request_id = ?", "failure-"+tc.name).Find(&rows).Error)
+					if !tc.audit && tc.errorLogOff {
+						require.Empty(t, rows, "explicitly disabling both logging features must still be respected")
+						return
+					}
 					require.Len(t, rows, 1, "local failure must be visible without an upstream response")
 					assert.Equal(t, model.LogTypeError, rows[0].Type)
 					assert.Zero(t, rows[0].Quota)
@@ -225,6 +233,7 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 					assert.Equal(t, before, after, "finalization must not create duplicate captures")
 				})
 			}
+			constant.ErrorLogEnabled = true
 			// The ordinary provider path has already written this error. The
 			// terminal fallback must not duplicate that per-attempt log.
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -237,6 +246,37 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 			var count int64
 			require.NoError(t, db.Model(&model.Log{}).Where("request_id = ?", "failure-deduplicated").Count(&count).Error)
 			assert.Equal(t, int64(1), count)
+		})
+	}
+}
+
+func TestChannelRejectsUnavailableReplySourceBeforeSaving(t *testing.T) {
+	preset, err := common.Marshal(map[string]any{
+		"prompts":      []any{map[string]any{"identifier": "reply", "role": "system", "content": "Follow the current task."}},
+		"prompt_order": []any{map[string]any{"order": []any{map[string]any{"identifier": "reply", "enabled": true}}}},
+		"extensions": map[string]any{"SPreset": map[string]any{
+			"ToolBindings":        map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:"answer_envelope",parameters:{type:"object",properties:{body:{type:"string"}}}};`}},
+			"OutputPreprocessing": map[string]any{"consumeToolCalls": true, "toolCallFormatter": map[string]any{"enabled": true, "script": `(name,args)=>args.body`}},
+		}},
+	})
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name      string
+		wantError bool
+	}{{"SPreset", true}, {"previous_reply", true}, {"answer_envelope", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			settings, err := common.Marshal(dto.ChannelOtherSettings{SillyTavernPreset: &dto.SillyTavernPresetConfig{
+				Preset: preset, ScriptRuntime: "spreset-v1",
+				ReplyAdapter: &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: tc.name, Formatter: true, OutputKind: "text"}}},
+			}})
+			require.NoError(t, err)
+			err = validateChannel(&model.Channel{Type: 1, Models: "m", OtherSettings: string(settings)}, false)
+			if tc.wantError {
+				require.ErrorContains(t, err, "answer_envelope", "reject the bad binding before it can break client requests")
+				require.ErrorContains(t, err, tc.name)
+			} else {
+				require.NoError(t, err)
+			}
 		})
 	}
 }

@@ -276,20 +276,10 @@ func buildPresetProtocolPlan(original, compiled *dto.GeneralOpenAIRequest, confi
 		return nil, 0, fmt.Errorf("reply transport cannot transform a client JSON schema")
 	}
 	declared := map[string]dto.ReplyContainer{}
+	if err := validatePresetReplySources(containers, candidates, response.replySources); err != nil {
+		return nil, 0, err
+	}
 	for _, container := range containers {
-		if container.SourceFingerprint != "" {
-			source := response.replySources[container.Name]
-			fingerprint := source.SourceFingerprint
-			if container.SourceFingerprintVersion == 0 {
-				fingerprint = source.LegacySourceFingerprint
-			}
-			if fingerprint != container.SourceFingerprint || source.SourcePromptID != container.SourcePromptID {
-				return nil, 0, fmt.Errorf("detected reply source has changed; check the preset and confirm its reply source again")
-			}
-		}
-		if !response.ownedTools[container.Name] || response.historyTools[container.Name] {
-			return nil, 0, fmt.Errorf("reply source must refer to a current preset reply tool")
-		}
 		declared[container.Name] = container
 	}
 	for _, name := range owned {
@@ -330,6 +320,25 @@ func buildPresetProtocolPlan(original, compiled *dto.GeneralOpenAIRequest, confi
 	plan.audit = PresetProtocolAudit{Enabled: true, Eligible: true, Activated: true, Reason: "explicit_reply_transport", Contents: candidates, Contract: plan.contract}
 	plan.audit.Fingerprint = plan.fingerprint()
 	return plan, validationMode, nil
+}
+
+func validatePresetReplySources(containers []dto.ReplyContainer, current []string, sources map[string]dto.ReplyContainer) error {
+	for _, container := range containers {
+		if container.SourceFingerprint != "" {
+			source := sources[container.Name]
+			fingerprint := source.SourceFingerprint
+			if container.SourceFingerprintVersion == 0 {
+				fingerprint = source.LegacySourceFingerprint
+			}
+			if fingerprint != container.SourceFingerprint || source.SourcePromptID != container.SourcePromptID {
+				return fmt.Errorf("detected reply source has changed; check the preset and confirm its reply source again")
+			}
+		}
+		if !slices.Contains(current, container.Name) {
+			return fmt.Errorf("reply source must refer to a current preset reply tool: configured %q; current reply tools: [%s]", container.Name, strings.Join(current, ", "))
+		}
+	}
+	return nil
 }
 
 func inactivePresetProtocolPlan(enabled, eligible bool, reason string) *presetProtocolPlan {

@@ -156,7 +156,10 @@ func recordRelayError(c *gin.Context, channelError types.ChannelError, err *type
 				other.SetPublic("error_incident_count", incident.Count)
 			}
 		}
-		if !constant.ErrorLogEnabled {
+		// An audited failure needs a discoverable row in the log list, even
+		// when general error logging is off. Otherwise its saved client error
+		// and original request exist only behind an unlisted request ID.
+		if !constant.ErrorLogEnabled && !constant.BodyAuditEnabled {
 			return
 		}
 		AppendRelayLogAdminInfo(c, relayInfo, other)
