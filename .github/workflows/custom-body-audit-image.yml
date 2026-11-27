@@ -196,8 +196,8 @@ jobs:
     steps:
       - name: Deploy exact image digest
         env:
-          DEPLOY_KEY: ${{ secrets.VPS_DEPLOY_SSH_KEY }}
-          VPS_HOST_KEY: ${{ vars.VPS_SSH_HOST_KEY }}
+          DEPLOY_KEY: ${{ secrets.VPS_DEPLOY_SSH_KEY_NEW_VPS }}
+          VPS_HOST_KEY: ${{ vars.VPS_SSH_HOST_KEY_NEW_VPS }}
           IMAGE_DIGEST: ${{ needs.build.outputs.digest }}
         shell: bash
         run: |
@@ -209,7 +209,7 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           printf '%s\n' "$VPS_HOST_KEY" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/known_hosts
-          ssh -p 22222 -i ~/.ssh/id_ed25519 \
+          ssh -p 52347 -i ~/.ssh/id_ed25519 \
             -o BatchMode=yes -o IdentitiesOnly=yes \
             -o StrictHostKeyChecking=yes -o ConnectTimeout=15 \
-            root@23.238.7.190 "deploy $IMAGE_DIGEST"
+            root@104.218.100.221 "deploy $IMAGE_DIGEST"
