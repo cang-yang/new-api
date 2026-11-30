@@ -88,19 +88,24 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 
 const recordedRelayErrorKey = "recorded_relay_error"
 
-// RecordRelayFailure covers terminal local failures as well as channel errors.
-// A local preprocessing failure must not disable or penalize an upstream.
-func RecordRelayFailure(c *gin.Context, err *types.NewAPIError, info *relaycommon.RelayInfo) {
+// RecordRelayErrorLog records an error without penalizing an upstream channel.
+// channelId is zero when the request did not reach a channel.
+func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
 	if c == nil || err == nil {
 		return
 	}
 	if recorded, exists := c.Get(recordedRelayErrorKey); exists && recorded == err {
 		return
 	}
-	recordRelayError(c, types.ChannelError{
-		ChannelId:   common.GetContextKeyInt(c, constant.ContextKeyChannelId),
-		ChannelType: c.GetInt("channel_type"),
-	}, err, info, false)
+	recordRelayError(c, types.ChannelError{ChannelId: channelId}, err, relayInfo, false)
+}
+
+// RecordRelayFailure covers terminal local failures as well as channel errors.
+// A local preprocessing failure must not disable or penalize an upstream.
+func RecordRelayFailure(c *gin.Context, err *types.NewAPIError, info *relaycommon.RelayInfo) {
+	if c != nil {
+		RecordRelayErrorLog(c, common.GetContextKeyInt(c, constant.ContextKeyChannelId), err, info)
+	}
 }
 
 func recordRelayError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo, aggregate bool) {
@@ -163,6 +168,7 @@ func recordRelayError(c *gin.Context, channelError types.ChannelError, err *type
 			return
 		}
 		AppendRelayLogAdminInfo(c, relayInfo, other)
+		appendRequestPluginRecord(relayInfo, other)
 		AppendResponseModelLogInfo(relayInfo, other)
 		AppendTaskPluginContextAuditInfo(c, other)
 		if detail := PresetScriptFailureDetails(err); detail != nil {

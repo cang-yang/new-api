@@ -1,11 +1,14 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
 )
+
+var ErrReplyPluginStopped = errors.New("reply plugin stopped the stream")
 
 type StreamEndReason string
 

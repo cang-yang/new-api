@@ -1,6 +1,8 @@
 package openai
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -145,7 +147,15 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	})
 	streamOutcome := info.StreamStatus.Outcome(info.ReceivedResponseCount)
-	if streamOutcome != relaycommon.StreamResultComplete {
+	replyStopped := errors.Is(context.Cause(c.Request.Context()), relaycommon.ErrReplyPluginStopped)
+	if streamOutcome != relaycommon.StreamResultComplete && !replyStopped {
+		if streamOutcome == relaycommon.StreamResultUpstreamFailed && info.GetChannelType() == constant.ChannelTypeTaskPlugin && lastStreamData != "" {
+			// The converter produced a valid chunk before the transport failed.
+			// Release it, but do not report a successful terminal response.
+			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err == nil {
+				return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended with outcome %s", streamOutcome), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+			}
+		}
 		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended with outcome %s", streamOutcome), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
 	if info.ReceivedResponseCount == 0 {
@@ -184,7 +194,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	}
 
-	if info.RelayFormat == types.RelayFormatOpenAI {
+	if info.RelayFormat == types.RelayFormatOpenAI && !replyStopped {
 		if shouldSendLastResp {
 			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
 		}
@@ -201,7 +211,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if !replyStopped {
+		HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	}
 
 	return usage, nil
 }

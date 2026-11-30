@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Calcium-Ion/moejs"
+	"github.com/MoeForge/moejs"
 	"github.com/QuantumNous/new-api/common"
 )
 
