@@ -85,6 +85,9 @@ func TestChannelTestStoresBodyAuditUnderConsumeLogRequestID(t *testing.T) {
 		Models:  "gpt-4o-mini",
 		Group:   "default",
 	}
+	channel.SetOtherSettings(dto.ChannelOtherSettings{SillyTavernPreset: &dto.SillyTavernPresetConfig{
+		Preset: []byte(`{"prompts":[{"identifier":"main","role":"system","content":"channel-test-preset-marker"},{"identifier":"chatHistory","marker":true}],"prompt_order":[{"order":[{"identifier":"main","enabled":true},{"identifier":"chatHistory","enabled":true}]}]}`),
+	}})
 
 	result := testChannel(context.Background(), channel, user.Id, "gpt-4o-mini", string(constant.EndpointTypeOpenAI), false)
 	require.NoError(t, result.localErr)
@@ -97,6 +100,7 @@ func TestChannelTestStoresBodyAuditUnderConsumeLogRequestID(t *testing.T) {
 	audit, err := model.GetBodyAuditByRequestId(consumeLog.RequestId)
 	require.NoError(t, err)
 	assert.Positive(t, audit.RequestBodySize)
+	assert.Contains(t, string(audit.RequestBody), "channel-test-preset-marker")
 	assert.Positive(t, audit.ResponseBodySize)
 	assert.Equal(t, http.StatusOK, audit.ClientResponseStatus)
 	assert.True(t, audit.ClientResponseComplete)
@@ -125,6 +129,32 @@ data: [DONE]
 	assert.Equal(t, http.StatusOK, streamAudit.ClientResponseStatus)
 	assert.True(t, streamAudit.ClientResponseComplete)
 	assert.Contains(t, string(streamAudit.ClientResponseBody), `"content":"stream ok"`)
+
+	// A preparation failure must be searchable using the ID shown by the test dialog.
+	channel.ModelMapping = common.GetPointer("{")
+	require.NoError(t, db.Create(channel).Error)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/channel/test/321?model=gpt-4o-mini", nil)
+	ctx.Params = gin.Params{{Key: "id", Value: "321"}}
+	ctx.Set("id", user.Id)
+	TestChannel(ctx)
+	var failed struct {
+		Success   bool   `json:"success"`
+		Message   string `json:"message"`
+		RequestID string `json:"request_id"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &failed))
+	require.False(t, failed.Success)
+	require.NotEmpty(t, failed.RequestID)
+	assert.Contains(t, failed.Message, failed.RequestID)
+	var failures []model.Log
+	require.NoError(t, db.Where("request_id = ?", failed.RequestID).Find(&failures).Error)
+	require.Len(t, failures, 1)
+	assert.Equal(t, model.LogTypeError, failures[0].Type)
+	assert.Equal(t, channel.Id, failures[0].ChannelId)
+	assert.Equal(t, "gpt-4o-mini", failures[0].ModelName)
+	assert.Contains(t, failures[0].Other, `"channel_test_stage":"prepare_request"`)
 }
 
 func TestGetChannelDefaultBaseURLsUsesBuiltInDefaults(t *testing.T) {

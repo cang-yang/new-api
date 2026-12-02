@@ -120,12 +120,6 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	// Advanced Custom channel.
 	plugin, bound := service.PluginOfChannel(channel)
 	providerChannel := bound && plugin.Meta.HasProviderPart()
-	if lo.Contains(unsupportedTestChannelTypes, channel.Type) && !providerChannel {
-		channelTypeName := constant.GetChannelTypeName(channel.Type)
-		return testResult{
-			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
-		}
-	}
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
@@ -198,16 +192,24 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	requestID := common.NewRequestId()
 	c.Set(common.RequestIdKey, requestID)
 	c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), common.RequestIdKey, requestID))
+	c.Set("id", testUserID)
+	c.Set("original_model", testModel)
+	c.Set("token_name", "Model test")
+	common.SetContextKey(c, constant.ContextKeyIsStream, isStream)
+	common.SetContextKey(c, constant.ContextKeyChannelTestStage, "prepare_request")
+	if lo.Contains(unsupportedTestChannelTypes, channel.Type) && !providerChannel {
+		return testResult{context: c, localErr: fmt.Errorf("%s channel test is not supported", constant.GetChannelTypeName(channel.Type))}
+	}
 
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
 		return testResult{
+			context:     c,
 			localErr:    err,
 			newAPIError: nil,
 		}
 	}
 	cache.WriteContext(c)
-	c.Set("id", testUserID)
 
 	//c.Request.Header.Set("Authorization", "Bearer "+channel.Key)
 	c.Request.Header.Set("Content-Type", "application/json")
@@ -276,6 +278,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	}
 
 	request := buildTestRequest(testModel, endpointType, channel, isStream)
+	// Preset and worldbook preprocessing read the original HTTP body, not just the DTO.
+	testBody, err := common.Marshal(request)
+	if err != nil {
+		return testResult{context: c, localErr: err, newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed)}
+	}
+	c.Request.Body = io.NopCloser(bytes.NewReader(testBody))
+	c.Request.ContentLength = int64(len(testBody))
+	defer common.CleanupBodyStorage(c)
 
 	info, err := relaycommon.GenRelayInfo(c, relayFormat, request, nil)
 
@@ -528,8 +538,10 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
+	c.Request.ContentLength = int64(len(jsonData))
 	service.BeginBodyAuditClientResponse(c)
 	defer service.FinalizeBodyAuditClientResponse(c)
+	common.SetContextKey(c, constant.ContextKeyChannelTestStage, "send_upstream")
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		return testResult{
@@ -539,6 +551,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 	var httpResp *http.Response
+	common.SetContextKey(c, constant.ContextKeyChannelTestStage, "read_response")
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
@@ -989,35 +1002,28 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
-	if result.localErr != nil {
-		resp := gin.H{
-			"success": false,
-			"message": result.localErr.Error(),
-			"time":    0.0,
+	consumedTime := time.Since(tik)
+	if result.localErr != nil || result.newAPIError != nil {
+		failure := result.newAPIError
+		if failure == nil {
+			failure = types.NewError(result.localErr, types.ErrorCodeGenRelayInfoFailed)
 		}
-		if result.newAPIError != nil {
-			resp["error_code"] = result.newAPIError.GetErrorCode()
-		}
-		c.JSON(http.StatusOK, resp)
-		return
-	}
-	tok := time.Now()
-	milliseconds := tok.Sub(tik).Milliseconds()
-	go channel.UpdateResponseTime(milliseconds)
-	consumedTime := float64(milliseconds) / 1000.0
-	if result.newAPIError != nil {
+		service.RecordRelayErrorLog(result.context, channel.Id, failure, nil)
+		requestID := result.context.GetString(common.RequestIdKey)
 		c.JSON(http.StatusOK, gin.H{
 			"success":    false,
-			"message":    result.newAPIError.Error(),
-			"time":       consumedTime,
-			"error_code": result.newAPIError.GetErrorCode(),
+			"message":    common.MessageWithRequestId(failure.MaskSensitiveError(common.UpstreamAddresses(result.context)...), requestID),
+			"time":       consumedTime.Seconds(),
+			"error_code": failure.GetErrorCode(),
+			"request_id": requestID,
 		})
 		return
 	}
+	go channel.UpdateResponseTime(consumedTime.Milliseconds())
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"time":    consumedTime,
+		"time":    consumedTime.Seconds(),
 	})
 }
 

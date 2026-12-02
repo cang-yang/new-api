@@ -76,6 +76,7 @@ const (
 	// ContextKeyLanguage stores the user's language preference for i18n
 	ContextKeyLanguage             ContextKey = "language"
 	ContextKeyIsStream             ContextKey = "is_stream"
+	ContextKeyChannelTestStage     ContextKey = "channel_test_stage"
 	ContextKeyResponseStreamStatus ContextKey = "response_stream_status"
 	// ContextKeyConsumeLog holds the *model.RecordConsumeLogParams of the
 	// request's last consume log, which request plugin report hooks read.

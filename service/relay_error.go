@@ -127,6 +127,9 @@ func recordRelayError(c *gin.Context, channelError types.ChannelError, err *type
 		other.SetPublic("channel_id", channelError.ChannelId)
 		other.SetPublic("channel_name", c.GetString("channel_name"))
 		other.SetPublic("channel_type", c.GetInt("channel_type"))
+		if stage := common.GetContextKeyString(c, constant.ContextKeyChannelTestStage); stage != "" {
+			other.SetPublic("channel_test_stage", stage)
+		}
 
 		requestPath := ""
 		if c.Request != nil && c.Request.URL != nil {
