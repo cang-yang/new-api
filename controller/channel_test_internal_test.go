@@ -90,7 +90,7 @@ func TestChannelTestStoresBodyAuditUnderConsumeLogRequestID(t *testing.T) {
 			"prompts":[{"identifier":"main","role":"system","content":"channel-test-preset-marker"},{"identifier":"chatHistory","marker":true}],
 			"prompt_order":[{"order":[{"identifier":"main","enabled":true},{"identifier":"chatHistory","enabled":true}]}],
 			"extensions":{"SPreset":{
-				"ToolBindings":{"main":{"enabled":true,"code":"return {name:'test_reply',parameters:{type:'object',properties:{text:{type:'string'}}}};"}},
+				"ToolBindings":{"main":{"enabled":true,"code":"return {name:'test_reply',parameters:{type:'object',properties:{text:{type:'string',description:'reply'}},required:['text'],propertyOrdering:['text']}};"}},
 				"FinalRequestProcessing":{"enabled":true,"script":"({request})=>{request.tool_choice={type:'function',function:{name:'test_reply'}};return request;}"},
 				"OutputPreprocessing":{"enabled":true,"consumeToolCalls":true,"script":"({buffer})=>({output:buffer,state:{}})",
 					"toolCallFormatter":{"enabled":true,"script":"({calls})=>'formatted: '+calls[0].arguments.text"}}

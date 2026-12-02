@@ -714,7 +714,9 @@ func (p *presetProtocolPlan) directTextField(request *dto.GeneralOpenAIRequest, 
 	}
 	for k := range schema {
 		switch k {
-		case "type", "properties", "required", "additionalProperties", "description", "title":
+		// propertyOrdering only describes display/serialization order. It
+		// cannot constrain a value or introduce a second argument.
+		case "type", "properties", "required", "additionalProperties", "description", "title", "propertyOrdering":
 		default:
 			return ""
 		}
