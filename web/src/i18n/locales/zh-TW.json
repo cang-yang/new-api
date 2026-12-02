@@ -7699,6 +7699,7 @@
     "This replaces the rules and their settings in this editor. Save the channel to take effect.": "將取代編輯區內的規則及其設定，儲存通道後生效。",
     "This replay mode is unavailable": "This replay mode is unavailable",
     "This reply would be stopped": "這則回覆會被中止",
+    "The upstream replied, but the client received an error.": "上游已回覆，但用戶端收到的是錯誤。",
     "This request failed before it was sent upstream.": "請求在傳送至上游之前已失敗。",
     "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.": "此請求不在所選處理範圍內，不會執行預設、世界書或正規表示式。",
     "This request reached its checking limit": "本次請求的檢查量已達上限",

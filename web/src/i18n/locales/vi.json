@@ -7699,6 +7699,7 @@
     "This replaces the rules and their settings in this editor. Save the channel to take effect.": "Thay thế quy tắc và thiết lập trong trình chỉnh sửa. Lưu kênh để áp dụng.",
     "This replay mode is unavailable": "This replay mode is unavailable",
     "This reply would be stopped": "Câu trả lời này sẽ bị dừng",
+    "The upstream replied, but the client received an error.": "Nhà cung cấp đã phản hồi nhưng ứng dụng khách nhận được lỗi.",
     "This request failed before it was sent upstream.": "Yêu cầu thất bại trước khi được gửi đến nhà cung cấp.",
     "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.": "Yêu cầu này ngoài phạm vi đã chọn. Cấu hình, sách thế giới và quy tắc regex sẽ không chạy.",
     "This request reached its checking limit": "Yêu cầu này đã đạt giới hạn kiểm tra",

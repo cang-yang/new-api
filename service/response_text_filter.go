@@ -546,10 +546,15 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 	if err := w.validateResponseContract(prepared, stream, false); err != nil {
 		return nil, newResponseStageError(FailureStageResponseRestore, err)
 	}
-	w.recordStage(FailureStageResponseRestore, "completed", nil, map[string]any{
-		"changed":    !bytes.Equal(body, prepared),
-		"body_bytes": len(prepared),
-	})
+	direct := w.scriptResponse != nil && w.scriptResponse.usedDirectText
+	if direct {
+		w.recordStage(FailureStageResponseRestore, "fallback", nil, map[string]any{"reason": "upstream_returned_text_instead_of_reply_tool"})
+	} else {
+		w.recordStage(FailureStageResponseRestore, "completed", nil, map[string]any{
+			"changed":    !bytes.Equal(body, prepared),
+			"body_bytes": len(prepared),
+		})
+	}
 	w.checkpoint = prepared
 	states, err := responseChoices(prepared, stream)
 	if err != nil {
@@ -588,7 +593,7 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 		w.structured = structured
 		w.onlyOutput = false
 		if err != nil {
-			if w.stageMode(FailureStageOutputProcessing) != FailurePreserve {
+			if direct || w.stageMode(FailureStageOutputProcessing) != FailurePreserve {
 				return nil, err
 			}
 			w.transformErr = nil
@@ -597,7 +602,7 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 			// pipeline. Independent host cleanup may still be mandatory.
 			processed = prepared
 		} else {
-			if w.stageMode(FailureStageOutputProcessing) == FailurePreserve &&
+			if !direct && w.stageMode(FailureStageOutputProcessing) == FailurePreserve &&
 				!bytes.Equal(processed, prepared) && w.validateDelivery(prepared, stream) == nil &&
 				w.validateDelivery(processed, stream) != nil {
 				processed = prepared

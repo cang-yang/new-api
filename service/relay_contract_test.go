@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -1181,7 +1182,7 @@ func TestRelayNoneKeepsInternalReplyPipeline(t *testing.T) {
 				writer := BeginResponseTextFilterWithPreset(ctx, filter, preset, "m")
 				require.NotNil(t, writer)
 				if variant == "plain" && !stream {
-					_, err := writer.processResponse([]byte(`{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"not an internal reply"}}]}`), false)
+					_, err := writer.processResponse([]byte(`{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","reasoning_content":"not an answer","content":""}}]}`), false)
 					require.ErrorContains(t, err, "omitted the required tool call")
 					refusal := []byte(`{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","refusal":"Request declined.","content":"Request declined."}}]}`)
 					result, err := writer.processResponse(refusal, false)
@@ -1199,6 +1200,34 @@ func TestRelayNoneKeepsInternalReplyPipeline(t *testing.T) {
 				}
 				arguments, err := common.Marshal(map[string]string{"body": reply})
 				require.NoError(t, err)
+				if variant == "plain" {
+					bare := []byte(`{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"raw-reply"}}]}`)
+					if stream {
+						bare = []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"raw-\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"reply\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+					}
+					delivered, directErr := writer.processResponse(bare, stream)
+					require.NoError(t, directErr)
+					parts, err := responseChoices(delivered, stream)
+					require.NoError(t, err)
+					require.Equal(t, "processed-reply", parts["0"].text.String(), "formatter, output hook and receive rule all ran")
+					require.Empty(t, parts["0"].tools)
+					// The same provider text cannot stand in for a client tool or schema.
+					saved := writer.requirements
+					for _, constrained := range []*dto.GeneralOpenAIRequest{
+						{ToolChoice: "required", Tools: []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup"}}}},
+						{ResponseFormat: &dto.ResponseFormat{Type: "json_schema", JsonSchema: []byte(`{"name":"answer","schema":{"type":"object","required":["answer"]}}`)}},
+					} {
+						writer.requirements, err = SnapshotClientRequirements(constrained)
+						require.NoError(t, err)
+						_, err = writer.processResponse(bare, stream)
+						require.Error(t, err)
+					}
+					writer.requirements = saved
+					if stream {
+						_, err = writer.processResponse(bytes.TrimSuffix(bare, []byte("data: [DONE]\n\n")), true)
+						require.Error(t, err)
+					}
+				}
 				body, err := common.Marshal(map[string]any{"choices": []any{map[string]any{
 					"index": 0, "finish_reason": "tool_calls", field: map[string]any{"role": "assistant", "tool_calls": []any{
 						map[string]any{"index": 0, "id": "reply", "type": "function", "function": map[string]any{"name": "preset_reply", "arguments": string(arguments)}},

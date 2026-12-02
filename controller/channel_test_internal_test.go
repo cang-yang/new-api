@@ -86,7 +86,20 @@ func TestChannelTestStoresBodyAuditUnderConsumeLogRequestID(t *testing.T) {
 		Group:   "default",
 	}
 	channel.SetOtherSettings(dto.ChannelOtherSettings{SillyTavernPreset: &dto.SillyTavernPresetConfig{
-		Preset: []byte(`{"prompts":[{"identifier":"main","role":"system","content":"channel-test-preset-marker"},{"identifier":"chatHistory","marker":true}],"prompt_order":[{"order":[{"identifier":"main","enabled":true},{"identifier":"chatHistory","enabled":true}]}]}`),
+		Preset: []byte(`{
+			"prompts":[{"identifier":"main","role":"system","content":"channel-test-preset-marker"},{"identifier":"chatHistory","marker":true}],
+			"prompt_order":[{"order":[{"identifier":"main","enabled":true},{"identifier":"chatHistory","enabled":true}]}],
+			"extensions":{"SPreset":{
+				"ToolBindings":{"main":{"enabled":true,"code":"return {name:'test_reply',parameters:{type:'object',properties:{text:{type:'string'}}}};"}},
+				"FinalRequestProcessing":{"enabled":true,"script":"({request})=>{request.tool_choice={type:'function',function:{name:'test_reply'}};return request;}"},
+				"OutputPreprocessing":{"enabled":true,"consumeToolCalls":true,"script":"({buffer})=>({output:buffer,state:{}})",
+					"toolCallFormatter":{"enabled":true,"script":"({calls})=>'formatted: '+calls[0].arguments.text"}}
+			}}
+		}`),
+		ScriptRuntime: "spreset-v1",
+		ReplyAdapter: &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{
+			{Name: "test_reply", Formatter: true, OutputKind: "text"},
+		}},
 	}})
 
 	result := testChannel(context.Background(), channel, user.Id, "gpt-4o-mini", string(constant.EndpointTypeOpenAI), false)
@@ -101,10 +114,11 @@ func TestChannelTestStoresBodyAuditUnderConsumeLogRequestID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Positive(t, audit.RequestBodySize)
 	assert.Contains(t, string(audit.RequestBody), "channel-test-preset-marker")
+	assert.Contains(t, string(audit.RequestBody), "test_reply")
 	assert.Positive(t, audit.ResponseBodySize)
 	assert.Equal(t, http.StatusOK, audit.ClientResponseStatus)
 	assert.True(t, audit.ClientResponseComplete)
-	assert.Contains(t, string(audit.ClientResponseBody), `"content":"ok"`)
+	assert.Contains(t, string(audit.ClientResponseBody), `"content":"formatted: ok"`)
 
 	streamUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -128,7 +142,7 @@ data: [DONE]
 	require.NoError(t, err)
 	assert.Equal(t, http.StatusOK, streamAudit.ClientResponseStatus)
 	assert.True(t, streamAudit.ClientResponseComplete)
-	assert.Contains(t, string(streamAudit.ClientResponseBody), `"content":"stream ok"`)
+	assert.Contains(t, string(streamAudit.ClientResponseBody), `"content":"formatted: stream ok"`)
 
 	// A preparation failure must be searchable using the ID shown by the test dialog.
 	channel.ModelMapping = common.GetPointer("{")

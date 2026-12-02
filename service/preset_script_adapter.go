@@ -52,6 +52,7 @@ type PresetScriptResponse struct {
 	generationRequest        *dto.GeneralOpenAIRequest
 	generationClientControls []byte
 	textToClientFormat       bool
+	usedDirectText           bool
 	requestHookExecuted      bool
 	requestMessagesChanged   bool
 	requestInputMessages     int

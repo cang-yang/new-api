@@ -7699,6 +7699,7 @@
     "This replaces the rules and their settings in this editor. Save the channel to take effect.": "Заменяет правила и их настройки в редакторе. Сохраните канал для применения.",
     "This replay mode is unavailable": "This replay mode is unavailable",
     "This reply would be stopped": "Этот ответ будет остановлен",
+    "The upstream replied, but the client received an error.": "Провайдер ответил, но клиент получил ошибку.",
     "This request failed before it was sent upstream.": "Запрос завершился ошибкой до отправки провайдеру.",
     "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.": "Запрос вне выбранной области. Пресеты, книги мира и регулярные выражения не применяются.",
     "This request reached its checking limit": "Достигнут предел проверки для этого запроса",

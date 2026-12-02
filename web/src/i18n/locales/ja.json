@@ -7699,6 +7699,7 @@
     "This replaces the rules and their settings in this editor. Save the channel to take effect.": "編集画面のルールと設定を置き換えます。チャンネルを保存すると反映されます。",
     "This replay mode is unavailable": "This replay mode is unavailable",
     "This reply would be stopped": "この回答は停止されます",
+    "The upstream replied, but the client received an error.": "上流から応答がありましたが、クライアントにはエラーが返されました。",
     "This request failed before it was sent upstream.": "このリクエストは上流に送信される前に失敗しました。",
     "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.": "このリクエストは選択した処理範囲外です。プリセット、ワールドブック、正規表現は実行しません。",
     "This request reached its checking limit": "このリクエストのチェック上限に達しました",

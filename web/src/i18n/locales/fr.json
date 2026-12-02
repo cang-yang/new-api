@@ -7699,6 +7699,7 @@
     "This replaces the rules and their settings in this editor. Save the channel to take effect.": "Remplace les règles et leurs paramètres dans cet éditeur. Enregistrez le canal pour appliquer.",
     "This replay mode is unavailable": "This replay mode is unavailable",
     "This reply would be stopped": "Cette réponse serait interrompue",
+    "The upstream replied, but the client received an error.": "Le fournisseur a répondu, mais le client a reçu une erreur.",
     "This request failed before it was sent upstream.": "Cette requête a échoué avant son envoi en amont.",
     "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.": "Cette requête est hors du périmètre choisi. Préréglages, livres et règles regex ne sont pas exécutés.",
     "This request reached its checking limit": "Cette requête a atteint sa limite de vérification",

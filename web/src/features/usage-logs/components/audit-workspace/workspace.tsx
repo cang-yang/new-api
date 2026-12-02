@@ -165,6 +165,17 @@ export function AuditWorkspace(props: {
             </AlertDescription>
           </Alert>
         )}
+        {source === 'result' &&
+          !notSent &&
+          audit.response_status >= 200 &&
+          audit.response_status < 300 &&
+          audit.client_response_status >= 400 && (
+            <Alert className='shrink-0 rounded-none border-x-0 border-t-0'>
+              <AlertDescription>
+                {t('The upstream replied, but the client received an error.')}
+              </AlertDescription>
+            </Alert>
+          )}
         {source === 'execution' && <AuditExecution audit={audit} />}
         {source === 'request' && (
           <AuditPayload

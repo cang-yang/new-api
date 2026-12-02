@@ -49,6 +49,10 @@ func restorePresetToolText(body []byte, stream bool, config *dto.SillyTavernTool
 // Batch formatters see all owned calls in a choice, in first-appearance order.
 // Non-batched declarative transports retain their original emission behavior.
 func restorePresetToolCalls(body []byte, stream bool, owned map[string]bool, batch bool, format func([]*presetToolTextCall) (string, error), deadline time.Time) ([]byte, error) {
+	return projectPresetToolCalls(body, stream, owned, batch, nil, format, deadline)
+}
+
+func projectPresetToolCalls(body []byte, stream bool, owned map[string]bool, batch bool, direct map[string]*presetToolTextCall, format func([]*presetToolTextCall) (string, error), deadline time.Time) ([]byte, error) {
 	states, done, err := parseResponseChoices(body, stream)
 	if err != nil {
 		return nil, err
@@ -103,6 +107,21 @@ func restorePresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 				field = "delta"
 			}
 			message, _ := choice[field].(map[string]any)
+			if candidate := direct[choiceKey]; candidate != nil {
+				if text, ok := message["content"].(string); ok && text != "" {
+					if candidate.last == nil {
+						if len(calls) >= 128 {
+							return nil, fmt.Errorf("tool text call limit exceeded")
+						}
+						key := "direct:" + choiceKey
+						callOrder = append(callOrder, key)
+						calls[key] = candidate
+					}
+					candidate.last, candidate.lastFrame = message, frameIndex
+				} else if message["content"] != nil && !ok {
+					return nil, fmt.Errorf("cannot project a non-text reply into a text field")
+				}
+			}
 			tools, _ := message["tool_calls"].([]any)
 			for position, toolValue := range tools {
 				tool, ok := toolValue.(map[string]any)
@@ -158,6 +177,10 @@ func restorePresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 	}
 	for choiceKey, state := range states {
 		targeted := targetedCalls[choiceKey]
+		if direct[choiceKey] != nil {
+			choiceHasTransport[choiceKey] = true
+			continue
+		}
 		ids := map[string]bool{}
 		for _, call := range state.tools {
 			if call.id != "" && ids[call.id] {
@@ -266,6 +289,9 @@ func restorePresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 				// side text from every event, including before/after tool deltas;
 				// otherwise it can leak into JSON or duplicate the final reply.
 				delete(message, "content")
+				if candidate := direct[choiceKey]; candidate != nil && candidate.lastFrame == frameIndex {
+					message["content"] = candidate.text
+				}
 			}
 			tools, _ := message["tool_calls"].([]any)
 			retained := make([]any, 0, len(tools))

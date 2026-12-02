@@ -104,6 +104,17 @@ function mount(enabled = true) {
     </I18nextProvider>
   )
 }
+test('upstream success does not mask a client delivery error', async () => {
+  audit.client_response_status = 500
+  mount()
+  expect(
+    await screen.findByText(
+      'The upstream replied, but the client received an error.'
+    )
+  ).toBeVisible()
+  expect(screen.getByText('HTTP 500')).toBeVisible()
+})
+
 test('local failures show the client request and error without inventing an upstream response', async () => {
   const original =
     '{"model":"fixture","messages":[{"role":"user","content":"Original client input"}]}'

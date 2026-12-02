@@ -261,6 +261,9 @@ func (w *ResponseTextFilterWriter) validateResponseContract(body []byte, stream,
 			return fmt.Errorf("response omitted a required client tool call")
 		}
 		if finalFormat && len(choice.tools) == 0 {
+			if w.scriptResponse != nil && w.scriptResponse.usedDirectText && strings.TrimSpace(choice.text.String()) == "" {
+				return fmt.Errorf("preset processing left no deliverable text")
+			}
 			if err := w.requirements.validateText(choice.text.String()); err != nil {
 				return err
 			}

@@ -170,111 +170,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
-	originalRequest := request
-	var originalRequestSnapshot *kitdto.GeneralOpenAIRequest
-	if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok {
-		copied, copyErr := common.DeepCopy(chat)
-		if copyErr != nil {
-			newAPIError = types.NewErrorWithStatusCode(copyErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-			return
-		}
-		originalRequestSnapshot = copied
-	}
 	defer service.ClosePresetScriptResponse(c)
 	initialChannelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
-	initialOtherSettings, _ := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
-	// Freeze adaptation settings; routing and billing stay channel-native.
-	frozenSettings, freezeErr := common.DeepCopy(&initialOtherSettings)
-	if freezeErr != nil {
-		newAPIError = types.NewError(freezeErr, types.ErrorCodeInvalidRequest)
+	preparation, prepErr := prepareChannelAdaptation(c, relayInfo, request)
+	if prepErr != nil {
+		newAPIError = types.NewErrorWithStatusCode(prepErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		return
 	}
-	initialOtherSettings = *frozenSettings
-	applies, scopeReason := service.AdaptationApplies(initialOtherSettings.AdaptationScope, request)
-	if relayInfo.RelayMode != relayconstant.RelayModeChatCompletions && initialOtherSettings.AdaptationScope == "plain_chat_only" {
-		applies = false
-		scopeReason = "other_protocol"
-	}
-	if !applies {
-		initialOtherSettings.SillyTavernPreset = nil
-		initialOtherSettings.Worldbook = nil
-		initialOtherSettings.ResponseTextFilter = nil
-	}
-	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, initialOtherSettings)
-	c.Set("adaptation_scope_reason", scopeReason)
-	if applies && originalRequestSnapshot != nil && (initialOtherSettings.SillyTavernPreset != nil || initialOtherSettings.Worldbook != nil || initialOtherSettings.ResponseTextFilter != nil) {
-		requirements, snapshotErr := service.SnapshotPresetClientRequirements(originalRequestSnapshot, initialOtherSettings.SillyTavernPreset)
-		if snapshotErr != nil {
-			newAPIError = types.NewError(snapshotErr, types.ErrorCodeInvalidRequest)
-			return
-		}
-		c.Set(service.ClientRequirementsKey, requirements)
-	}
-	if err := validatePresetScriptEndpoint(initialOtherSettings.SillyTavernPreset, relayInfo.OriginModelName, relayInfo.RelayMode); err != nil {
-		newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		return
-	}
-	request, err = applySelectedRequestTextRegex(c, request, relayInfo.OriginModelName)
-	if err != nil {
-		newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		return
-	}
-	profile := service.NewAdaptationProfile(
-		initialOtherSettings.SillyTavernPreset,
-		initialOtherSettings.Worldbook,
-		initialOtherSettings.ResponseTextFilter,
-		initialOtherSettings.ResponseTextFilter,
-	)
-	var initialBasePlan *service.AdaptationBasePlan
-	if profile != nil {
-		if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok {
-			initialBasePlan, err = service.BuildBasePlan(profile, originalRequestSnapshot, chat)
-			if err != nil {
-				newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-				return
-			}
-		}
-	}
-	sendRegexApplied := request != originalRequest
-	originalRequest = request
-	relayInfo.Request = request
-	if relayInfo.RelayMode == relayconstant.RelayModeChatCompletions {
-		var matchedMessages *kitdto.GeneralOpenAIRequest
-		if initialBasePlan != nil {
-			matchedMessages = initialBasePlan.Matched
-		}
-		compiled, trace, compileErr := compileSelectedSillyTavernPreset(c, originalRequest, matchedMessages, profile)
-		if compileErr != nil {
-			logger.LogError(c, fmt.Sprintf("request adaptation stopped before provider (channel=%d, stage=%s): %s",
-				common.GetContextKeyInt(c, constant.ContextKeyChannelId), service.AdaptationErrorStage(compileErr), common.LocalLogPreview(compileErr.Error())))
-			newAPIError = types.NewErrorWithStatusCode(compileErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-			return
-		}
-		if c.GetBool("adaptation_cancelled") {
-			compiled = originalRequestSnapshot
-			initialOtherSettings.SillyTavernPreset = nil
-			initialOtherSettings.Worldbook = nil
-			initialOtherSettings.ResponseTextFilter = nil
-			initialBasePlan = nil
-			delete(c.Keys, service.ClientRequirementsKey)
-		}
-		if value, exists := c.Get(service.ClientRequirementsKey); exists {
-			requirements, _ := value.(*service.ClientRequirements)
-			if chat, ok := compiled.(*kitdto.GeneralOpenAIRequest); ok {
-				if err := service.SealClientRequirements(requirements, chat, initialOtherSettings.ResponseTextFilter, trace.ScriptResponse); err != nil {
-					newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-					return
-				}
-			}
-		}
-		service.AttachAdaptationPlan(&trace, initialBasePlan)
-		service.AttachAdaptationDiagnostic(c, trace.Diagnostics)
-		relayInfo.Request = compiled
-		relayInfo.PresetAudit = trace
-		if chat, ok := compiled.(*kitdto.GeneralOpenAIRequest); ok && chat.ReasoningEffort != "" {
-			relayInfo.ReasoningEffort = chat.ReasoningEffort
-		}
-	}
+	initialOtherSettings, initialBasePlan := preparation.settings, preparation.plan
+	originalRequestSnapshot, applies, sendRegexApplied := preparation.original, preparation.applies, preparation.sendRegexApplied
 	initialCompiledRequest := relayInfo.Request
 	initialPresetAudit := relayInfo.PresetAudit
 
@@ -504,6 +408,95 @@ func adaptationRetryMismatch(initial *service.AdaptationBasePlan, selected kitdt
 		return ""
 	}
 	return "cannot retry a chat request across channels with a different frozen adaptation plan"
+}
+
+type preparedChannelAdaptation struct {
+	settings         kitdto.ChannelOtherSettings
+	original         *kitdto.GeneralOpenAIRequest
+	plan             *service.AdaptationBasePlan
+	applies          bool
+	sendRegexApplied bool
+}
+
+// Both ingress paths must freeze the client's contract before scripts can change it.
+// Retrying a real request reuses the prepared state, not the scripts.
+func prepareChannelAdaptation(c *gin.Context, info *relaycommon.RelayInfo, request kitdto.Request) (preparedChannelAdaptation, error) {
+	var state preparedChannelAdaptation
+	settings, _ := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	frozen, err := common.DeepCopy(&settings)
+	if err != nil {
+		return state, err
+	}
+	applies, reason := service.AdaptationApplies(frozen.AdaptationScope, request)
+	if info.RelayMode != relayconstant.RelayModeChatCompletions && frozen.AdaptationScope == "plain_chat_only" {
+		applies, reason = false, "other_protocol"
+	}
+	if !applies {
+		frozen.SillyTavernPreset, frozen.Worldbook, frozen.ResponseTextFilter = nil, nil, nil
+	}
+	state.settings, state.applies = *frozen, applies
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, *frozen)
+	c.Set("adaptation_scope_reason", reason)
+	var requirements *service.ClientRequirements
+	if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok {
+		state.original, err = common.DeepCopy(chat)
+		if err != nil {
+			return state, err
+		}
+		if frozen.SillyTavernPreset != nil || frozen.Worldbook != nil || frozen.ResponseTextFilter != nil {
+			requirements, err = service.SnapshotPresetClientRequirements(state.original, frozen.SillyTavernPreset)
+			if err != nil {
+				return state, err
+			}
+			c.Set(service.ClientRequirementsKey, requirements)
+		}
+	}
+	if err := validatePresetScriptEndpoint(frozen.SillyTavernPreset, info.OriginModelName, info.RelayMode); err != nil {
+		return state, err
+	}
+	filtered, err := applySelectedRequestTextRegex(c, request, info.OriginModelName)
+	if err != nil {
+		return state, err
+	}
+	state.sendRegexApplied = filtered != request
+	info.Request = filtered
+	profile := service.NewAdaptationProfile(frozen.SillyTavernPreset, frozen.Worldbook, frozen.ResponseTextFilter, frozen.ResponseTextFilter)
+	var matched *kitdto.GeneralOpenAIRequest
+	if chat, ok := filtered.(*kitdto.GeneralOpenAIRequest); ok && profile != nil {
+		state.plan, err = service.BuildBasePlan(profile, state.original, chat)
+		if err != nil {
+			return state, err
+		}
+		matched = state.plan.Matched
+	}
+	if info.RelayMode != relayconstant.RelayModeChatCompletions {
+		return state, nil
+	}
+	compiled, trace, err := compileSelectedSillyTavernPreset(c, filtered, matched, profile)
+	if err != nil {
+		logger.LogError(c, fmt.Sprintf("request adaptation stopped before provider (channel=%d, stage=%s): %s",
+			common.GetContextKeyInt(c, constant.ContextKeyChannelId), service.AdaptationErrorStage(err), common.LocalLogPreview(err.Error())))
+		return state, err
+	}
+	if c.GetBool("adaptation_cancelled") {
+		compiled, state.plan, requirements = state.original, nil, nil
+		state.settings.SillyTavernPreset, state.settings.Worldbook, state.settings.ResponseTextFilter = nil, nil, nil
+		delete(c.Keys, service.ClientRequirementsKey)
+	}
+	if chat, ok := compiled.(*kitdto.GeneralOpenAIRequest); ok {
+		if requirements != nil {
+			if err := service.SealClientRequirements(requirements, chat, state.settings.ResponseTextFilter, trace.ScriptResponse); err != nil {
+				return state, err
+			}
+		}
+		if chat.ReasoningEffort != "" {
+			info.ReasoningEffort = chat.ReasoningEffort
+		}
+	}
+	service.AttachAdaptationPlan(&trace, state.plan)
+	service.AttachAdaptationDiagnostic(c, trace.Diagnostics)
+	info.Request, info.PresetAudit = compiled, trace
+	return state, nil
 }
 
 func applySelectedRequestTextRegex(c *gin.Context, request kitdto.Request, modelName string) (kitdto.Request, error) {

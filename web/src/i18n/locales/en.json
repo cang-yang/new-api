@@ -7699,6 +7699,7 @@
     "This replaces the rules and their settings in this editor. Save the channel to take effect.": "This replaces the rules and their settings in this editor. Save the channel to take effect.",
     "This replay mode is unavailable": "This replay mode is unavailable",
     "This reply would be stopped": "This reply would be stopped",
+    "The upstream replied, but the client received an error.": "The upstream replied, but the client received an error.",
     "This request failed before it was sent upstream.": "This request failed before it was sent upstream.",
     "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.": "This request is outside the selected processing scope. Presets, worldbooks and regex rules do not run.",
     "This request reached its checking limit": "This request reached its checking limit",

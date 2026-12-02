@@ -28,7 +28,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
@@ -300,50 +299,16 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	info.IsChannelTest = true
 	info.InitChannelMeta(c)
 	defer service.ClosePresetScriptResponse(c)
-	if err := validatePresetScriptEndpoint(channel.GetOtherSettings().SillyTavernPreset, info.OriginModelName, info.RelayMode); err != nil {
-		return testResult{context: c, localErr: err, newAPIError: types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())}
-	}
-	request, err = applySelectedRequestTextRegex(c, request, info.OriginModelName)
+	preparation, err := prepareChannelAdaptation(c, info, request)
 	if err != nil {
 		return testResult{context: c, localErr: err, newAPIError: types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())}
 	}
-	info.Request = request
-	if info.RelayMode == relayconstant.RelayModeChatCompletions {
-		if chat, ok := request.(*dto.GeneralOpenAIRequest); ok {
-			settings := channel.GetOtherSettings()
-			if preset := settings.SillyTavernPreset; preset != nil || settings.Worldbook != nil {
-				channelSettings := channel.GetSetting()
-				worldbook := settings.Worldbook
-				passthrough := channelSettings.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled
-				if settings.AdvancedCustom != nil && c.Request != nil {
-					if route, matched := settings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, chat.Model); matched && route.PassThroughBodyEnabled {
-						passthrough = true
-					}
-				}
-				if passthrough {
-					worldbook = nil
-				}
-				compiled, trace, compileErr := service.CompileWorldbook(worldbook, preset, chat, service.SillyTavernContext{})
-				if passthrough && settings.Worldbook != nil && settings.Worldbook.Enabled {
-					trace.Worldbook = &service.WorldbookPreview{Entries: []service.WorldbookDecision{}, Warnings: []string{"Worldbook was skipped because body passthrough is enabled"}}
-				}
-				if compileErr != nil {
-					return testResult{
-						context:     c,
-						localErr:    compileErr,
-						newAPIError: types.NewErrorWithStatusCode(compileErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry()),
-					}
-				}
-				// A channel test must remain inexpensive even when the preset
-				// asks for a large generation budget.
-				compiled.MaxTokens = chat.MaxTokens
-				compiled.MaxCompletionTokens = chat.MaxCompletionTokens
-				request = compiled
-				info.Request = compiled
-				info.PresetAudit = trace
-				service.AttachPresetScriptResponse(c, trace)
-			}
-		}
+	settings := preparation.settings
+	request = info.Request
+	if compiled, ok := request.(*dto.GeneralOpenAIRequest); ok && preparation.original != nil {
+		// Preserve the small probe budget after the shared preset compilation.
+		compiled.MaxTokens = preparation.original.MaxTokens
+		compiled.MaxCompletionTokens = preparation.original.MaxCompletionTokens
 	}
 
 	err = attachTestBillingRequestInput(info, request)
@@ -578,7 +543,6 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		relayFormat == types.RelayFormatOpenAIResponses ||
 		relayFormat == types.RelayFormatClaude ||
 		relayFormat == types.RelayFormatGemini {
-		settings := channel.GetOtherSettings()
 		textFilter = service.BeginResponseTextFilterWithPreset(c, settings.ResponseTextFilter, settings.SillyTavernPreset, info.OriginModelName)
 	}
 	usageA, respErr := adaptor.DoResponse(c, httpResp, info)

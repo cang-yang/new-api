@@ -596,11 +596,33 @@ func (p *presetProtocolPlan) restoreTerminal(response *PresetScriptResponse, bod
 	if p == nil || !p.audit.Activated || p.phase != presetProtocolPhaseFinal || p.contract == presetProtocolContractTool {
 		return body, nil
 	}
-	for _, choice := range mustResponseChoices(body, stream) {
+	choices, done, err := parseResponseChoices(body, stream)
+	if err != nil {
+		return nil, err
+	}
+	response.usedDirectText = false
+	var direct map[string]*presetToolTextCall
+	for index, choice := range choices {
 		if response.generationRequest != nil && len(choice.tools) == 0 && !choice.refused && choice.finish != "length" && choice.finish != "content_filter" {
 			selection := response.generationRequest.ToolChoice
 			if selection == "required" || presetToolChoiceName(selection) != "" {
-				return nil, fmt.Errorf("upstream omitted the required tool call")
+				name := presetToolChoiceName(selection)
+				field := p.directTextField(response.generationRequest, name)
+				if field == "" || choice.finish != "stop" || stream && !done || strings.TrimSpace(choice.text.String()) == "" {
+					return nil, fmt.Errorf("upstream omitted the required tool call")
+				}
+				// Supply the formatter's unambiguous input, never a fabricated client call.
+				args, err := common.Marshal(map[string]string{field: choice.text.String()})
+				if err != nil {
+					return nil, err
+				}
+				if direct == nil {
+					direct = make(map[string]*presetToolTextCall)
+				}
+				call := &presetToolTextCall{choice: index}
+				call.name.WriteString(name)
+				call.arguments.Write(args)
+				direct[index] = call
 			}
 		}
 		for _, call := range choice.tools {
@@ -618,7 +640,8 @@ func (p *presetProtocolPlan) restoreTerminal(response *PresetScriptResponse, bod
 	if len(owned) == 0 {
 		owned = map[string]bool{p.finalTool: true}
 	}
-	return restorePresetToolCalls(body, stream, owned, true, func(calls []*presetToolTextCall) (string, error) {
+	response.usedDirectText = len(direct) > 0
+	return projectPresetToolCalls(body, stream, owned, true, direct, func(calls []*presetToolTextCall) (string, error) {
 		if len(calls) != 1 {
 			return "", fmt.Errorf("preset protocol final response requires exactly one terminal tool call")
 		}
@@ -673,6 +696,51 @@ func (p *presetProtocolPlan) restoreTerminal(response *PresetScriptResponse, bod
 		}
 		return "", fmt.Errorf("preset protocol response projection requires response_argument or toolCallFormatter")
 	}, deadline)
+}
+
+// Only a named, private, single-string container has a lossless mapping from
+// plain text. Do not guess fields, bypass schema constraints or emulate business tools.
+func (p *presetProtocolPlan) directTextField(request *dto.GeneralOpenAIRequest, name string) string {
+	if p.requireContainer || name == "" || !p.internal[name] || p.visible[name] {
+		return ""
+	}
+	if _, ok := p.containers[name]; !ok {
+		return ""
+	}
+	tool, ok := findToolByName(request.Tools, name)
+	var schema map[string]any
+	if !ok || common.UnmarshalPreservingNumbers(tool.Function.Parameters, &schema) != nil || schema["type"] != "object" {
+		return ""
+	}
+	for k := range schema {
+		switch k {
+		case "type", "properties", "required", "additionalProperties", "description", "title":
+		default:
+			return ""
+		}
+	}
+	fields, _ := schema["properties"].(map[string]any)
+	if len(fields) == 1 {
+		for field, raw := range fields {
+			if required, exists := schema["required"]; exists {
+				keys, ok := required.([]any)
+				if !ok || len(keys) > 1 || len(keys) == 1 && keys[0] != field {
+					return ""
+				}
+			}
+			property, _ := raw.(map[string]any)
+			if property["type"] != "string" {
+				return ""
+			}
+			for key := range property {
+				if key != "type" && key != "description" && key != "title" {
+					return ""
+				}
+			}
+			return field
+		}
+	}
+	return ""
 }
 
 func encodePresetProtocolProjection(value any) (string, error) {
