@@ -3,7 +3,9 @@ package controller
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -14,6 +16,51 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Log{}, &model.AuditTrace{}, &model.AuditBlob{}))
+	now := time.Now().Unix()
+	for _, l := range []model.Log{{UserId: 1, RequestId: "mine", Type: model.LogTypeConsume, CreatedAt: now}, {UserId: 2, RequestId: "foreign", Type: model.LogTypeConsume, CreatedAt: now}, {UserId: 1, RequestId: "no-body", Type: model.LogTypeError, CreatedAt: now}} {
+		require.NoError(t, db.Create(&l).Error)
+	}
+	source := `{"messages":[{"role":"user","content":"` + strings.Repeat("x", 1000) + ` protected-tail"}]}`
+	in, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "client_request", Body: []byte(source), Complete: true})
+	require.NoError(t, err)
+	out, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "upstream_response", Body: []byte("upstream-private")})
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.AuditTrace{UserId: 1, RequestId: "mine", OriginalRequestBlobId: in.Id, ClientResponseBlobId: out.Id}).Error)
+	r := gin.New()
+	r.Use(func(c *gin.Context) { c.Set("id", 1) })
+	r.GET("/list", GetOwnChatRecordList)
+	r.GET("/detail/:request_id", GetOwnChatRecord)
+	get := func(path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("X-History-Query", "protected-tail")
+		r.ServeHTTP(w, req)
+		return w
+	}
+	assert.Equal(t, 404, get("/detail/foreign").Code)
+	result := get("/list")
+	require.Equal(t, 200, result.Code)
+	assert.Contains(t, result.Body.String(), "protected-tail")
+	assert.Contains(t, result.Body.String(), "no-body")
+	assert.NotContains(t, result.Body.String(), "foreign")
+	assert.NotContains(t, result.Body.String(), "upstream-private")
+	assert.NotContains(t, result.Body.String(), strings.Repeat("x", 500))
+	assert.Contains(t, get("/detail/mine").Body.String(), strings.Repeat("x", 1000))
+	assert.NotContains(t, get("/detail/mine").Body.String(), "upstream-private")
+}
+
+func TestPersonalChatHistoryNativePreview(t *testing.T) {
+	row := historyRecord{Input: `{"conversation":{"id":"chat","unused":"` + strings.Repeat("x", 9000) + `"},"contents":[{"role":"user","parts":[{"text":"` + strings.Repeat("a", 1000) + `原文结尾"}]}]}`}
+	compactHistoryRecord(&row, "原文结尾")
+	assert.Contains(t, row.Input, "原文结尾")
+	assert.Contains(t, row.Input, "chat")
+	assert.Less(t, len(row.Input), 1024)
+	assert.Empty(t, row.Signatures)
+}
 
 func TestGetBodyAuditReturnsClientResponseCapture(t *testing.T) {
 	previousDB := model.DB

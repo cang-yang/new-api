@@ -16,12 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { getRouteApi, useNavigate } from '@tanstack/react-router'
-import { useCallback, useMemo } from 'react'
+import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
+import { lazy, Suspense, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
 import type { NavGroup } from '@/components/layout/types'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CacheStatsDialog } from '@/features/system-settings/general/channel-affinity/cache-stats-dialog'
 import { useSidebarConfig } from '@/hooks/use-sidebar-config'
@@ -36,14 +37,15 @@ import {
 import { UsageLogsTable } from './components/usage-logs-table'
 import {
   isUsageLogsSectionId,
-  USAGE_LOGS_DEFAULT_SECTION,
   type UsageLogsSectionId,
 } from './section-registry'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
+const ChatHistory = lazy(() => import('@/features/chat-history'))
 const TASK_LOG_SECTIONS = ['drawing', 'task'] as const
 
 const SECTION_META: Record<UsageLogsSectionId, { titleKey: string }> = {
+  chats: { titleKey: 'Chat history' },
   common: {
     titleKey: 'Common Logs',
   },
@@ -59,10 +61,12 @@ function UsageLogsContent() {
   const { t } = useTranslation()
   const navigate = useNavigate()
   const params = route.useParams()
-  const activeCategory: UsageLogsSectionId =
-    params.section && isUsageLogsSectionId(params.section)
+  const activeCategory =
+    params.section &&
+    isUsageLogsSectionId(params.section) &&
+    params.section !== 'chats'
       ? params.section
-      : USAGE_LOGS_DEFAULT_SECTION
+      : 'common'
   const {
     selectedUserId,
     userInfoDialogOpen,
@@ -129,6 +133,16 @@ function UsageLogsContent() {
           {t(pageMeta.titleKey)}
         </SectionPageLayout.Title>
         <SectionPageLayout.Actions>
+          {activeCategory === 'common' && (
+            <Button
+              variant='outline'
+              render={
+                <Link to='/usage-logs/$section' params={{ section: 'chats' }} />
+              }
+            >
+              {t('Chat history')}
+            </Button>
+          )}
           {canManageScope && (
             <Tabs value={viewScope} onValueChange={handleViewScopeChange}>
               <TabsList>
@@ -186,6 +200,13 @@ function UsageLogsContent() {
 }
 
 export function UsageLogs() {
+  if (route.useParams().section === 'chats') {
+    return (
+      <Suspense>
+        <ChatHistory />
+      </Suspense>
+    )
+  }
   return (
     <UsageLogsProvider>
       <UsageLogsContent />

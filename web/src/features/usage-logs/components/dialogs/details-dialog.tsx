@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -75,6 +76,7 @@ import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
@@ -540,6 +542,7 @@ interface DetailsDialogProps {
 
 export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
+  const viewerId = useAuthStore((s) => s.auth.user?.id)
   const [auditRequestId, setAuditRequestId] = useState<string | null>(null)
   const detailsRef = useRef<HTMLDivElement>(null)
   const entryRef = useRef<HTMLButtonElement>(null)
@@ -784,6 +787,23 @@ export function DetailsDialog(props: DetailsDialogProps) {
       >
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
+          {viewerId === props.log.user_id &&
+            props.log.request_id &&
+            isDisplayableType(props.log.type) && (
+              <Button
+                size='sm'
+                variant='outline'
+                render={
+                  <Link
+                    to='/usage-logs/$section'
+                    params={{ section: 'chats' }}
+                    search={{ requestId: props.log.request_id }}
+                  />
+                }
+              >
+                {t('Chat history')}
+              </Button>
+            )}
           {props.log.request_id && (
             <DetailRow
               label={t('Request ID')}
