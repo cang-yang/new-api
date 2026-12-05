@@ -24,10 +24,57 @@ export async function getPolicyConfig() {
   )
   return requireServerSuccess(response.data).data
 }
-export async function savePolicyConfig(options: Record<string, string>) {
+export type CoolingRow = {
+  structured: boolean
+  channel: number
+  model: string
+  until: number
+  probe: boolean
+}
+export async function getCooldowns(offset: number) {
+  const r = await api.get<
+    Response<{ rows: CoolingRow[]; more: boolean; available: boolean }>
+  >('/api/option/request_policy/content_cooldowns', { params: { offset } })
+  return requireServerSuccess(r.data).data
+}
+export async function changeCooldown(row: CoolingRow, action: 'try' | 'reset') {
+  const r = await api.post<Response<void>>(
+    '/api/option/request_policy/content_cooldowns',
+    {
+      channel: row.channel,
+      model: row.model,
+      structured: row.structured,
+      action,
+    }
+  )
+  requireServerSuccess(r.data)
+}
+export async function savePolicyConfig(
+  options: Record<string, string>,
+  previousContent?: string
+) {
   const response = await api.patch<Response<PolicyConfig>>(
     '/api/option/request_policy',
-    { options }
+    { options, previous_content_config: previousContent }
   )
+  return requireServerSuccess(response.data).data
+}
+
+export async function previewContentRule(
+  rule: unknown,
+  model: string,
+  stage: string,
+  sample: string,
+  structured = false
+) {
+  const response = await api.post<
+    Response<{ in_scope: boolean; matched: boolean }>
+  >('/api/option/request_policy/content_preview', {
+    rule,
+    model,
+    stage,
+    sample,
+    structured,
+  })
   return requireServerSuccess(response.data).data
 }

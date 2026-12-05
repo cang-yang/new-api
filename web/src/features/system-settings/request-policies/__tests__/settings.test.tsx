@@ -188,6 +188,22 @@ afterEach(() => {
 })
 
 describe('request policy settings', () => {
+  it('starts a content rule in observation mode and never activates it merely by opening the editor', async () => {
+    await renderPolicies('/system-settings/request-policies/content')
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Add rule' })
+    )
+    expect(
+      screen.getByRole('combobox', { name: 'On match' })
+    ).toHaveTextContent('Observe only')
+    expect(
+      screen.getByRole('combobox', { name: 'Model scope' })
+    ).toHaveTextContent('Selected models only')
+    expect(
+      screen.getByRole('switch', { name: 'Enable content rules' })
+    ).not.toBeChecked()
+    expect(api.patch).not.toHaveBeenCalled()
+  })
   it.each([
     ['retry', 'Save Changes'],
     ['health', 'Save Changes'],

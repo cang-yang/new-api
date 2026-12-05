@@ -10,7 +10,7 @@ export function useSavePolicy() {
   const client = useQueryClient()
   const { t } = useTranslation()
   return useMutation({
-    mutationFn: savePolicyConfig,
+    mutationFn: (options: Record<string, string>) => savePolicyConfig(options),
     onSuccess: (data, options) => {
       client.setQueryData(['request-policy'], data)
       void client.invalidateQueries({ queryKey: ['system-options'] })

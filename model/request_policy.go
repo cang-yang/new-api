@@ -2,6 +2,7 @@ package model
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -12,15 +13,18 @@ import (
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/contentpolicy"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // RequestPolicySnapshot is the validated read model behind the request policy
 // settings API. It is rebuilt from the option map on every option write, so
 // the runtime globals updated by the same write never disagree with it.
 type RequestPolicySnapshot struct {
+	Content         *contentpolicy.Policy
 	Affinity        operation_setting.ChannelAffinitySetting
 	RetryTimes      int
 	RetryCodes      []operation_setting.StatusCodeRange
@@ -49,6 +53,7 @@ func requestPolicyDefaultOptions() map[string]string {
 		}
 	}
 	defaults["RetryTimes"] = strconv.Itoa(common.RetryTimes)
+	defaults[contentpolicy.Option] = `{"enabled":false,"rules":[]}`
 	defaults["AutomaticRetryStatusCodes"] = operation_setting.AutomaticRetryStatusCodesToString()
 	defaults["AutomaticDisableStatusCodes"] = operation_setting.AutomaticDisableStatusCodesToString()
 	defaults["AutomaticDisableKeywords"] = operation_setting.AutomaticDisableKeywordsToString()
@@ -63,6 +68,8 @@ func IsRequestPolicyOption(key string) bool {
 		return true
 	}
 	switch key {
+	case contentpolicy.Option:
+		return true
 	case "AutomaticEnableChannelEnabled", "ChannelDisableThreshold", "monitor_setting.auto_test_channel_enabled", "monitor_setting.auto_test_channel_minutes", "monitor_setting.channel_test_concurrency", "monitor_setting.channel_test_mode", "RetryTimes", "AutomaticRetryStatusCodes", "AutomaticDisableChannelEnabled", "AutomaticDisableStatusCodes", "AutomaticDisableKeywords":
 		return true
 	}
@@ -81,6 +88,14 @@ func CurrentRequestPolicy() *RequestPolicySnapshot {
 	return snapshot
 }
 
+// The request path must not build an entire settings snapshot on cold start.
+func ActiveContentRules(name string) contentpolicy.Rules {
+	if s := requestPolicySnapshot.Load(); s != nil {
+		return s.Content.Select(name)
+	}
+	return nil
+}
+
 func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, error) {
 	defaults := requestPolicyDefaults
 
@@ -92,6 +107,21 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 	}
 	maps.Copy(raw, options)
 	snapshot := &RequestPolicySnapshot{Options: raw}
+	var cfg contentpolicy.Config
+	if len(raw[contentpolicy.Option]) > 256<<10 {
+		return nil, fmt.Errorf("内容规则配置过大")
+	}
+	if err := json.Unmarshal([]byte(raw[contentpolicy.Option]), &cfg); err != nil {
+		return nil, err
+	}
+	if cfg.Rules == nil {
+		return nil, fmt.Errorf("内容规则必须是数组")
+	}
+	compiled, err := contentpolicy.Compile(cfg)
+	if err != nil {
+		return nil, err
+	}
+	snapshot.Content = compiled
 	affinityFields := map[string]string{}
 	for key, value := range raw {
 		if field, ok := strings.CutPrefix(key, "channel_affinity_setting."); ok {
@@ -209,9 +239,18 @@ func refreshRequestPolicySnapshot() error {
 // UpdateRequestPolicyOptions validates the entire resulting policy before any
 // write. Unknown JSON rule fields stay in the original option string.
 func UpdateRequestPolicyOptions(values map[string]string) error {
+	return UpdateRequestPolicyOptionsIfCurrent(values, nil)
+}
+
+var ErrContentPolicyChanged = errors.New("内容规则已被其他操作修改，请重新加载后再保存")
+
+func UpdateRequestPolicyOptionsIfCurrent(values map[string]string, expected *string) error {
 	requestPolicyOptionMutex.Lock()
 	defer requestPolicyOptionMutex.Unlock()
 	options := maps.Clone(CurrentRequestPolicy().Options)
+	if expected != nil && options[contentpolicy.Option] != *expected {
+		return ErrContentPolicyChanged
+	}
 	for key, value := range values {
 		if !IsRequestPolicyOption(key) {
 			return fmt.Errorf("not a request policy option: %s", key)
@@ -224,6 +263,22 @@ func UpdateRequestPolicyOptions(values map[string]string) error {
 	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		for key, value := range values {
+			if key == contentpolicy.Option && expected != nil {
+				if e := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&Option{Key: key, Value: requestPolicyDefaults[key]}).Error; e != nil {
+					return e
+				}
+				var current Option
+				if e := lockForUpdate(tx).Where(&Option{Key: key}).First(&current).Error; e != nil {
+					return e
+				}
+				if current.Value != *expected {
+					return ErrContentPolicyChanged
+				}
+				if e := tx.Model(&current).Update("value", value).Error; e != nil {
+					return e
+				}
+				continue
+			}
 			option := Option{Key: key}
 			if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
 				return err

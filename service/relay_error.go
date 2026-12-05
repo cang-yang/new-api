@@ -50,6 +50,15 @@ func DecideRelayRetry(c *gin.Context, err *types.NewAPIError, retryTimes int) Po
 	if retryTimes <= 0 {
 		return PolicyDecision{Action: "stop", Reason: "attempt_budget_exhausted", Source: "global"}
 	}
+	if err.GetErrorCode() == ContentMatch {
+		if _, pinned, _ := GetChannelConstraints(c).ResolvedPin(); pinned {
+			return PolicyDecision{Action: "stop", Reason: "pinned_channel", Source: "channel_constraint"}
+		}
+		if c.Request.Context().Err() != nil {
+			return PolicyDecision{Action: "stop", Reason: "client_canceled", Source: "system"}
+		}
+		return PolicyDecision{Action: "retry", Reason: "content_rule_matched", Source: "content"}
+	}
 	code := err.StatusCode
 	if code >= 200 && code < 300 {
 		return PolicyDecision{Action: "stop", Reason: "system_retry_exclusion", Source: "system"}

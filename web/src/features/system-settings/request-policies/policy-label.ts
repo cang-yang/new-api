@@ -9,6 +9,34 @@ export function policyLabel(
   source?: string
 ): string {
   switch (value) {
+    case 'no_eligible_backup':
+      return t('No eligible backup channel')
+    case 'stream_not_checked':
+      return t('Streaming response was not checked')
+    case 'content':
+      return t('Content failover')
+    case 'content_rule_matched':
+      return t('Rule matched')
+    case 'upstream_matched':
+      return t('Matched the upstream response')
+    case 'final_matched':
+      return t('Matched the response before delivery')
+    case 'channel_model_cooling':
+      return t('This channel is cooling down for this model')
+    case 'cooldown_store_unavailable':
+      return t(
+        'Shared cooldown is unavailable; request-level failover remains active'
+      )
+    case 'observe':
+      return t('Observe only')
+    case 'cooldown':
+      return t('Cooldown')
+    case 'response_not_replayable':
+      return t('This response cannot be replayed')
+    case 'check_busy':
+    case 'upstream_unavailable':
+    case 'final_unavailable':
+      return t('Complete response unavailable for inspection')
     case 'upstream_failure':
       return t('Upstream request failed')
     case 'request_failed':

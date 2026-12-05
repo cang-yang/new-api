@@ -1,0 +1,683 @@
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
+
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { TagInput } from '@/components/tag-input'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { getBodyAudit } from '@/features/usage-logs/api'
+import { handleServerError } from '@/lib/handle-server-error'
+
+import {
+  getPolicyConfig,
+  savePolicyConfig,
+  previewContentRule,
+  getCooldowns,
+  changeCooldown,
+  type CoolingRow,
+} from './api'
+
+type Rule = {
+  name: string
+  enabled: boolean
+  models: string[]
+  stages: string[]
+  scope: string
+  target: string
+  kind: string
+  pattern: string
+  action: string
+  structured_only?: boolean
+  field_type?: string
+}
+type Settings = { enabled: boolean; rules: Rule[] }
+const option = 'ContentFailoverConfig'
+const initial = '{"enabled":false,"rules":[]}'
+const fresh = (): Rule => ({
+  name: '',
+  enabled: true,
+  models: [],
+  scope: 'include',
+  stages: ['upstream'],
+  target: 'body',
+  kind: 'regex',
+  pattern: '',
+  action: 'observe',
+})
+const stages = [
+  ['upstream', 'Upstream response'],
+  ['final', 'Before client delivery'],
+]
+const actions = [
+  ['observe', 'Observe only'],
+  ['retry', 'Try another channel'],
+  ['cooldown', 'Try another channel and count towards cooldown'],
+]
+function Choice({
+  label,
+  value,
+  items,
+  onChange,
+}: {
+  label: string
+  value: string
+  items: string[][]
+  onChange: (v: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div className='space-y-1'>
+      <span className='text-sm font-medium'>{t(label)}</span>
+      <Select
+        value={value}
+        onValueChange={(v) => {
+          if (v) onChange(v)
+        }}
+      >
+        <SelectTrigger aria-label={t(label)} className='w-full'>
+          <SelectValue>
+            {t(items.find((v) => v[0] === value)?.[1] ?? value)}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {items.map(([id, key]) => (
+              <SelectItem key={id} value={id}>
+                {t(key)}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    </div>
+  )
+}
+export function ContentRulesSection() {
+  const { t } = useTranslation()
+  const q = useQuery({ queryKey: ['request-policy'], queryFn: getPolicyConfig })
+  if (q.isPending) return <LoadingState />
+  if (q.isError)
+    return (
+      <ErrorState
+        title={t('Failed to load settings')}
+        onRetry={() => void q.refetch()}
+      />
+    )
+  return <Editor initialValue={q.data.options[option] ?? initial} />
+}
+function Editor({ initialValue }: { initialValue: string }) {
+  const { t } = useTranslation()
+  const client = useQueryClient()
+  const [base, setBase] = useState(initialValue)
+  const [sourceId] = useState(
+    () => new URLSearchParams(window.location.search).get('sample') ?? ''
+  )
+  const [config, setConfig] = useState<Settings>(() => {
+    const loaded: Settings = JSON.parse(initialValue)
+    return sourceId ? { ...loaded, rules: [...loaded.rules, fresh()] } : loaded
+  })
+  const [index, edit] = useState<number | null>(
+    sourceId ? config.rules.length - 1 : null
+  )
+  const save = useMutation({
+    mutationFn: () =>
+      savePolicyConfig({ [option]: JSON.stringify(config) }, base),
+    onSuccess: (data) => {
+      setBase(data.options[option])
+      client.setQueryData(['request-policy'], data)
+      void client.invalidateQueries({ queryKey: ['system-options'] })
+      toast.success(t('Saved successfully'))
+    },
+    onError: (error) => handleServerError(error),
+  })
+  const r = index === null ? undefined : config.rules[index]
+  function patch(fields: Partial<Rule>) {
+    setConfig((v) => ({
+      ...v,
+      rules: v.rules.map((row, i) =>
+        i === index ? { ...row, ...fields } : row
+      ),
+    }))
+  }
+  function move(i: number, n: number) {
+    const rules = [...config.rules]
+    ;[rules[i], rules[n]] = [rules[n], rules[i]]
+    setConfig({ ...config, rules })
+    edit(null)
+  }
+  return (
+    <section className='space-y-5'>
+      <header className='space-y-2'>
+        <h2 className='text-xl font-semibold'>{t('Content failover')}</h2>
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            'Check non-streaming Chat Completions before delivery. Other endpoints and streaming requests keep their existing behavior.'
+          )}
+        </p>
+      </header>
+      <fieldset disabled={save.isPending} className='space-y-4'>
+        <label className='flex items-center justify-between rounded-lg border p-4'>
+          {t('Enable content rules')}
+          <Switch
+            checked={config.enabled}
+            onCheckedChange={(enabled) => setConfig({ ...config, enabled })}
+          />
+        </label>
+        {config.rules.length === 0 && (
+          <p className='text-muted-foreground text-sm'>
+            {t(
+              'No content rules. Add one to recognize an unusable response even when the upstream returned HTTP 200.'
+            )}
+          </p>
+        )}
+        {config.rules.map((row, i) => (
+          <div
+            key={i}
+            className='flex flex-wrap items-center gap-2 border-b pb-2'
+          >
+            <Button
+              variant='ghost'
+              onClick={() => edit(index === i ? null : i)}
+            >
+              {row.name || t('New rule')}
+            </Button>
+            <span className='text-muted-foreground flex-1 text-xs'>
+              {row.scope === 'all'
+                ? t('All models')
+                : `${t(row.scope === 'exclude' ? 'All except selected models' : 'Selected models only')}: ${(row.models ?? []).join(', ')}`}{' '}
+              ·{' '}
+              {row.stages
+                .map((stage) => t(stages.find((v) => v[0] === stage)![1]))
+                .join(' / ')}{' '}
+              · {t(actions.find((v) => v[0] === row.action)![1])}
+            </span>
+            <Switch
+              aria-label={t('Enable rule')}
+              checked={row.enabled}
+              onCheckedChange={(enabled) =>
+                setConfig({
+                  ...config,
+                  rules: config.rules.map((v, k) =>
+                    k === i ? { ...v, enabled } : v
+                  ),
+                })
+              }
+            />
+            <Button
+              variant='ghost'
+              aria-label={t('Move up')}
+              disabled={!i}
+              onClick={() => move(i, i - 1)}
+            >
+              ↑
+            </Button>
+            <Button
+              variant='ghost'
+              aria-label={t('Move down')}
+              disabled={i === config.rules.length - 1}
+              onClick={() => move(i, i + 1)}
+            >
+              ↓
+            </Button>
+          </div>
+        ))}
+        {r && (
+          <div className='space-y-4 rounded-lg border p-4'>
+            <label className='block text-sm font-medium'>
+              {t('Rule name')}
+              <Input
+                value={r.name}
+                onChange={(e) => patch({ name: e.target.value })}
+              />
+            </label>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <Choice
+                label='Model scope'
+                value={r.scope}
+                items={[
+                  ['include', 'Selected models only'],
+                  ['exclude', 'All except selected models'],
+                  ['all', 'All models'],
+                ]}
+                onChange={(scope) => patch({ scope })}
+              />
+              {r.scope !== 'all' && (
+                <div>
+                  <p className='text-sm font-medium'>
+                    {t('Client model names')}
+                  </p>
+                  <TagInput
+                    value={r.models ?? []}
+                    onChange={(models) => patch({ models })}
+                  />
+                </div>
+              )}
+            </div>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <Choice
+                label='Inspection stage'
+                value={r.stages.length === 2 ? 'both' : r.stages[0]}
+                items={[...stages, ['both', 'Both stages']]}
+                onChange={(v) =>
+                  patch({ stages: v === 'both' ? ['upstream', 'final'] : [v] })
+                }
+              />
+              <Choice
+                label='Check for'
+                value={r.kind}
+                items={[
+                  ['regex', 'Regular expression'],
+                  ['contains', 'Contains text'],
+                  ['invalid_json', 'Invalid JSON'],
+                  ['field', 'Missing or incorrect JSON field'],
+                  ['empty', 'Empty assistant answer'],
+                ]}
+                onChange={(kind) =>
+                  patch({
+                    kind,
+                    ...(kind === 'field'
+                      ? { field_type: r.field_type ?? 'any', target: 'answer' }
+                      : {}),
+                    ...(kind === 'empty' ? { target: 'answer' } : {}),
+                  })
+                }
+              />
+              {r.kind !== 'empty' && (
+                <Choice
+                  label='Inspect'
+                  value={r.target}
+                  items={[
+                    ['body', 'Complete response body'],
+                    ['answer', 'Decoded assistant text'],
+                  ]}
+                  onChange={(target) => patch({ target })}
+                />
+              )}
+              <Choice
+                label='On match'
+                value={r.action}
+                items={actions}
+                onChange={(action) => patch({ action })}
+              />
+            </div>
+            {r.action === 'cooldown' && (
+              <p className='text-muted-foreground text-sm'>
+                {t(
+                  'Three different requests in two minutes cool this channel and model for 30 seconds. Failed probes double the interval up to 15 minutes. Without Redis, only the current request switches.'
+                )}
+              </p>
+            )}
+            <label className='flex items-center justify-between gap-3 text-sm'>
+              {t('Only when the client requests JSON')}
+              <Switch
+                checked={!!r.structured_only}
+                onCheckedChange={(structured_only) =>
+                  patch({ structured_only })
+                }
+              />
+            </label>
+            {r.kind === 'field' && (
+              <Choice
+                label='Required field type'
+                value={r.field_type ?? 'any'}
+                items={[
+                  ['any', 'Any type'],
+                  ['string', 'string'],
+                  ['number', 'number'],
+                  ['boolean', 'boolean'],
+                  ['object', 'object'],
+                  ['array', 'array'],
+                ]}
+                onChange={(field_type) => patch({ field_type })}
+              />
+            )}
+            {(r.kind === 'contains' ||
+              r.kind === 'regex' ||
+              r.kind === 'field') && (
+              <label className='block text-sm font-medium'>
+                {t(r.kind === 'field' ? 'Required top-level field' : 'Pattern')}
+                <Input
+                  value={r.pattern}
+                  placeholder={
+                    r.kind === 'field' ? 'result' : 'SERVICE_OVERLOADED'
+                  }
+                  onChange={(e) => patch({ pattern: e.target.value })}
+                />
+              </label>
+            )}
+            <Preview key={index} rule={r} sourceId={sourceId} />
+            <Button
+              variant='ghost'
+              onClick={() => {
+                setConfig({
+                  ...config,
+                  rules: config.rules.filter((_, i) => i !== index),
+                })
+                edit(null)
+              }}
+            >
+              {t('Remove rule')}
+            </Button>
+          </div>
+        )}
+        <div className='flex gap-2'>
+          <Button
+            variant='outline'
+            onClick={() => {
+              edit(config.rules.length)
+              setConfig({ ...config, rules: [...config.rules, fresh()] })
+            }}
+          >
+            {t('Add rule')}
+          </Button>
+          <Button
+            disabled={
+              JSON.stringify(config) === JSON.stringify(JSON.parse(base))
+            }
+            onClick={() => save.mutate()}
+          >
+            {t('Save changes')}
+          </Button>
+        </div>
+      </fieldset>
+      <Cooldowns />
+    </section>
+  )
+}
+function Cooldowns() {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false),
+    [offset, setOffset] = useState(0)
+  const q = useQuery({
+    queryKey: ['content-cooldowns', offset],
+    queryFn: () => getCooldowns(offset),
+    enabled: open,
+    refetchInterval: open ? 15000 : false,
+  })
+  const m = useMutation({
+    mutationFn: ({
+      row,
+      action,
+    }: {
+      row: CoolingRow
+      action: 'try' | 'reset'
+    }) => changeCooldown(row, action),
+    onSuccess: () => void q.refetch(),
+    onError: (error) => handleServerError(error),
+  })
+  return (
+    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary className='cursor-pointer font-medium'>
+        {t('Cooling channels by model')}
+      </summary>
+      {open && (
+        <div className='mt-3 space-y-2'>
+          {q.isPending ? (
+            <LoadingState />
+          ) : q.isError ? (
+            <ErrorState
+              title={t('Failed to load settings')}
+              onRetry={() => void q.refetch()}
+            />
+          ) : (
+            <>
+              {!q.data.available ? (
+                <p>
+                  {t(
+                    'Shared cooldown is unavailable; request-level failover remains active'
+                  )}
+                </p>
+              ) : (
+                !q.data.rows.length && (
+                  <p>{t('No cooling channels on this page')}</p>
+                )
+              )}
+              {q.data.rows.map((row) => (
+                <div
+                  key={`${row.channel}:${row.model}:${row.structured}`}
+                  className='flex flex-wrap items-center gap-2 rounded-lg border p-2'
+                >
+                  <span className='flex-1'>
+                    #{row.channel} · {row.model}
+                    {row.structured ? ' · JSON' : ''}
+                  </span>
+                  <span>
+                    {row.probe
+                      ? t('Probe in progress')
+                      : row.until <= Date.now()
+                        ? t('Waiting for one trial request')
+                        : new Date(row.until).toLocaleTimeString()}
+                  </span>
+                  <Button
+                    size='sm'
+                    variant='outline'
+                    disabled={
+                      m.isPending || row.probe || row.until <= Date.now()
+                    }
+                    onClick={() => m.mutate({ row, action: 'try' })}
+                  >
+                    {t('Allow a trial now')}
+                  </Button>
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    disabled={m.isPending}
+                    onClick={() => m.mutate({ row, action: 'reset' })}
+                  >
+                    {t('Clear cooldown')}
+                  </Button>
+                </div>
+              ))}
+              {(offset > 0 || q.data.more) && (
+                <div className='flex gap-2'>
+                  <Button
+                    disabled={!offset}
+                    onClick={() => setOffset(offset - 50)}
+                  >
+                    {t('Previous')}
+                  </Button>
+                  <Button
+                    disabled={!q.data.more}
+                    onClick={() => setOffset(offset + 50)}
+                  >
+                    {t('Next')}
+                  </Button>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </details>
+  )
+}
+function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
+  const { t } = useTranslation()
+  const [sample, sampleSet] = useState('')
+  const [model, modelSet] = useState(rule.models?.[0] ?? '')
+  const [stage, stageSet] = useState(rule.stages[0])
+  const [requestId, setRequestId] = useState(sourceId)
+  const historical = useMutation({
+    mutationFn: getBodyAuditForPreview,
+    onError: (error) => handleServerError(error),
+    gcTime: 0,
+  })
+  const [structured, setStructured] = useState(!!rule.structured_only)
+  const key = JSON.stringify([rule, model, stage, sample, structured])
+  const q = useMutation({
+    mutationFn: async () => ({
+      key,
+      ...(await previewContentRule(rule, model, stage, sample, structured)),
+    }),
+    onError: (error) => handleServerError(error),
+  })
+  return (
+    <details open={sourceId ? true : undefined}>
+      <summary className='cursor-pointer text-sm font-medium'>
+        {t('Test with a sample')}
+      </summary>
+      <div className='mt-3 space-y-2'>
+        <div className='flex flex-wrap gap-2'>
+          <Input
+            className='max-w-sm'
+            aria-label={t('Request ID')}
+            placeholder={t('Request ID')}
+            value={requestId}
+            onChange={(e) => setRequestId(e.target.value)}
+          />
+          <Button
+            variant='outline'
+            disabled={!requestId.trim() || historical.isPending}
+            onClick={() => historical.mutate(requestId.trim())}
+          >
+            {t('Load logged responses')}
+          </Button>
+        </div>
+        {historical.data?.id === requestId.trim() && (
+          <div className='flex flex-wrap gap-2'>
+            {historical.data.samples.length ? (
+              historical.data.samples.map((s) => (
+                <Button
+                  key={s.label}
+                  variant='outline'
+                  onClick={() => {
+                    sampleSet(s.body)
+                    stageSet(s.stage)
+                    modelSet(historical.data?.model ?? '')
+                  }}
+                >
+                  {s.attempt
+                    ? `${t('Upstream response')} · ${s.attempt}`
+                    : t(s.label)}
+                </Button>
+              ))
+            ) : (
+              <p role='status'>
+                {t('No complete response retained for inspection')}
+              </p>
+            )}
+          </div>
+        )}
+        <Input
+          aria-label={t('Model')}
+          placeholder={t('Model')}
+          value={model}
+          onChange={(e) => modelSet(e.target.value)}
+        />
+        <Choice
+          label='Sample stage'
+          items={stages}
+          value={stage}
+          onChange={stageSet}
+        />
+        <Textarea
+          aria-label={t('Response body')}
+          placeholder={t(
+            'Paste a response body. No model request will be sent.'
+          )}
+          value={sample}
+          onChange={(e) => sampleSet(e.target.value)}
+        />
+        {rule.structured_only && (
+          <label className='flex items-center justify-between text-sm'>
+            {t('Sample client requested JSON')}
+            <Switch checked={structured} onCheckedChange={setStructured} />
+          </label>
+        )}
+        <Button
+          variant='outline'
+          disabled={q.isPending || !model}
+          onClick={() => q.mutate()}
+        >
+          {t('Test rule')}
+        </Button>
+        {q.data?.key === key && (
+          <p role='status'>
+            {t(
+              !q.data.in_scope
+                ? 'Outside rule scope'
+                : q.data.matched
+                  ? 'Rule matched'
+                  : 'No match'
+            )}
+          </p>
+        )}
+      </div>
+    </details>
+  )
+}
+
+async function getBodyAuditForPreview(id: string) {
+  const audit = await getBodyAudit(id, true)
+  const samples: {
+    stage: string
+    label: string
+    body: string
+    attempt?: number
+  }[] = []
+  if (audit) {
+    const add = (
+      s: string,
+      label: string,
+      body: string,
+      encoding: string,
+      complete: boolean,
+      truncated: boolean,
+      size: number,
+      attempt?: number
+    ) => {
+      if (
+        encoding === 'utf-8' &&
+        complete &&
+        !truncated &&
+        size <= 1048576 &&
+        body
+      )
+        samples.push({ stage: s, label, body, attempt })
+    }
+    for (const a of audit.attempts ?? [])
+      add(
+        'upstream',
+        `attempt-${a.id}`,
+        a.response_body,
+        a.response_body_encoding,
+        a.complete,
+        a.response_body_truncated,
+        a.response_body_size,
+        a.attempt_no
+      )
+    if (!samples.length)
+      add(
+        'upstream',
+        'Upstream response',
+        audit.response_body,
+        audit.response_body_encoding,
+        audit.response_complete,
+        audit.response_body_truncated,
+        audit.response_body_size
+      )
+    add(
+      'final',
+      'Before client delivery',
+      audit.client_response_body,
+      audit.client_response_body_encoding,
+      audit.client_response_complete,
+      audit.client_response_body_truncated,
+      audit.client_response_body_size
+    )
+  }
+  return { id, model: audit?.model_name ?? '', samples }
+}

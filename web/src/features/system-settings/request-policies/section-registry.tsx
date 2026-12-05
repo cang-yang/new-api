@@ -18,10 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { createSectionRegistry } from '../utils/section-registry'
 import { ChannelHealthSection } from './channel-health-section'
+import { ContentRulesSection } from './content-section'
 import type { RequestPolicySettings } from './defaults'
 import { RoutingPolicySection } from './routing-section'
 
 const POLICY_SECTIONS = [
+  {
+    id: 'content',
+    titleKey: 'Content failover',
+    build: () => <ContentRulesSection />,
+  },
   {
     id: 'routing',
     titleKey: 'Sessions and retries',

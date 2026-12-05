@@ -35,6 +35,21 @@ import (
 // StageReply is the stage name of reply checks in steps and records.
 const StageReply = jsplugin.ReplyHook
 
+// Install the request-lifetime report writer outside an attempt-lifetime
+// delivery gate so reports cannot see a discarded response.
+func PrepareContentReport(c *gin.Context, info *relaycommon.RelayInfo) {
+	p := planOf(c)
+	if p == nil {
+		return
+	}
+	setting, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	typ := 0
+	if info.ChannelMeta != nil {
+		typ = info.ChannelType
+	}
+	p.capture(c, requestGroup(c), info.OriginModelName, typ, setting.RequestPlugins)
+}
+
 // Parts of the reply check contract (pluginkit/v1.md).
 const (
 	// replyMask replaces every masked span; plugins cannot choose it.

@@ -29,6 +29,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { AuditCapture } from '../../lib/audit-workspace'
 import type { BodyAudit } from '../../types'
@@ -43,6 +45,9 @@ export function AuditWorkspace(props: {
   const { t } = useTranslation()
   const [source, setSource] = useState('result')
   const audit = props.audit
+  const canEditRules = useAuthStore(
+    (s) => s.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const notSent = audit.trace?.client_terminal_kind === 'not_sent'
   const hasClient =
     audit.client_response_status > 0 ||
@@ -142,6 +147,16 @@ export function AuditWorkspace(props: {
           </SelectContent>
         </Select>
         <div className='ml-auto shrink-0'>
+          {canEditRules && source === 'result' && (
+            <a
+              className='mr-2 text-sm underline'
+              target='_blank'
+              rel='noreferrer'
+              href={`/system-settings/request-policies/content?sample=${encodeURIComponent(audit.request_id)}`}
+            >
+              {t('Test a content rule')}
+            </a>
+          )}
           {responseStatus > 0 &&
             source !== 'execution' &&
             source !== 'request' && (

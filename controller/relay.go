@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/contentpolicy"
 	pluginruntime "github.com/QuantumNous/new-api/pkg/jsplugin"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
@@ -218,8 +219,31 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	var contentRules contentpolicy.Rules
+	if relayFormat == types.RelayFormatOpenAI && relayInfo.RelayMode == relayconstant.RelayModeChatCompletions && !relayInfo.IsStream {
+		if req, ok := initialCompiledRequest.(*kitdto.GeneralOpenAIRequest); ok && req.WebSearchOptions == nil && !slices.ContainsFunc(req.Tools, func(t kitdto.ToolCallRequest) bool { return t.Type != "function" }) {
+			contentRules = model.ActiveContentRules(relayInfo.OriginModelName)
+			if original, ok := request.(*kitdto.GeneralOpenAIRequest); ok {
+				format := original.ResponseFormat
+				contentRules = contentRules.ForRequest(format != nil && (format.Type == "json_schema" || format.Type == "json_object"))
+			}
+		}
+	}
+	contentRetry := false
+	retryParam.ContentCircuit = service.NewContentCircuit(contentRules, relayInfo.OriginModelName, relayInfo.RequestId)
+	defer retryParam.ContentCircuit.Release(c)
+	var activeAttempt *service.ContentAttempt
+	defer func() { activeAttempt.Close() }()
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+		retryParam.ContentCircuit.Release(c)
+		if len(contentRules) > 0 && len(model.ActiveContentRules(relayInfo.OriginModelName)) == 0 {
+			contentRules = nil
+			retryParam.ContentCircuit = nil
+		}
+		if contentRetry && (service.RequestPolicy(c).Attempts > common.RetryTimes || c.Request.Context().Err() != nil) {
+			break
+		}
 		relayInfo.StreamStatus = nil
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
@@ -228,9 +252,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
+			if contentRetry && channelErr.GetErrorCode() == types.ErrorCodeGetChannelFailed {
+				service.RequestPolicy(c).AddEvent(service.PolicyEvent{Decision: service.PolicyDecision{Action: "stop", Reason: "no_eligible_backup", Source: "content"}})
+				newAPIError = types.NewErrorWithStatusCode(errors.New("no eligible backup channel available"), service.ContentUnavailable, 503, types.ErrOptionWithSkipRetry())
+			}
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
+		retryParam.BestRemaining = false
 		selectedSettingsForScripts, _ := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
 		selectedSettingsForScripts.SillyTavernPreset = initialOtherSettings.SillyTavernPreset
 		selectedSettingsForScripts.Worldbook = initialOtherSettings.Worldbook
@@ -300,6 +329,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
+		if len(contentRules) > 0 {
+			requestplugin.PrepareContentReport(c, relayInfo)
+			activeAttempt, newAPIError = service.BeginContentAttempt(c, contentRules)
+			if activeAttempt != nil {
+				activeAttempt.Circuit = retryParam.ContentCircuit
+			}
+			if newAPIError != nil {
+				break
+			}
+		}
 		// Reply plugins check the payload after any preset reply transforms.
 		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
 		var textFilter *service.ResponseTextFilterWriter
@@ -316,6 +355,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			if err := textFilter.Admit(c); err != nil {
 				_ = textFilter.Finish(c, false)
 				finishReply()
+				activeAttempt.Close()
 				newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 				if errors.Is(err, service.ErrReplyProcessingBusy) {
 					c.Header("Retry-After", "1")
@@ -341,6 +381,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 		}
 		finishReply()
+		newAPIError = activeAttempt.Finish(newAPIError)
 		service.RecordAdaptationWriteback(c, newAPIError == nil)
 		service.RefreshBodyAuditAdaptationSnapshot(c, relayInfo)
 
@@ -353,9 +394,22 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 
-		decision := service.DecideRelayRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry())
+		remaining := common.RetryTimes - retryParam.GetRetry()
+		if contentRetry || newAPIError.GetErrorCode() == service.ContentMatch {
+			remaining = min(remaining, common.RetryTimes+1-service.RequestPolicy(c).Attempts)
+		}
+		decision := service.DecideRelayRetry(c, newAPIError, remaining)
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
-		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		if newAPIError.GetErrorCode() == service.ContentMatch || newAPIError.GetErrorCode() == service.ContentUnavailable {
+			service.RecordRelayErrorLog(c, channel.Id, newAPIError, relayInfo)
+			if decision.Action == "retry" {
+				service.GetChannelConstraints(c).AddFilter(taskdto.ChannelFilter{Kind: taskdto.FilterRejectedResponse, RejectedChannelID: channel.Id})
+				retryParam.BestRemaining = true
+				contentRetry = true
+			}
+		} else {
+			processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
+		}
 
 		if decision.Action != "retry" {
 			break
@@ -712,10 +766,24 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 			Name:    c.GetString("channel_name"),
 			AutoBan: &autoBanInt,
 		}
-		service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
-		return channel, nil
+		if retryParam.ContentCircuit.Allow(c, channel.Id) {
+			service.RequestPolicy(c).BeginAttempt(channel, info.UsingGroup)
+			return channel, nil
+		}
+		if err := excludeCoolingChannel(c, retryParam, channel.Id); err != nil {
+			return nil, err
+		}
 	}
 	channel, selectGroup, err := service.CacheGetRandomSatisfiedChannel(retryParam)
+	for skipped := 0; err == nil && channel != nil && !retryParam.ContentCircuit.Allow(c, channel.Id); skipped++ {
+		if e := excludeCoolingChannel(c, retryParam, channel.Id); e != nil {
+			return nil, e
+		}
+		if skipped >= 31 || c.Request.Context().Err() != nil {
+			return nil, types.NewErrorWithStatusCode(errors.New("no eligible channel available for this request"), service.ContentUnavailable, 503, types.ErrOptionWithSkipRetry())
+		}
+		channel, selectGroup, err = service.CacheGetRandomSatisfiedChannel(retryParam)
+	}
 	if err != nil {
 		return nil, types.NewError(errors.New(i18n.T(c, i18n.MsgRelayRetryGetChannelFailed, map[string]any{"Group": selectGroup, "Model": info.OriginModelName, "Error": err.Error()})), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
@@ -735,6 +803,16 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 
 func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
 	return service.ShouldRetryRelayError(c, openaiErr, retryTimes)
+}
+
+func excludeCoolingChannel(c *gin.Context, param *service.RetryParam, id int) *types.NewAPIError {
+	cc := service.GetChannelConstraints(c)
+	if _, pin, _ := cc.ResolvedPin(); pin || service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
+		return types.NewErrorWithStatusCode(errors.New("the required channel is temporarily unavailable for this model"), service.ContentUnavailable, 503, types.ErrOptionWithSkipRetry())
+	}
+	cc.AddFilter(taskdto.ChannelFilter{Kind: taskdto.FilterRejectedResponse, RejectedChannelID: id})
+	param.BestRemaining = true
+	return nil
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {

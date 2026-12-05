@@ -47,12 +47,15 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 }
 
 type RetryParam struct {
-	Ctx          *gin.Context
-	TokenGroup   string
-	ModelName    string
-	RequestPath  string
-	Retry        *int
-	resetNextTry bool
+	// After a content rejection the candidate set has shrunk. Try its best tier.
+	BestRemaining  bool
+	ContentCircuit *ContentCircuit
+	Ctx            *gin.Context
+	TokenGroup     string
+	ModelName      string
+	RequestPath    string
+	Retry          *int
+	resetNextTry   bool
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -150,6 +153,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				groupRetry = 0
 			}
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
+			if param.BestRemaining {
+				priorityRetry = 0
+			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
 			candidate, groupErr := model.GetRandomSatisfiedChannel(
@@ -202,10 +208,14 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		return nil, param.TokenGroup, lookupErr
 	}
 
+	priorityRetry := max(param.GetRetry()-affinityRetryOffset, 0)
+	if param.BestRemaining {
+		priorityRetry = 0
+	}
 	channel, err := model.GetRandomSatisfiedChannel(
 		param.TokenGroup,
 		param.ModelName,
-		max(param.GetRetry()-affinityRetryOffset, 0),
+		priorityRetry,
 		filters,
 	)
 	if err != nil {

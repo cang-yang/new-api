@@ -191,6 +191,11 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		}
 	}
 
+	if !info.IsStream {
+		if policyErr := service.InspectChatBeforeConversion(c, httpResp); policyErr != nil {
+			return policyErr
+		}
+	}
 	usage, newApiErr := adaptor.DoResponse(c, httpResp, info)
 	if newApiErr != nil {
 		// reset status code 重置状态码
