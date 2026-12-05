@@ -29,7 +29,7 @@ func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
 	require.NoError(t, err)
 	out, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "upstream_response", Body: []byte("upstream-private")})
 	require.NoError(t, err)
-	require.NoError(t, db.Create(&model.AuditTrace{UserId: 1, RequestId: "mine", OriginalRequestBlobId: in.Id, ClientResponseBlobId: out.Id}).Error)
+	require.NoError(t, db.Create(&model.AuditTrace{UserId: 1, RequestId: "mine", RequestModel: "client/alias", OriginalRequestBlobId: in.Id, ClientResponseBlobId: out.Id}).Error)
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("id", 1) })
 	r.GET("/list", GetOwnChatRecordList)
@@ -42,8 +42,11 @@ func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
 		return w
 	}
 	assert.Equal(t, 404, get("/detail/foreign").Code)
+	assert.Equal(t, 400, get("/list?keys=1,bad").Code)
+	assert.NotContains(t, get("/list?keys=1,2").Body.String(), `"mine"`)
 	result := get("/list")
 	require.Equal(t, 200, result.Code)
+	assert.Contains(t, result.Body.String(), `"model":"client/alias"`)
 	assert.Contains(t, result.Body.String(), "protected-tail")
 	assert.Contains(t, result.Body.String(), "no-body")
 	assert.NotContains(t, result.Body.String(), "foreign")

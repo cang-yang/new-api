@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Yesterday": "Yesterday",
     "Client model used for rule matching": "Client model used for rule matching",
     "Cannot verify model scope: this log does not identify the client model.": "Cannot verify model scope: this log does not identify the client model.",
     "1. Apply this rule to": "1. Apply this rule to",

@@ -1,5 +1,6 @@
 {
   "translation": {
+    "Yesterday": "Hôm qua",
     "Client model used for rule matching": "Mô hình máy khách dùng để đối chiếu quy tắc",
     "Cannot verify model scope: this log does not identify the client model.": "Không thể kiểm tra phạm vi: nhật ký không có tên mô hình do máy khách yêu cầu.",
     "1. Apply this rule to": "1 · Yêu cầu áp dụng",

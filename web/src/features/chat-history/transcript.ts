@@ -3,6 +3,7 @@ export type RecordMeta = {
   time: number
   model: string
   scope: number
+  group?: string
   failed: boolean
   background?: boolean
 }
@@ -222,6 +223,7 @@ export function transcript(c: Capture): Turn {
   return {
     id: c.id,
     scope: c.scope,
+    group: c.group,
     time: c.time,
     model: c.model,
     failed: c.failed || !!s?.interrupted,

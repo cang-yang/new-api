@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -25,6 +27,7 @@ type historyRecord struct {
 	Time            int64    `json:"time"`
 	Model           string   `json:"model"`
 	Scope           int      `json:"scope"`
+	Group           string   `json:"group,omitempty"`
 	Background      bool     `json:"background,omitempty"`
 	Failed          bool     `json:"failed"`
 	Complete        bool     `json:"complete"`
@@ -250,6 +253,9 @@ func readHistoryRecord(user int, log *model.Log) (historyRecord, error) {
 	if user <= 0 || trace.UserId != user {
 		return r, nil
 	}
+	if trace.RequestModel != "" {
+		r.Model = trace.RequestModel
+	}
 	r.Failed = trace.ClientStatus >= 400 || (r.Failed && trace.ClientStatus == 0)
 	for _, side := range []struct {
 		id       int64
@@ -280,7 +286,40 @@ func readHistoryRecord(user int, log *model.Log) (historyRecord, error) {
 }
 
 func historyMetadata(l *model.Log) historyRecord {
-	return historyRecord{ID: l.RequestId, Time: l.CreatedAt, Model: l.ModelName, Scope: l.TokenId, Failed: l.Type == model.LogTypeError, Background: l.TokenId == 0 && l.TokenName == "Model test"}
+	return historyRecord{ID: l.RequestId, Time: l.CreatedAt, Model: l.ModelName, Scope: l.TokenId, Group: l.Group, Failed: l.Type == model.LogTypeError, Background: l.TokenId == 0 && l.TokenName == "Model test"}
+}
+
+func GetOwnChatOptions(c *gin.Context) {
+	user := c.GetInt("id")
+	if user <= 0 {
+		c.Status(http.StatusUnauthorized)
+		return
+	}
+	var since int64
+	if c.GetInt("role") < common.RoleAdminUser {
+		since, _ = limitLogTimeRange(0, 0)
+	}
+	options, err := model.GetHistoryOptions(c.Request.Context(), user, since)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	group, err := model.GetUserGroup(user, false)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	current := []string{}
+	for name := range service.GetUserUsableGroups(group) {
+		current = append(current, name)
+	}
+	options.Groups = append(options.Groups, current...)
+	options.Models = append(options.Models, service.GetGroupsEnabledModels(current)...)
+	slices.Sort(options.Groups)
+	slices.Sort(options.Models)
+	options.Groups = slices.Compact(options.Groups)
+	options.Models = slices.Compact(options.Models)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": options})
 }
 
 func GetOwnChatRecord(c *gin.Context) {
@@ -356,6 +395,16 @@ func GetOwnChatRecordList(c *gin.Context) {
 	start, _ := strconv.ParseInt(c.Query("start"), 10, 64)
 	channel, _ := strconv.Atoi(c.Query("channel"))
 	filter := model.LogFilter{EndTimestamp: until, StartTimestamp: max(0, start), Channel: max(0, channel), ModelName: c.Query("model")}
+	if keys := c.Query("keys"); keys != "" {
+		for key := range strings.SplitSeq(keys, ",") {
+			id, err := strconv.Atoi(key)
+			if err != nil || id <= 0 || len(filter.TokenIDs) >= 200 {
+				c.Status(http.StatusBadRequest)
+				return
+			}
+			filter.TokenIDs = append(filter.TokenIDs, id)
+		}
+	}
 	if c.GetInt("role") < common.RoleAdminUser {
 		minimum, _ := limitLogTimeRange(0, 0)
 		filter.StartTimestamp = max(filter.StartTimestamp, minimum)

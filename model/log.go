@@ -480,6 +480,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 // LogFilter is the usage-log search shared by the log list and the log export.
 // Username and Channel are administrator filters.
 type LogFilter struct {
+	TokenIDs          []int
 	Type              int
 	StartTimestamp    int64
 	EndTimestamp      int64
@@ -494,6 +495,9 @@ type LogFilter struct {
 
 func (f LogFilter) apply(tx *gorm.DB) (*gorm.DB, error) {
 	var err error
+	if len(f.TokenIDs) > 0 {
+		tx = tx.Where("logs.token_id IN ?", f.TokenIDs)
+	}
 	if f.Type != LogTypeUnknown {
 		tx = tx.Where("logs.type = ?", f.Type)
 	}

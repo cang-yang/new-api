@@ -18,6 +18,8 @@ import { useMediaQuery } from '@/hooks'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { loadCapture, loadHistory } from './api'
+import { bounds, emptyFilters, matchesTurn } from './filter-values'
+import { HistoryFilterBar } from './filters'
 import { HistoryList } from './history-list'
 import { HistoryReader } from './reader'
 import {
@@ -52,22 +54,19 @@ export default function ChatHistory() {
   const [reading, setReading] = useState(!!initial),
     [focus, setFocus] = useState(false),
     [details, setDetails] = useState('')
-  const [filters, setFilters] = useState({
-    model: '',
-    channel: '',
-    start: 0,
-    end: 0,
-  })
+  const [filters, setFilters] = useState(emptyFilters)
+  const { start, end } = bounds(filters)
+  // Large selections still work without exceeding the query-string budget.
+  const keys = filters.keys.length <= 200 ? filters.keys.join(',') : ''
   const [revision, refresh] = useState(0)
   const history = useInfiniteQuery({
-    queryKey: ['own-chat-history', user, submitted, filters, revision],
+    queryKey: ['own-chat-history', user, submitted, keys, start, end, revision],
     enabled: !!user,
-    initialPageParam: { page: 0, until: filters.end },
+    initialPageParam: { page: 0, until: end },
     queryFn: ({ pageParam, signal }) =>
       loadHistory(pageParam.page, pageParam.until, signal, submitted, {
-        start: filters.start,
-        model: filters.model,
-        channel: filters.channel,
+        start,
+        keys,
       }),
     getNextPageParam: (p) => p.next,
     refetchOnWindowFocus: false,
@@ -134,6 +133,7 @@ export default function ChatHistory() {
         return []
       }
       const hits = group
+        .filter((v) => matchesTurn(v, filters, start, end))
         .filter((v) => kind !== 'Failed' || v.failed)
         .filter(
           (v) =>
@@ -149,7 +149,7 @@ export default function ChatHistory() {
         )
       return hits.length ? [{ group, hits }] : []
     })
-  }, [groups, turns, kind, words, mode])
+  }, [groups, turns, kind, words, mode, filters, start, end])
   const fetchNextPage = history.fetchNextPage
   const loadNext = useCallback(() => {
     void fetchNextPage({ cancelRefetch: false })
@@ -333,62 +333,18 @@ export default function ChatHistory() {
                 </Button>
               ))}
           </nav>
-          <details
-            className={`${reading ? 'hidden md:block' : ''} text-muted-foreground text-sm`}
-          >
-            <summary className='cursor-pointer'>
-              {t('Filters')}
-              {filters.model || filters.channel || filters.start || filters.end
-                ? ' •'
-                : ''}
-            </summary>
-            <form
-              className='flex flex-wrap items-end gap-2 py-2'
-              onSubmit={(e) => {
-                e.preventDefault()
-                const f = new FormData(e.currentTarget)
-                const start = String(f.get('start') || ''),
-                  end = String(f.get('end') || '')
-                setFilters({
-                  model: String(f.get('model') || '').trim(),
-                  channel: String(f.get('channel') || ''),
-                  start: start
-                    ? new Date(`${start}T00:00:00`).getTime() / 1000
-                    : 0,
-                  end: end ? new Date(`${end}T23:59:59`).getTime() / 1000 : 0,
-                })
-                setExact('')
-                setReading(false)
-              }}
-            >
-              <label>
-                {t('Model')}
-                <Input name='model' maxLength={128} />
-              </label>
-              <label>
-                {t('Channel ID')}
-                <Input name='channel' type='number' min='1' />
-              </label>
-              <label>
-                {t('From')}
-                <Input type='date' name='start' />
-              </label>
-              <label>
-                {t('Until')}
-                <Input type='date' name='end' />
-              </label>
-              <Button type='submit'>{t('Apply')}</Button>
-              <Button
-                type='reset'
-                variant='ghost'
-                onClick={() =>
-                  setFilters({ model: '', channel: '', start: 0, end: 0 })
-                }
-              >
-                {t('Reset')}
-              </Button>
-            </form>
-          </details>
+          <HistoryFilterBar
+            user={user}
+            visible={reading ? 'max-md:hidden' : ''}
+            value={filters}
+            apply={(next) => {
+              setFilters(next)
+              setSelected('')
+              setDetails('')
+              setReading(false)
+              setFocus(false)
+            }}
+          />
           <div className='flex min-h-0 flex-1 overflow-hidden rounded-xl border'>
             <aside
               hidden={focus}
@@ -450,7 +406,9 @@ export default function ChatHistory() {
                             </span>
                           </span>
                         </Button>
-                        {words &&
+                        {(words ||
+                          filters.models.length > 0 ||
+                          filters.groups.length > 0) &&
                           hits.length > 1 &&
                           hits.map((v) => (
                             <Button

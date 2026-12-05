@@ -5,6 +5,18 @@ import { transcript, type Capture } from './transcript'
 
 type Envelope<T> = { success: boolean; data: T }
 const base = '/api/log/self/chats'
+export type HistoryOptions = {
+  tokens: { id: number; name: string }[]
+  models: string[]
+  groups: string[]
+}
+export async function loadHistoryOptions(signal: AbortSignal) {
+  const { data } = await api.get<Envelope<HistoryOptions>>(`${base}/options`, {
+    signal,
+    disableDuplicate: true,
+  })
+  return requireServerSuccess(data).data
+}
 export async function loadCapture(id: string, signal: AbortSignal) {
   const { data } = await api.get<Envelope<Capture>>(
     `${base}/${encodeURIComponent(id)}`,
@@ -17,7 +29,7 @@ export async function loadHistory(
   until: number,
   signal: AbortSignal,
   q: string,
-  filters: { start: number; model: string; channel: string }
+  filters: { start: number; keys: string }
 ) {
   const { data } = await api.get<
     Envelope<{ items: Capture[]; more: boolean; until: number }>

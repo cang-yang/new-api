@@ -78,6 +78,49 @@ const latest = Array.from({ length: 16 }, (_, i) =>
   transcript(record(`Latest ${i}`, 100 + i, i === 0 ? 'thread' : undefined))
 )
 
+it('applies model and group to the same turn without breaking continuous chats', async () => {
+  vi.spyOn(historyApi, 'loadHistoryOptions').mockResolvedValue({
+    tokens: [{ id: 1, name: 'Work' }],
+    models: ['alpha', 'beta'],
+    groups: ['blue', 'green'],
+  })
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [
+      transcript({
+        ...record('Turn B', 101, 'thread'),
+        model: 'beta',
+        group: 'green',
+      }),
+      transcript({
+        ...record('Turn A', 100, 'thread'),
+        model: 'alpha',
+        group: 'blue',
+      }),
+    ],
+    next: null,
+  })
+  await openHistory()
+  await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+  await userEvent.click(screen.getByLabelText('Models'))
+  await userEvent.click(await screen.findByRole('option', { name: 'alpha' }))
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(screen.getByRole('button', { name: 'Apply' }))
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Continuous chats' })
+  )
+  expect(
+    await screen.findByRole('button', { name: /Turn A.*Continuous chats.*2/ })
+  ).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: /^Filters/ }))
+  await userEvent.click(screen.getByLabelText('Groups'))
+  await userEvent.click(await screen.findByRole('option', { name: 'green' }))
+  await userEvent.keyboard('{Escape}')
+  await userEvent.click(screen.getByRole('button', { name: 'Apply' }))
+  expect(
+    screen.queryByRole('button', { name: /Turn A.*Continuous chats/ })
+  ).not.toBeInTheDocument()
+})
+
 it('pauses an empty sparse scan and continues from its cursor on a downward gesture', async () => {
   const pages: number[] = []
   let older = false
