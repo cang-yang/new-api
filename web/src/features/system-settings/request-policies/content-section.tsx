@@ -21,7 +21,10 @@ import { Textarea } from '@/components/ui/textarea'
 import { getEnabledModels } from '@/features/channels/api'
 import { getBodyAudit } from '@/features/usage-logs/api'
 import { handleServerError } from '@/lib/handle-server-error'
-import { requireServerSuccess } from '@/lib/server-error-message'
+import {
+  getServerErrorMessage,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import {
   getPolicyConfig,
@@ -54,7 +57,7 @@ const fresh = (): Rule => ({
   models: [],
   scope: 'include',
   stages: ['upstream'],
-  target: 'body',
+  target: 'answer',
   kind: 'preset_regex',
   pattern: '',
   action: 'observe',
@@ -123,13 +126,16 @@ function Choice({
   value,
   items,
   onChange,
+  translatedItems = false,
 }: {
   label: string
   value: string
   items: string[][]
   onChange: (v: string) => void
+  translatedItems?: boolean
 }) {
   const { t } = useTranslation()
+  const itemLabel = (key: string) => (translatedItems ? key : t(key))
   return (
     <div className='space-y-1'>
       <span className='text-sm font-medium'>{t(label)}</span>
@@ -141,14 +147,14 @@ function Choice({
       >
         <SelectTrigger aria-label={t(label)} className='w-full'>
           <SelectValue>
-            {t(items.find((v) => v[0] === value)?.[1] ?? value)}
+            {itemLabel(items.find((v) => v[0] === value)?.[1] ?? value)}
           </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
             {items.map(([id, key]) => (
               <SelectItem key={id} value={id}>
-                {t(key)}
+                {itemLabel(key)}
               </SelectItem>
             ))}
           </SelectGroup>
@@ -159,7 +165,10 @@ function Choice({
 }
 export function ContentRulesSection() {
   const { t } = useTranslation()
-  const q = useQuery({ queryKey: ['request-policy'], queryFn: getPolicyConfig })
+  const q = useQuery({
+    queryKey: ['request-policy'],
+    queryFn: getPolicyConfig,
+  })
   if (q.isPending) return <LoadingState />
   if (q.isError) {
     return (
@@ -198,6 +207,24 @@ function Editor({ initialValue }: { initialValue: string }) {
     onError: (error) => handleServerError(error),
   })
   const r = index === null ? undefined : config.rules[index]
+  const dirty = JSON.stringify(config) !== JSON.stringify(JSON.parse(base))
+  const invalid = config.rules.flatMap((rule, i) => {
+    let message = ''
+    if (!rule.name.trim()) message = 'Enter a rule name.'
+    else if (
+      config.rules.some((other, j) => j < i && other.name === rule.name)
+    ) {
+      message = 'Choose a unique rule name.'
+    } else if (rule.scope === 'include' && !rule.models?.length) {
+      message = 'Select at least one model.'
+    } else if (
+      !['invalid_json', 'empty'].includes(rule.kind) &&
+      !rule.pattern
+    ) {
+      message = 'Enter the match condition.'
+    }
+    return message ? [{ i, message }] : []
+  })[0]
   function patch(fields: Partial<Rule>) {
     setConfig((v) => ({
       ...v,
@@ -216,9 +243,8 @@ function Editor({ initialValue }: { initialValue: string }) {
     edit(null)
   }
   return (
-    <section className='space-y-5'>
+    <section className='max-w-5xl space-y-5'>
       <header className='space-y-2'>
-        <h2 className='text-xl font-semibold'>{t('Content failover')}</h2>
         <p className='text-muted-foreground text-sm'>
           {t(
             'Check non-streaming Chat Completions before delivery. Other endpoints and streaming requests keep their existing behavior.'
@@ -247,6 +273,7 @@ function Editor({ initialValue }: { initialValue: string }) {
           >
             <Button
               variant='ghost'
+              aria-expanded={index === i}
               onClick={() => edit(index === i ? null : i)}
             >
               {row.name || t('New rule')}
@@ -294,7 +321,7 @@ function Editor({ initialValue }: { initialValue: string }) {
           </div>
         ))}
         {r && (
-          <div className='space-y-4 rounded-lg border p-4'>
+          <div className='space-y-5 rounded-xl border p-4 sm:p-6'>
             <label className='block text-sm font-medium'>
               {t('Rule name')}
               <Input
@@ -302,7 +329,10 @@ function Editor({ initialValue }: { initialValue: string }) {
                 onChange={(e) => patch({ name: e.target.value })}
               />
             </label>
-            <div className='grid gap-4 sm:grid-cols-2'>
+            <fieldset className='grid gap-3 rounded-lg border p-4 sm:grid-cols-2'>
+              <legend className='px-2 font-semibold'>
+                {t('1. Apply this rule to')}
+              </legend>
               <Choice
                 label='Model scope'
                 value={r.scope}
@@ -320,8 +350,15 @@ function Editor({ initialValue }: { initialValue: string }) {
                   onChange={(models) => patch({ models })}
                 />
               )}
-            </div>
-            <div className='grid gap-4 sm:grid-cols-2'>
+              <Choice
+                label='Request format'
+                value={r.structured_only ? 'json' : 'any'}
+                items={[
+                  ['any', 'Any request format'],
+                  ['json', 'Client requested JSON only'],
+                ]}
+                onChange={(v) => patch({ structured_only: v === 'json' })}
+              />
               <Choice
                 label='Inspection stage'
                 value={r.stages.length === 2 ? 'both' : r.stages[0]}
@@ -330,6 +367,11 @@ function Editor({ initialValue }: { initialValue: string }) {
                   patch({ stages: v === 'both' ? ['upstream', 'final'] : [v] })
                 }
               />
+            </fieldset>
+            <fieldset className='grid gap-3 rounded-lg border p-4 sm:grid-cols-2'>
+              <legend className='px-2 font-semibold'>
+                {t('2. What should count as a failure?')}
+              </legend>
               <Choice
                 label='Check for'
                 value={r.kind}
@@ -364,75 +406,78 @@ function Editor({ initialValue }: { initialValue: string }) {
                   onChange={(target) => patch({ target })}
                 />
               )}
+              {r.kind === 'field' && (
+                <Choice
+                  label='Required field type'
+                  value={r.field_type ?? 'any'}
+                  items={[
+                    ['any', 'Any type'],
+                    ['string', 'string'],
+                    ['number', 'number'],
+                    ['boolean', 'boolean'],
+                    ['object', 'object'],
+                    ['array', 'array'],
+                  ]}
+                  onChange={(field_type) => patch({ field_type })}
+                />
+              )}
+              {r.kind === 'preset_regex' && (
+                <label className='block space-y-1 text-sm font-medium sm:col-span-2'>
+                  {t('Find expression')}
+                  <Textarea
+                    className='font-mono'
+                    aria-label={t('Find expression')}
+                    value={r.pattern}
+                    placeholder='/server busy|服务繁忙/i'
+                    onChange={(e) => patch({ pattern: e.target.value })}
+                  />
+                  <span className='text-muted-foreground block text-xs'>
+                    {t(
+                      'Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.'
+                    )}
+                  </span>
+                </label>
+              )}
+              {(r.kind === 'contains' ||
+                r.kind === 'regex' ||
+                r.kind === 'field') && (
+                <label className='block text-sm font-medium sm:col-span-2'>
+                  {t(
+                    r.kind === 'field' ? 'Required top-level field' : 'Pattern'
+                  )}
+                  <Input
+                    value={r.pattern}
+                    placeholder={
+                      r.kind === 'field' ? 'result' : 'SERVICE_OVERLOADED'
+                    }
+                    onChange={(e) => patch({ pattern: e.target.value })}
+                  />
+                </label>
+              )}
+            </fieldset>
+            <fieldset className='space-y-2 rounded-lg border p-4'>
+              <legend className='px-2 font-semibold'>
+                {t('3. When the rule matches')}
+              </legend>
               <Choice
                 label='On match'
                 value={r.action}
                 items={actions}
                 onChange={(action) => patch({ action })}
               />
-            </div>
-            {r.action === 'cooldown' && (
-              <p className='text-muted-foreground text-sm'>
-                {t(
-                  'Three different requests in two minutes cool this channel and model for 30 seconds. Failed probes double the interval up to 15 minutes. Without Redis, only the current request switches.'
-                )}
-              </p>
-            )}
-            <label className='flex items-center justify-between gap-3 text-sm'>
-              {t('Only when the client requests JSON')}
-              <Switch
-                checked={!!r.structured_only}
-                onCheckedChange={(structured_only) =>
-                  patch({ structured_only })
-                }
-              />
-            </label>
-            {r.kind === 'field' && (
-              <Choice
-                label='Required field type'
-                value={r.field_type ?? 'any'}
-                items={[
-                  ['any', 'Any type'],
-                  ['string', 'string'],
-                  ['number', 'number'],
-                  ['boolean', 'boolean'],
-                  ['object', 'object'],
-                  ['array', 'array'],
-                ]}
-                onChange={(field_type) => patch({ field_type })}
-              />
-            )}
-            {r.kind === 'preset_regex' && (
-              <label className='block space-y-1 text-sm font-medium'>
-                {t('Find expression')}
-                <Textarea
-                  className='font-mono'
-                  aria-label={t('Find expression')}
-                  value={r.pattern}
-                  placeholder='/server busy|服务繁忙/i'
-                  onChange={(e) => patch({ pattern: e.target.value })}
-                />
-                <span className='text-muted-foreground block text-xs'>
-                  {t(
-                    'Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.'
-                  )}
-                </span>
-              </label>
-            )}
-            {(r.kind === 'contains' ||
-              r.kind === 'regex' ||
-              r.kind === 'field') && (
-              <label className='block text-sm font-medium'>
-                {t(r.kind === 'field' ? 'Required top-level field' : 'Pattern')}
-                <Input
-                  value={r.pattern}
-                  placeholder={
-                    r.kind === 'field' ? 'result' : 'SERVICE_OVERLOADED'
-                  }
-                  onChange={(e) => patch({ pattern: e.target.value })}
-                />
-              </label>
-            )}
+              {r.action === 'cooldown' && (
+                <details className='text-muted-foreground text-sm'>
+                  <summary className='cursor-pointer'>
+                    {t('How cooldown works')}
+                  </summary>
+                  <p className='mt-2'>
+                    {t(
+                      'Three different requests in two minutes cool this channel and model for 30 seconds. Failed probes double the interval up to 15 minutes. Without Redis, only the current request switches.'
+                    )}
+                  </p>
+                </details>
+              )}
+            </fieldset>
             <Preview key={index} rule={r} sourceId={sourceId} />
             <Button
               variant='ghost'
@@ -449,7 +494,21 @@ function Editor({ initialValue }: { initialValue: string }) {
             </Button>
           </div>
         )}
-        <div className='flex gap-2'>
+        {dirty && invalid && (
+          <p role='status' className='text-sm'>
+            <Button variant='link' onClick={() => edit(invalid.i)}>
+              {config.rules[invalid.i].name ||
+                `${t('New rule')} #${invalid.i + 1}`}
+            </Button>
+            {t(invalid.message)}
+          </p>
+        )}
+        {dirty && save.isError && (
+          <p className='text-destructive text-sm' role='alert'>
+            {getServerErrorMessage(save.error)}
+          </p>
+        )}
+        <div className='flex flex-wrap items-center gap-2'>
           <Button
             variant='outline'
             onClick={() => {
@@ -460,14 +519,14 @@ function Editor({ initialValue }: { initialValue: string }) {
           >
             {t('Add rule')}
           </Button>
-          <Button
-            disabled={
-              JSON.stringify(config) === JSON.stringify(JSON.parse(base))
-            }
-            onClick={() => save.mutate()}
-          >
+          <Button disabled={!dirty || !!invalid} onClick={() => save.mutate()}>
             {t('Save changes')}
           </Button>
+          {dirty && (
+            <span className='text-muted-foreground text-xs'>
+              {t('Unsaved changes')}
+            </span>
+          )}
         </div>
       </fieldset>
       <Cooldowns />
@@ -583,135 +642,251 @@ function Cooldowns() {
 }
 function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
   const { t } = useTranslation()
-  const [sample, sampleSet] = useState('')
-  const [model, modelSet] = useState(rule.models?.[0] ?? '')
-  const [stage, stageSet] = useState(rule.stages[0])
+  const [mode, setMode] = useState<'condition' | 'response'>(
+    sourceId ? 'response' : 'condition'
+  )
+  const [sample, setSample] = useState('')
   const [requestId, setRequestId] = useState(sourceId)
+  const [selection, select] = useState('')
+  const [format, setFormat] = useState('unknown')
   const historical = useMutation({
     mutationFn: getBodyAuditForPreview,
-    onError: (error) => handleServerError(error),
+    meta: { errorToast: false },
     gcTime: 0,
   })
-  const [structured, setStructured] = useState(!!rule.structured_only)
-  const key = JSON.stringify([rule, model, stage, sample, structured])
-  const q = useMutation({
-    mutationFn: async () => ({
-      key,
-      ...(await previewContentRule(rule, model, stage, sample, structured)),
-    }),
-    onError: (error) => handleServerError(error),
-  })
+  const record =
+    historical.data?.id === requestId.trim() ? historical.data : undefined
+  const selected =
+    record?.samples.find((s) => s.label === selection) ??
+    record?.samples.find((s) => rule.stages.includes(s.stage)) ??
+    record?.samples[0]
+  const structured =
+    record?.structured ?? (format === 'unknown' ? undefined : format === 'json')
   return (
-    <details open={sourceId ? true : undefined}>
-      <summary className='cursor-pointer text-sm font-medium'>
-        {t('Test with a sample')}
-      </summary>
-      <div className='mt-3 space-y-2'>
-        <div className='flex flex-wrap gap-2'>
-          <Input
-            className='max-w-sm'
-            aria-label={t('Request ID')}
-            placeholder={t('Request ID')}
-            value={requestId}
-            onChange={(e) => setRequestId(e.target.value)}
+    <section
+      className='bg-muted/20 space-y-4 rounded-xl border p-4'
+      aria-label={t('Test with a sample')}
+    >
+      <div>
+        <h3 className='font-semibold'>{t('Test with a sample')}</h3>
+        <p className='text-muted-foreground text-sm'>
+          {t('Tests use unsaved edits. No model calls or channel changes.')}
+        </p>
+      </div>
+      <div className='flex flex-wrap gap-2'>
+        {(['condition', 'response'] as const).map((v) => (
+          <Button
+            key={v}
+            type='button'
+            size='sm'
+            variant={v === mode ? 'default' : 'outline'}
+            aria-pressed={v === mode}
+            onClick={() => setMode(v)}
+          >
+            {t(v === 'condition' ? 'Try text' : 'Check a logged response')}
+          </Button>
+        ))}
+      </div>
+      {mode === 'condition' ? (
+        <>
+          <label className='block space-y-1 text-sm font-medium'>
+            {t('Sample text')}
+            <Textarea
+              value={sample}
+              onChange={(e) => setSample(e.target.value)}
+              placeholder={t(
+                rule.target === 'body'
+                  ? 'Paste the exact text to search in the raw response.'
+                  : 'Paste just the assistant reply. No JSON wrapper needed.'
+              )}
+            />
+          </label>
+          <p className='text-muted-foreground text-xs'>
+            {t(
+              'Only the match condition is tested here, regardless of model or request format.'
+            )}
+          </p>
+          <RunPreview
+            rule={rule}
+            mode={mode}
+            sample={sample}
+            stage={rule.stages[0]}
           />
+        </>
+      ) : (
+        <>
+          <label className='block max-w-xl space-y-1 text-sm font-medium'>
+            {t('Request ID')}
+            <Input
+              value={requestId}
+              onChange={(e) => {
+                setRequestId(e.target.value)
+                select('')
+                setFormat('unknown')
+              }}
+            />
+          </label>
           <Button
             variant='outline'
             disabled={!requestId.trim() || historical.isPending}
-            onClick={() => historical.mutate(requestId.trim())}
+            onClick={() => {
+              select('')
+              setFormat('unknown')
+              historical.mutate(requestId.trim())
+            }}
           >
-            {t('Load logged responses')}
+            {t(historical.isPending ? 'Loading...' : 'Load logged responses')}
           </Button>
-        </div>
-        {historical.data?.id === requestId.trim() && (
-          <div className='flex flex-wrap gap-2'>
-            {historical.data.samples.length ? (
-              historical.data.samples.map((s) => (
-                <Button
-                  key={s.label}
-                  variant='outline'
-                  onClick={() => {
-                    sampleSet(s.body)
-                    stageSet(s.stage)
-                    modelSet(historical.data?.model ?? '')
-                  }}
-                >
-                  {s.attempt
-                    ? `${t('Upstream response')} · ${s.attempt}`
-                    : t(s.label)}
-                </Button>
-              ))
-            ) : (
-              <p role='status'>
-                {t('No complete response retained for inspection')}
-              </p>
-            )}
-          </div>
-        )}
-        <Input
-          aria-label={t('Model')}
-          placeholder={t('Model')}
-          value={model}
-          onChange={(e) => modelSet(e.target.value)}
-        />
-        <Choice
-          label='Sample stage'
-          items={stages}
-          value={stage}
-          onChange={stageSet}
-        />
-        <Textarea
-          aria-label={t('Response body')}
-          placeholder={t(
-            'Paste a response body. No model request will be sent.'
+          {historical.isError && historical.variables === requestId.trim() && (
+            <p role='alert'>{getServerErrorMessage(historical.error)}</p>
           )}
-          value={sample}
-          onChange={(e) => sampleSet(e.target.value)}
-        />
-        {rule.structured_only && (
-          <label className='flex items-center justify-between text-sm'>
-            {t('Sample client requested JSON')}
-            <Switch checked={structured} onCheckedChange={setStructured} />
-          </label>
-        )}
-        <Button
-          variant='outline'
-          disabled={q.isPending || !model}
-          onClick={() => q.mutate()}
-        >
-          {t('Test rule')}
-        </Button>
-        {q.data?.key === key && (
-          <div role='status' className='space-y-1 text-sm'>
-            {!q.data.in_scope && t('Outside rule scope')}
-            {q.data.incomplete && t('Regex time limit reached; rule skipped.')}
-            {q.data.in_scope &&
-              !q.data.incomplete &&
-              t(q.data.matched ? 'Rule matched' : 'No match')}
-            {q.data.matched && (
-              <p>
-                {t(
-                  stage === 'upstream'
-                    ? 'Upstream response'
-                    : 'Before client delivery'
-                )}{' '}
-                ·{' '}
-                {t(
-                  rule.target === 'body'
-                    ? 'Complete response body'
-                    : 'Decoded assistant text'
-                )}
+          {record && !selected && (
+            <p role='status'>
+              {t('No complete response retained for inspection')}
+            </p>
+          )}
+          {record && selected && (
+            <div className='space-y-3'>
+              <Choice
+                label='Sample stage'
+                translatedItems
+                value={selected.label}
+                items={record.samples.map((s) => [
+                  s.label,
+                  s.attempt === undefined
+                    ? t(
+                        s.stage === 'final'
+                          ? 'Before client delivery'
+                          : 'Upstream response'
+                      )
+                    : `${t('Upstream response')} · #${s.attempt + 1}`,
+                ])}
+                onChange={select}
+              />
+              <p className='text-muted-foreground text-sm'>
+                {t('Model')}: {record.model || t('Unknown')}
               </p>
-            )}
-            {q.data.excerpt !== undefined && (
-              <pre className='bg-muted rounded p-2 wrap-anywhere whitespace-pre-wrap'>
-                <mark>{q.data.excerpt || t('Zero-length match')}</mark>
-              </pre>
-            )}
-          </div>
-        )}
-      </div>
-    </details>
+              {rule.structured_only && record.structured === undefined && (
+                <Choice
+                  label='Request format not recorded'
+                  value={format}
+                  items={[
+                    ['unknown', 'Choose a format to simulate'],
+                    ['text', 'Ordinary request'],
+                    ['json', 'Client requested JSON'],
+                  ]}
+                  onChange={setFormat}
+                />
+              )}
+              {rule.structured_only && record.structured !== undefined && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    record.structured
+                      ? 'Client requested JSON'
+                      : 'Ordinary request'
+                  )}
+                </p>
+              )}
+              <details>
+                <summary className='cursor-pointer text-sm'>
+                  {t('Complete response body')}
+                </summary>
+                <pre className='mt-2 max-h-56 overflow-auto text-xs wrap-anywhere whitespace-pre-wrap'>
+                  {selected.body}
+                </pre>
+              </details>
+              <RunPreview
+                rule={rule}
+                mode={mode}
+                sample={selected.body}
+                stage={selected.stage}
+                model={record.model}
+                structured={structured}
+                disabled={rule.structured_only && structured === undefined}
+              />
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
+const reasons: Record<string, string> = {
+  model: 'Skipped: the logged model is outside the selected model range.',
+  stage: 'Skipped: the rule does not inspect this response stage.',
+  request_format:
+    'Skipped: this rule requires a JSON request; the sample is an ordinary request.',
+  not_chat_response:
+    'Cannot read assistant text: the sample is not a complete Chat Completions response.',
+  no_answer_text:
+    'No assistant text to check. The response may contain only a tool call.',
+}
+
+function RunPreview({
+  rule,
+  mode,
+  model = '',
+  stage,
+  structured = false,
+  sample,
+  disabled = false,
+}: {
+  rule: Rule
+  mode: 'condition' | 'response'
+  model?: string
+  stage: string
+  structured?: boolean
+  sample: string
+  disabled?: boolean
+}) {
+  const { t } = useTranslation()
+  const key = JSON.stringify([rule, mode, model, stage, sample, structured])
+  const q = useMutation({
+    mutationFn: (_inputKey: string) =>
+      previewContentRule(rule, model, stage, sample, structured, mode),
+    meta: { errorToast: false },
+    gcTime: 0,
+  })
+  const current = q.variables === key && !disabled
+  const result = current ? q.data : undefined
+  let feedback = 'Checked the sample; the match condition was not found.'
+  if (result?.reason) {
+    feedback = reasons[result.reason]
+  } else if (result?.incomplete) {
+    feedback = 'Regex time limit reached; rule skipped.'
+  } else if (result?.matched) {
+    feedback = 'Rule matched'
+  }
+  const buttonLabel = mode === 'condition' ? 'Test match' : 'Test rule'
+  return (
+    <div className='space-y-2'>
+      <Button
+        variant='secondary'
+        disabled={disabled || q.isPending}
+        onClick={() => q.mutate(key)}
+      >
+        {t(q.isPending ? 'Loading...' : buttonLabel)}
+      </Button>
+      {current && q.isError && (
+        <p role='alert' className='text-destructive text-sm'>
+          {getServerErrorMessage(q.error)}
+        </p>
+      )}
+      {result && (
+        <div
+          role='status'
+          className='bg-background space-y-1 rounded-lg border p-3 text-sm'
+        >
+          {t(feedback)}
+          {result.excerpt !== undefined && (
+            <pre className='overflow-auto rounded p-2 wrap-anywhere whitespace-pre-wrap'>
+              <mark>{result.excerpt || t('Zero-length match')}</mark>
+            </pre>
+          )}
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -777,5 +952,27 @@ async function getBodyAuditForPreview(id: string) {
       audit.client_response_body_size
     )
   }
-  return { id, model: audit?.model_name ?? '', samples }
+  let structured: boolean | undefined
+  let model = audit?.model_name ?? ''
+  const original = audit?.original_request
+  if (
+    original?.complete &&
+    !original.truncated &&
+    original.encoding === 'utf-8'
+  ) {
+    try {
+      const request = JSON.parse(original.body)
+      if (request && Array.isArray(request.messages)) {
+        structured = ['json_object', 'json_schema'].includes(
+          request.response_format?.type
+        )
+        if (typeof request.model === 'string' && request.model) {
+          model = request.model
+        }
+      }
+    } catch {
+      /* The log may not contain a readable original request. */
+    }
+  }
+  return { id, model, structured, samples }
 }

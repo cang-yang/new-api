@@ -291,19 +291,83 @@ describe('request policy settings', () => {
     await userEvent.click(
       await screen.findByRole('button', { name: 'Busy status' })
     )
-    await userEvent.click(screen.getByText('Test with a sample'))
-    await userEvent.type(screen.getByLabelText('Response body'), 'status: BUSY')
-    await userEvent.click(screen.getByRole('button', { name: 'Test rule' }))
+    await userEvent.type(screen.getByLabelText('Sample text'), 'status: BUSY')
+    await userEvent.click(screen.getByRole('button', { name: 'Test match' }))
     expect(await screen.findByText('BUSY', { selector: 'mark' })).toBeVisible()
     expect(api.post).toHaveBeenCalledWith(
       '/api/option/request_policy/content_preview',
       expect.objectContaining({
         rule: expect.objectContaining({ pattern, kind: 'preset_regex' }),
         sample: 'status: BUSY',
+        mode: 'condition',
         stage: 'upstream',
       })
     )
     expect(api.patch).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('Sample text'), {
+      target: { value: 'updated' },
+    })
+    expect(
+      screen.queryByText('BUSY', { selector: 'mark' })
+    ).not.toBeInTheDocument()
+  })
+  it('tests a log using its original request and labels JSON-only skips without asking for model or format', async () => {
+    await renderPolicies('/system-settings/request-policies/content')
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Add rule' })
+    )
+    await userEvent.click(
+      screen.getByRole('combobox', { name: 'Request format' })
+    )
+    await userEvent.click(
+      screen.getByRole('option', { name: 'Client requested JSON only' })
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Check a logged response' })
+    )
+    await userEvent.type(screen.getByLabelText('Request ID'), 'local-example')
+    vi.mocked(api.get).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          model_name: 'mapped',
+          original_request: {
+            complete: true,
+            encoding: 'utf-8',
+            body: '{"model":"demo","messages":[]}',
+          },
+          response_body_encoding: 'utf-8',
+          response_complete: true,
+          response_body_size: 14,
+          response_body: '{"choices":[]}',
+        },
+      },
+    })
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Load logged responses' })
+    )
+    expect(await screen.findByText('Ordinary request')).toBeVisible()
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { matched: false, in_scope: false, reason: 'request_format' },
+      },
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Test rule' }))
+    expect(
+      await screen.findByText(
+        'Skipped: this rule requires a JSON request; the sample is an ordinary request.'
+      )
+    ).toBeVisible()
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/option/request_policy/content_preview',
+      expect.objectContaining({
+        model: 'demo',
+        stage: 'upstream',
+        structured: false,
+        mode: 'response',
+      })
+    )
   })
   it.each([
     ['retry', 'Save Changes'],

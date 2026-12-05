@@ -40,28 +40,57 @@ func UpdateRequestPolicy(c *gin.Context) {
 
 func PreviewContentRule(c *gin.Context) {
 	var q struct {
-		Rule                 contentpolicy.Rule
-		Model, Stage, Sample string
-		Structured           bool
+		Rule                       contentpolicy.Rule
+		Model, Stage, Sample, Mode string
+		Structured                 bool
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2*contentpolicy.Limit)
-	if err := c.ShouldBindJSON(&q); err != nil || len(q.Sample) > contentpolicy.Limit || (q.Stage != "upstream" && q.Stage != "final") {
+	if err := c.ShouldBindJSON(&q); err != nil || len(q.Sample) > contentpolicy.Limit || (q.Stage != "upstream" && q.Stage != "final") || (q.Mode != "" && q.Mode != "response" && q.Mode != "condition") {
 		c.JSON(400, gin.H{"success": false, "message": "样本或检查位置无效，最多支持 1 MiB"})
 		return
 	}
 	q.Rule.Enabled = true
+	// Preview never persists a draft or executes a routing action.
+	if q.Rule.Name == "" {
+		q.Rule.Name = "Preview"
+	}
+	body := []byte(q.Sample)
+	if q.Mode == "condition" {
+		q.Rule.Scope, q.Rule.Models, q.Rule.Stages, q.Rule.StructuredOnly = "all", nil, []string{q.Stage}, false
+		if q.Rule.Target == "answer" {
+			body, _ = common.Marshal(gin.H{"choices": []gin.H{{"message": gin.H{"content": q.Sample}}}})
+		}
+	}
 	p, err := contentpolicy.Compile(contentpolicy.Config{Enabled: true, Rules: []contentpolicy.Rule{q.Rule}})
 	if err != nil {
 		c.JSON(400, gin.H{"success": false, "message": err.Error()})
 		return
 	}
-	rs := p.Select(q.Model).ForRequest(q.Structured)
-	data := gin.H{"in_scope": rs.Needs(q.Stage, false), "matched": false}
-	if hits := rs.Preview(q.Stage, []byte(q.Sample)); len(hits) != 0 {
+	rs := p.Select(q.Model)
+	data := gin.H{"in_scope": false, "matched": false}
+	switch {
+	case len(rs) == 0:
+		data["reason"] = "model"
+	case !rs.Needs(q.Stage, false):
+		data["reason"] = "stage"
+	case len(rs.ForRequest(q.Structured)) == 0:
+		data["reason"] = "request_format"
+	default:
+		data["in_scope"] = true
+	}
+	if data["in_scope"] == false {
+		c.JSON(200, gin.H{"success": true, "data": data})
+		return
+	}
+	if hits := rs.Preview(q.Stage, body); len(hits) != 0 {
 		hit := hits[0] // Preview compiles exactly one rule.
 		data["incomplete"], data["matched"] = hit.Incomplete, !hit.Incomplete
 		if hit.Excerpt != nil {
 			data["excerpt"] = *hit.Excerpt
+		}
+	} else if q.Mode != "condition" && q.Rule.Target == "answer" {
+		if reason := contentpolicy.AnswerSampleIssue(body); reason != "" {
+			data["reason"] = reason
 		}
 	}
 	c.JSON(200, gin.H{"success": true, "data": data})

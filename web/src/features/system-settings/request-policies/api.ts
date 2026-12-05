@@ -65,13 +65,15 @@ export async function previewContentRule(
   model: string,
   stage: string,
   sample: string,
-  structured = false
+  structured = false,
+  mode: 'condition' | 'response' = 'response'
 ) {
   const response = await api.post<
     Response<{
       in_scope: boolean
       matched: boolean
       incomplete?: boolean
+      reason?: string
       excerpt?: string
     }>
   >('/api/option/request_policy/content_preview', {
@@ -80,6 +82,7 @@ export async function previewContentRule(
     stage,
     sample,
     structured,
+    mode,
   })
   return requireServerSuccess(response.data).data
 }

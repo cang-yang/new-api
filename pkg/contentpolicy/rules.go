@@ -236,6 +236,19 @@ type Finding struct {
 	Excerpt    *string // Only set for explicit previews. Never recorded in relay logs.
 }
 
+// AnswerSampleIssue distinguishes unreadable samples from evaluated non-matches
+// in the interactive preview. It never influences live failover.
+func AnswerSampleIssue(body []byte) string {
+	texts, ok := answers(body)
+	if !ok {
+		return "not_chat_response"
+	}
+	if len(texts) == 0 {
+		return "no_answer_text"
+	}
+	return ""
+}
+
 func (rs Rules) Match(stage string, body []byte) []Finding {
 	return rs.inspect(stage, body, false, time.Now().Add(stageRegexBudget))
 }
