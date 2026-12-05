@@ -5,7 +5,7 @@ import { toast } from 'sonner'
 
 import { ErrorState } from '@/components/error-state'
 import { LoadingState } from '@/components/loading-state'
-import { TagInput } from '@/components/tag-input'
+import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -18,8 +18,10 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { getEnabledModels } from '@/features/channels/api'
 import { getBodyAudit } from '@/features/usage-logs/api'
 import { handleServerError } from '@/lib/handle-server-error'
+import { requireServerSuccess } from '@/lib/server-error-message'
 
 import {
   getPolicyConfig,
@@ -66,6 +68,56 @@ const actions = [
   ['retry', 'Try another channel'],
   ['cooldown', 'Try another channel and count towards cooldown'],
 ]
+function RuleModels(props: {
+  selected: string[]
+  onChange: (models: string[]) => void
+}) {
+  const { t } = useTranslation()
+  const catalog = useQuery({
+    queryKey: ['enabled-models'],
+    queryFn: async () => requireServerSuccess(await getEnabledModels()),
+    staleTime: 60_000,
+    meta: { errorToast: false },
+    select: (result) =>
+      [...(result.data ?? [])].sort().map((value) => ({ value, label: value })),
+  })
+  return (
+    <div className='space-y-1'>
+      <label
+        className='text-sm font-medium'
+        htmlFor='content-failover-rule-models'
+      >
+        {t('Client model names')}
+      </label>
+      <MultiSelect
+        id='content-failover-rule-models'
+        options={catalog.data ?? []}
+        selected={props.selected}
+        onChange={props.onChange}
+        allowCreate
+        preserveSelectionOnEscape
+        maxVisibleChips={8}
+        placeholder={t('Select models or add custom ones')}
+        createLabel='Add custom model "{{value}}"'
+        emptyText={catalog.isPending ? t('Loading...') : undefined}
+      />
+      {catalog.isError && (
+        <p className='text-muted-foreground text-xs' role='status'>
+          {t('Failed to load models')}{' '}
+          <Button
+            type='button'
+            variant='link'
+            size='sm'
+            disabled={catalog.isFetching}
+            onClick={() => void catalog.refetch()}
+          >
+            {t('Retry')}
+          </Button>
+        </p>
+      )}
+    </div>
+  )
+}
 function Choice({
   label,
   value,
@@ -109,13 +161,14 @@ export function ContentRulesSection() {
   const { t } = useTranslation()
   const q = useQuery({ queryKey: ['request-policy'], queryFn: getPolicyConfig })
   if (q.isPending) return <LoadingState />
-  if (q.isError)
+  if (q.isError) {
     return (
       <ErrorState
         title={t('Failed to load settings')}
         onRetry={() => void q.refetch()}
       />
     )
+  }
   return <Editor initialValue={q.data.options[option] ?? initial} />
 }
 function Editor({ initialValue }: { initialValue: string }) {
@@ -132,6 +185,7 @@ function Editor({ initialValue }: { initialValue: string }) {
   const [index, edit] = useState<number | null>(
     sourceId ? config.rules.length - 1 : null
   )
+  const [rowKeys, setRowKeys] = useState(() => config.rules.map((_, i) => i))
   const save = useMutation({
     mutationFn: () =>
       savePolicyConfig({ [option]: JSON.stringify(config) }, base),
@@ -155,6 +209,9 @@ function Editor({ initialValue }: { initialValue: string }) {
   function move(i: number, n: number) {
     const rules = [...config.rules]
     ;[rules[i], rules[n]] = [rules[n], rules[i]]
+    const keys = [...rowKeys]
+    ;[keys[i], keys[n]] = [keys[n], keys[i]]
+    setRowKeys(keys)
     setConfig({ ...config, rules })
     edit(null)
   }
@@ -185,7 +242,7 @@ function Editor({ initialValue }: { initialValue: string }) {
         )}
         {config.rules.map((row, i) => (
           <div
-            key={i}
+            key={rowKeys[i]}
             className='flex flex-wrap items-center gap-2 border-b pb-2'
           >
             <Button
@@ -200,9 +257,11 @@ function Editor({ initialValue }: { initialValue: string }) {
                 : `${t(row.scope === 'exclude' ? 'All except selected models' : 'Selected models only')}: ${(row.models ?? []).join(', ')}`}{' '}
               ·{' '}
               {row.stages
-                .map((stage) => t(stages.find((v) => v[0] === stage)![1]))
+                .map((stage) =>
+                  t(stages.find((v) => v[0] === stage)?.[1] ?? stage)
+                )
                 .join(' / ')}{' '}
-              · {t(actions.find((v) => v[0] === row.action)![1])}
+              · {t(actions.find((v) => v[0] === row.action)?.[1] ?? row.action)}
             </span>
             <Switch
               aria-label={t('Enable rule')}
@@ -255,15 +314,11 @@ function Editor({ initialValue }: { initialValue: string }) {
                 onChange={(scope) => patch({ scope })}
               />
               {r.scope !== 'all' && (
-                <div>
-                  <p className='text-sm font-medium'>
-                    {t('Client model names')}
-                  </p>
-                  <TagInput
-                    value={r.models ?? []}
-                    onChange={(models) => patch({ models })}
-                  />
-                </div>
+                <RuleModels
+                  key={index}
+                  selected={r.models ?? []}
+                  onChange={(models) => patch({ models })}
+                />
               )}
             </div>
             <div className='grid gap-4 sm:grid-cols-2'>
@@ -366,6 +421,7 @@ function Editor({ initialValue }: { initialValue: string }) {
                   ...config,
                   rules: config.rules.filter((_, i) => i !== index),
                 })
+                setRowKeys(rowKeys.filter((_, i) => i !== index))
                 edit(null)
               }}
             >
@@ -378,6 +434,7 @@ function Editor({ initialValue }: { initialValue: string }) {
             variant='outline'
             onClick={() => {
               edit(config.rules.length)
+              setRowKeys([...rowKeys, Math.max(-1, ...rowKeys) + 1])
               setConfig({ ...config, rules: [...config.rules, fresh()] })
             }}
           >
@@ -425,14 +482,14 @@ function Cooldowns() {
       </summary>
       {open && (
         <div className='mt-3 space-y-2'>
-          {q.isPending ? (
-            <LoadingState />
-          ) : q.isError ? (
+          {q.isPending && <LoadingState />}
+          {q.isError && (
             <ErrorState
               title={t('Failed to load settings')}
               onRetry={() => void q.refetch()}
             />
-          ) : (
+          )}
+          {q.isSuccess && (
             <>
               {!q.data.available ? (
                 <p>
@@ -455,11 +512,11 @@ function Cooldowns() {
                     {row.structured ? ' · JSON' : ''}
                   </span>
                   <span>
-                    {row.probe
-                      ? t('Probe in progress')
-                      : row.until <= Date.now()
+                    {row.probe && t('Probe in progress')}
+                    {!row.probe &&
+                      (row.until <= Date.now()
                         ? t('Waiting for one trial request')
-                        : new Date(row.until).toLocaleTimeString()}
+                        : new Date(row.until).toLocaleTimeString())}
                   </span>
                   <Button
                     size='sm'
@@ -606,13 +663,8 @@ function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
         </Button>
         {q.data?.key === key && (
           <p role='status'>
-            {t(
-              !q.data.in_scope
-                ? 'Outside rule scope'
-                : q.data.matched
-                  ? 'Rule matched'
-                  : 'No match'
-            )}
+            {!q.data.in_scope && t('Outside rule scope')}
+            {q.data.in_scope && t(q.data.matched ? 'Rule matched' : 'No match')}
           </p>
         )}
       </div>
@@ -645,10 +697,11 @@ async function getBodyAuditForPreview(id: string) {
         !truncated &&
         size <= 1048576 &&
         body
-      )
+      ) {
         samples.push({ stage: s, label, body, attempt })
+      }
     }
-    for (const a of audit.attempts ?? [])
+    for (const a of audit.attempts ?? []) {
       add(
         'upstream',
         `attempt-${a.id}`,
@@ -659,7 +712,8 @@ async function getBodyAuditForPreview(id: string) {
         a.response_body_size,
         a.attempt_no
       )
-    if (!samples.length)
+    }
+    if (!samples.length) {
       add(
         'upstream',
         'Upstream response',
@@ -669,6 +723,7 @@ async function getBodyAuditForPreview(id: string) {
         audit.response_body_truncated,
         audit.response_body_size
       )
+    }
     add(
       'final',
       'Before client delivery',

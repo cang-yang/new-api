@@ -149,6 +149,11 @@ beforeEach(() => {
     },
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    if (url === '/api/channel/models_enabled') {
+      return {
+        data: { success: true, data: ['破限/gemini-3.8-flash', 'other-model'] },
+      }
+    }
     if (url === '/api/option/') return { data: optionsResponse() }
     if (url === '/api/option/request_policy') {
       return {
@@ -188,6 +193,54 @@ afterEach(() => {
 })
 
 describe('request policy settings', () => {
+  it('selects an enabled client model and saves it alongside a retained alias', async () => {
+    const rule = {
+      name: 'Scoped rule',
+      enabled: true,
+      scope: 'exclude',
+      models: ['old-alias'],
+      stages: ['upstream'],
+      target: 'body',
+      kind: 'contains',
+      pattern: 'busy',
+      action: 'observe',
+    }
+    const original = JSON.stringify({ enabled: true, rules: [rule] })
+    Object.assign(settings, { ContentFailoverConfig: original })
+    const selected = JSON.stringify({
+      enabled: true,
+      rules: [{ ...rule, models: ['old-alias', '破限/gemini-3.8-flash'] }],
+    })
+    vi.mocked(api.patch).mockResolvedValue({
+      data: {
+        success: true,
+        data: { options: { ContentFailoverConfig: selected } },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/content')
+    await userEvent.click(
+      await screen.findByRole('button', { name: rule.name })
+    )
+    const picker = screen.getByRole('combobox', {
+      name: 'Select models or add custom ones',
+    })
+    await userEvent.click(picker)
+    expect(
+      await screen.findByRole('option', { name: 'other-model' })
+    ).toBeVisible()
+    await userEvent.type(picker, 'flash')
+    await userEvent.click(
+      await screen.findByRole('option', { name: '破限/gemini-3.8-flash' })
+    )
+    await userEvent.keyboard('{Escape}')
+    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() =>
+      expect(api.patch).toHaveBeenCalledWith('/api/option/request_policy', {
+        options: { ContentFailoverConfig: selected },
+        previous_content_config: original,
+      })
+    )
+  })
   it('starts a content rule in observation mode and never activates it merely by opening the editor', async () => {
     await renderPolicies('/system-settings/request-policies/content')
     await userEvent.click(

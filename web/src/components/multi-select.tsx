@@ -61,6 +61,8 @@ interface MultiSelectProps {
   placeholder?: string
   className?: string
   allowCreate?: boolean
+  /** In persistent forms Escape dismisses the popup; it must not erase saved selections. */
+  preserveSelectionOnEscape?: boolean
   /**
    * Label shown for the "create" item in the dropdown.
    * Supports the `{{value}}` placeholder which is replaced with the typed input.
@@ -296,7 +298,12 @@ export function MultiSelect(props: MultiSelectProps) {
       multiple
       items={items}
       value={props.selected}
-      onValueChange={handleValueChange}
+      onValueChange={(next, details) => {
+        if (props.preserveSelectionOnEscape && details.reason === 'escape-key') {
+          return
+        }
+        handleValueChange(next)
+      }}
       inputValue={inputValue}
       onInputValueChange={handleInputValueChange}
       open={open}
