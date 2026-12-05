@@ -1,9 +1,8 @@
 import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { EmptyState } from '@/components/empty-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -19,6 +18,7 @@ import { useMediaQuery } from '@/hooks'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { loadCapture, loadHistory } from './api'
+import { HistoryList } from './history-list'
 import { HistoryReader } from './reader'
 import {
   groupTurns,
@@ -46,8 +46,7 @@ export default function ChatHistory() {
   const [query, setQuery] = useState(initial),
     [selected, setSelected] = useState(initial),
     [exact, setExact] = useState(initial)
-  const [submitted, setSubmitted] = useState(''),
-    [scanLimit, setScanLimit] = useState(6)
+  const [submitted, setSubmitted] = useState('')
   const [mode, setMode] = useState<'chat' | 'requests'>('chat'),
     [kind, setKind] = useState<string>('All')
   const [reading, setReading] = useState(!!initial),
@@ -151,19 +150,10 @@ export default function ChatHistory() {
       return hits.length ? [{ group, hits }] : []
     })
   }, [groups, turns, kind, words, mode])
-  useEffect(() => {
-    if (
-      submitted &&
-      query.trim() === submitted &&
-      !visible.length &&
-      history.hasNextPage &&
-      !history.isFetching &&
-      !history.isError &&
-      (history.data?.pages.length ?? 0) < scanLimit
-    ) {
-      void history.fetchNextPage()
-    }
-  }, [submitted, query, visible.length, history, scanLimit])
+  const fetchNextPage = history.fetchNextPage
+  const loadNext = useCallback(() => {
+    void fetchNextPage({ cancelRefetch: false })
+  }, [fetchNextPage])
   const chosen =
     visible.find((x) => x.group.some((v) => v.id === selected)) ?? visible[0]
   const active =
@@ -275,7 +265,6 @@ export default function ChatHistory() {
                 e.preventDefault()
                 const q = query.trim()
                 setSubmitted(q)
-                setScanLimit(6)
                 if (/^\d{14}[\w-]{8,50}$/.test(q)) {
                   setExact(q)
                   pick(q)
@@ -405,83 +394,80 @@ export default function ChatHistory() {
               hidden={focus}
               className={`${reading ? 'hidden md:flex' : 'flex'} ${focus ? 'hidden!' : ''} min-h-0 w-full flex-col md:w-80 md:shrink-0 md:border-e`}
             >
-              <div className='min-h-0 flex-1 overflow-auto p-2'>
-                {visible.map(({ group, hits }) => {
-                  const last = group.at(-1) ?? group[0],
-                    target = hits.at(-1) ?? hits[0]
-                  return (
-                    <div key={group[0].id}>
-                      <Button
-                        variant={
-                          chosen?.group === group ? 'secondary' : 'ghost'
-                        }
-                        className='h-auto w-full items-start justify-start p-3 text-start'
-                        onClick={() => pick(target.id)}
-                      >
-                        <span className='grid w-full min-w-0 gap-1'>
-                          <span className='truncate font-medium'>
-                            {label(group[0])}
+              <HistoryList
+                key={JSON.stringify([
+                  user,
+                  mode,
+                  kind,
+                  query,
+                  filters,
+                  revision,
+                  submitted,
+                ])}
+                count={visible.length}
+                pages={history.data?.pages.length ?? 0}
+                more={history.hasNextPage}
+                canScan={
+                  !!user &&
+                  !exact &&
+                  !focus &&
+                  (wide || !reading) &&
+                  query.trim() === submitted
+                }
+                pending={history.isPending}
+                fetching={history.isFetching}
+                failed={history.isError || capture.isError}
+                load={loadNext}
+                retry={() => {
+                  if (history.isFetchNextPageError) loadNext()
+                  else if (history.isError) void history.refetch()
+                  if (capture.isError) void capture.refetch()
+                }}
+              >
+                {(limit) =>
+                  visible.slice(0, limit).map(({ group, hits }) => {
+                    const last = group.at(-1) ?? group[0],
+                      target = hits.at(-1) ?? hits[0]
+                    return (
+                      <div key={group[0].id}>
+                        <Button
+                          variant={
+                            chosen?.group === group ? 'secondary' : 'ghost'
+                          }
+                          className='h-auto w-full items-start justify-start p-3 text-start'
+                          onClick={() => pick(target.id)}
+                        >
+                          <span className='grid w-full min-w-0 gap-1'>
+                            <span className='truncate font-medium'>
+                              {label(group[0])}
+                            </span>
+                            <span className='text-muted-foreground truncate text-xs'>
+                              {preview(target)}
+                            </span>
+                            <span className='text-muted-foreground text-xs'>
+                              {t(turnKind(group))} · {group.length} ·{' '}
+                              {new Date(last.time * 1000).toLocaleString()}
+                            </span>
                           </span>
-                          <span className='text-muted-foreground truncate text-xs'>
-                            {preview(target)}
-                          </span>
-                          <span className='text-muted-foreground text-xs'>
-                            {t(turnKind(group))} · {group.length} ·{' '}
-                            {new Date(last.time * 1000).toLocaleString()}
-                          </span>
-                        </span>
-                      </Button>
-                      {words &&
-                        hits.length > 1 &&
-                        hits.map((v) => (
-                          <Button
-                            key={v.id}
-                            size='sm'
-                            variant='ghost'
-                            className='block max-w-full truncate'
-                            onClick={() => pick(v.id)}
-                          >
-                            {preview(v)}
-                          </Button>
-                        ))}
-                    </div>
-                  )
-                })}
-                {history.isPending && <p role='status'>{t('Loading...')}</p>}
-                {(history.isError || capture.isError) && (
-                  <p role='alert'>
-                    {t('Could not load records')}{' '}
-                    <Button
-                      variant='link'
-                      onClick={() => {
-                        void history.refetch()
-                        if (exact) void capture.refetch()
-                      }}
-                    >
-                      {t('Retry')}
-                    </Button>
-                  </p>
-                )}
-                {!history.isPending &&
-                  !history.isError &&
-                  !capture.isError &&
-                  !visible.length && (
-                    <EmptyState title={t('No matching records loaded')} />
-                  )}
-                {history.hasNextPage && (
-                  <Button
-                    className='w-full'
-                    variant='outline'
-                    disabled={history.isFetchingNextPage}
-                    onClick={() => {
-                      setScanLimit((history.data?.pages.length ?? 0) + 6)
-                      void history.fetchNextPage()
-                    }}
-                  >
-                    {t('Load older records')}
-                  </Button>
-                )}
-              </div>
+                        </Button>
+                        {words &&
+                          hits.length > 1 &&
+                          hits.map((v) => (
+                            <Button
+                              key={v.id}
+                              size='sm'
+                              variant='ghost'
+                              className='block max-w-full truncate'
+                              onClick={() => pick(v.id)}
+                            >
+                              {preview(v)}
+                            </Button>
+                          ))}
+                      </div>
+                    )
+                  })
+                }
+              </HistoryList>
             </aside>
             <section
               className={`${reading ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-1 flex-col`}

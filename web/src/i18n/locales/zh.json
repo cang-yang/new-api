@@ -1,5 +1,6 @@
 {
   "translation": {
+    "No matches in this batch. Older records are still available.": "这批记录没有匹配项，还可以继续查找更早的记录。",
     "No eligible backup channel": "没有符合原路由条件的备用渠道",
     "Streaming response was not checked": "上游改为流式返回，未做内容检查",
     "Cooling channels by model": "查看正在冷却的渠道和模型",
