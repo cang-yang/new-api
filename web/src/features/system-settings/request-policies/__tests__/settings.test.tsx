@@ -311,6 +311,85 @@ describe('request policy settings', () => {
       screen.queryByText('BUSY', { selector: 'mark' })
     ).not.toBeInTheDocument()
   })
+  it.each([
+    [
+      'trace',
+      { trace: { request_model: 'client-alias', final_attempt_id: 33 } },
+    ],
+    ['historical attempt', {}],
+    ['missing client metadata', { attempts: [] }],
+  ])(
+    'uses the client model for final-response preview: %s',
+    async (scenario, extra) => {
+      Object.assign(settings, {
+        ContentFailoverConfig: JSON.stringify({
+          enabled: true,
+          rules: [
+            {
+              name: 'Alias rule',
+              enabled: true,
+              models: ['client-alias'],
+              stages: ['final'],
+              scope: 'include',
+              target: 'answer',
+              kind: 'contains',
+              pattern: 'busy',
+              action: 'observe',
+            },
+          ],
+        }),
+      })
+      await renderPolicies('/system-settings/request-policies/content')
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Alias rule' })
+      )
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Check a logged response' })
+      )
+      await userEvent.type(screen.getByLabelText('Request ID'), 'mapped-log')
+      vi.mocked(api.get).mockResolvedValueOnce({
+        data: {
+          success: true,
+          data: {
+            model_name: 'upstream-real',
+            attempts: [
+              {
+                id: 33,
+                request_model: scenario === 'trace' ? '' : 'client-alias',
+                upstream_model: 'upstream-real',
+              },
+            ],
+            client_response_body: '{"choices":[]}',
+            client_response_body_size: 14,
+            client_response_complete: true,
+            client_response_body_encoding: 'utf-8',
+            ...extra,
+          },
+        },
+      })
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Load logged responses' })
+      )
+      const run = await screen.findByRole('button', { name: 'Test rule' })
+      if (scenario === 'missing client metadata') {
+        expect(run).toBeDisabled()
+        expect(
+          screen.getByText(
+            'Cannot verify model scope: this log does not identify the client model.'
+          )
+        ).toBeVisible()
+        return
+      }
+      vi.spyOn(api, 'post').mockResolvedValue({
+        data: { success: true, data: { in_scope: true, matched: false } },
+      })
+      await userEvent.click(run)
+      expect(api.post).toHaveBeenCalledWith(
+        '/api/option/request_policy/content_preview',
+        expect.objectContaining({ model: 'client-alias', stage: 'final' })
+      )
+    }
+  )
   it('tests a log using its original request and labels JSON-only skips without asking for model or format', async () => {
     await renderPolicies('/system-settings/request-policies/content')
     await userEvent.click(

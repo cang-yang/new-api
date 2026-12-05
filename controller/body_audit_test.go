@@ -86,7 +86,7 @@ func TestGetBodyAuditReturnsClientResponseCapture(t *testing.T) {
 		ClientResponseBodyTruncated: false,
 	}))
 	trace, err := model.GetOrCreateAuditTrace(&model.AuditTrace{
-		RequestId: "req-controller-audit", Source: "relay", Status: "succeeded",
+		RequestId: "req-controller-audit", Source: "relay", Status: "succeeded", RequestModel: "client-alias",
 	})
 	require.NoError(t, err)
 	requestBlob, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "upstream_request", Body: []byte(`{"attempt":0}`), Complete: true})
@@ -114,6 +114,7 @@ func TestGetBodyAuditReturnsClientResponseCapture(t *testing.T) {
 		Data    map[string]interface{} `json:"data"`
 	}
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &payload))
+	require.Equal(t, "client-alias", payload.Data["trace"].(map[string]interface{})["request_model"])
 	assert.True(t, payload.Success)
 	assert.Equal(t, `{"content":"converted"}`, payload.Data["client_response_body"])
 	assert.Equal(t, "utf-8", payload.Data["client_response_body_encoding"])

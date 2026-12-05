@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Client model used for rule matching": "Модель клиента для проверки правила",
+    "Cannot verify model scope: this log does not identify the client model.": "Нельзя проверить область правила: в журнале нет имени модели клиента.",
     "1. Apply this rule to": "1 · Какие запросы проверять",
     "2. What should count as a failure?": "2 · Что считать сбоем",
     "3. When the rule matches": "3 · Действие при совпадении",

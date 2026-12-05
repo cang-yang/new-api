@@ -57,6 +57,7 @@ type auditOriginalRequestDetail struct {
 
 type auditTraceDetail struct {
 	Id                 int64  `json:"id"`
+	RequestModel       string `json:"request_model,omitempty"`
 	Status             string `json:"status"`
 	Outcome            string `json:"outcome"`
 	Source             string `json:"source"`
@@ -181,7 +182,7 @@ func GetBodyAudit(c *gin.Context) {
 			detail.OriginalRequest = &auditOriginalRequestDetail{Body: body, Encoding: encoding, Size: original.OriginalSize, Truncated: original.Truncated, Complete: original.Complete}
 		}
 		detail.Trace = &auditTraceDetail{
-			Id: trace.Id, Status: trace.Status, Outcome: trace.Outcome, Source: trace.Source,
+			Id: trace.Id, RequestModel: trace.RequestModel, Status: trace.Status, Outcome: trace.Outcome, Source: trace.Source,
 			FinalAttemptId: trace.FinalAttemptId, ClientTerminalKind: trace.ClientTerminalKind,
 			CompletedAt: trace.CompletedAt,
 		}

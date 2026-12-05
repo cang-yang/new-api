@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Client model used for rule matching": "用戶端模型（用於規則比對）",
+    "Cannot verify model scope: this log does not identify the client model.": "無法驗證模型範圍：這筆記錄沒有用戶端請求的模型名稱。",
     "1. Apply this rule to": "1 · 要檢查哪些請求",
     "2. What should count as a failure?": "2 · 什麼樣的回覆算故障",
     "3. When the rule matches": "3 · 符合後如何處理",

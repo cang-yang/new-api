@@ -243,7 +243,7 @@ function Editor({ initialValue }: { initialValue: string }) {
     edit(null)
   }
   return (
-    <section className='max-w-5xl space-y-5'>
+    <section className='@container w-full min-w-0 space-y-5'>
       <header className='space-y-2'>
         <p className='text-muted-foreground text-sm'>
           {t(
@@ -278,7 +278,7 @@ function Editor({ initialValue }: { initialValue: string }) {
             >
               {row.name || t('New rule')}
             </Button>
-            <span className='text-muted-foreground flex-1 text-xs'>
+            <span className='text-muted-foreground min-w-0 flex-1 text-xs wrap-anywhere'>
               {row.scope === 'all'
                 ? t('All models')
                 : `${t(row.scope === 'exclude' ? 'All except selected models' : 'Selected models only')}: ${(row.models ?? []).join(', ')}`}{' '}
@@ -321,177 +321,186 @@ function Editor({ initialValue }: { initialValue: string }) {
           </div>
         ))}
         {r && (
-          <div className='space-y-5 rounded-xl border p-4 sm:p-6'>
-            <label className='block text-sm font-medium'>
-              {t('Rule name')}
-              <Input
-                value={r.name}
-                onChange={(e) => patch({ name: e.target.value })}
-              />
-            </label>
-            <fieldset className='grid gap-3 rounded-lg border p-4 sm:grid-cols-2'>
-              <legend className='px-2 font-semibold'>
-                {t('1. Apply this rule to')}
-              </legend>
-              <Choice
-                label='Model scope'
-                value={r.scope}
-                items={[
-                  ['include', 'Selected models only'],
-                  ['exclude', 'All except selected models'],
-                  ['all', 'All models'],
-                ]}
-                onChange={(scope) => patch({ scope })}
-              />
-              {r.scope !== 'all' && (
-                <RuleModels
-                  key={index}
-                  selected={r.models ?? []}
-                  onChange={(models) => patch({ models })}
+          <div className='grid min-w-0 items-start gap-4 @min-[68rem]:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]'>
+            <div className='min-w-0 space-y-5 rounded-xl border p-4 sm:p-6'>
+              <label className='block text-sm font-medium'>
+                {t('Rule name')}
+                <Input
+                  value={r.name}
+                  onChange={(e) => patch({ name: e.target.value })}
                 />
-              )}
-              <Choice
-                label='Request format'
-                value={r.structured_only ? 'json' : 'any'}
-                items={[
-                  ['any', 'Any request format'],
-                  ['json', 'Client requested JSON only'],
-                ]}
-                onChange={(v) => patch({ structured_only: v === 'json' })}
-              />
-              <Choice
-                label='Inspection stage'
-                value={r.stages.length === 2 ? 'both' : r.stages[0]}
-                items={[...stages, ['both', 'Both stages']]}
-                onChange={(v) =>
-                  patch({ stages: v === 'both' ? ['upstream', 'final'] : [v] })
-                }
-              />
-            </fieldset>
-            <fieldset className='grid gap-3 rounded-lg border p-4 sm:grid-cols-2'>
-              <legend className='px-2 font-semibold'>
-                {t('2. What should count as a failure?')}
-              </legend>
-              <Choice
-                label='Check for'
-                value={r.kind}
-                items={[
-                  ['preset_regex', 'Regex (preset syntax)'],
-                  ...(r.kind === 'regex'
-                    ? [['regex', 'Legacy regex (unchanged)']]
-                    : []),
-                  ['contains', 'Contains text'],
-                  ['invalid_json', 'Invalid JSON'],
-                  ['field', 'Missing or incorrect JSON field'],
-                  ['empty', 'Empty assistant answer'],
-                ]}
-                onChange={(kind) =>
-                  patch({
-                    kind,
-                    ...(kind === 'field'
-                      ? { field_type: r.field_type ?? 'any', target: 'answer' }
-                      : {}),
-                    ...(kind === 'empty' ? { target: 'answer' } : {}),
+              </label>
+              <fieldset className='grid gap-3 rounded-lg border p-4 sm:grid-cols-2'>
+                <legend className='px-2 font-semibold'>
+                  {t('1. Apply this rule to')}
+                </legend>
+                <Choice
+                  label='Model scope'
+                  value={r.scope}
+                  items={[
+                    ['include', 'Selected models only'],
+                    ['exclude', 'All except selected models'],
+                    ['all', 'All models'],
+                  ]}
+                  onChange={(scope) => patch({ scope })}
+                />
+                {r.scope !== 'all' && (
+                  <RuleModels
+                    key={index}
+                    selected={r.models ?? []}
+                    onChange={(models) => patch({ models })}
+                  />
+                )}
+                <Choice
+                  label='Request format'
+                  value={r.structured_only ? 'json' : 'any'}
+                  items={[
+                    ['any', 'Any request format'],
+                    ['json', 'Client requested JSON only'],
+                  ]}
+                  onChange={(v) => patch({ structured_only: v === 'json' })}
+                />
+                <Choice
+                  label='Inspection stage'
+                  value={r.stages.length === 2 ? 'both' : r.stages[0]}
+                  items={[...stages, ['both', 'Both stages']]}
+                  onChange={(v) =>
+                    patch({
+                      stages: v === 'both' ? ['upstream', 'final'] : [v],
+                    })
+                  }
+                />
+              </fieldset>
+              <fieldset className='grid gap-3 rounded-lg border p-4 sm:grid-cols-2'>
+                <legend className='px-2 font-semibold'>
+                  {t('2. What should count as a failure?')}
+                </legend>
+                <Choice
+                  label='Check for'
+                  value={r.kind}
+                  items={[
+                    ['preset_regex', 'Regex (preset syntax)'],
+                    ...(r.kind === 'regex'
+                      ? [['regex', 'Legacy regex (unchanged)']]
+                      : []),
+                    ['contains', 'Contains text'],
+                    ['invalid_json', 'Invalid JSON'],
+                    ['field', 'Missing or incorrect JSON field'],
+                    ['empty', 'Empty assistant answer'],
+                  ]}
+                  onChange={(kind) =>
+                    patch({
+                      kind,
+                      ...(kind === 'field'
+                        ? {
+                            field_type: r.field_type ?? 'any',
+                            target: 'answer',
+                          }
+                        : {}),
+                      ...(kind === 'empty' ? { target: 'answer' } : {}),
+                    })
+                  }
+                />
+                {r.kind !== 'empty' && (
+                  <Choice
+                    label='Inspect'
+                    value={r.target}
+                    items={[
+                      ['body', 'Complete response body'],
+                      ['answer', 'Decoded assistant text'],
+                    ]}
+                    onChange={(target) => patch({ target })}
+                  />
+                )}
+                {r.kind === 'field' && (
+                  <Choice
+                    label='Required field type'
+                    value={r.field_type ?? 'any'}
+                    items={[
+                      ['any', 'Any type'],
+                      ['string', 'string'],
+                      ['number', 'number'],
+                      ['boolean', 'boolean'],
+                      ['object', 'object'],
+                      ['array', 'array'],
+                    ]}
+                    onChange={(field_type) => patch({ field_type })}
+                  />
+                )}
+                {r.kind === 'preset_regex' && (
+                  <label className='block space-y-1 text-sm font-medium sm:col-span-2'>
+                    {t('Find expression')}
+                    <Textarea
+                      className='font-mono'
+                      aria-label={t('Find expression')}
+                      value={r.pattern}
+                      placeholder='/server busy|服务繁忙/i'
+                      onChange={(e) => patch({ pattern: e.target.value })}
+                    />
+                    <span className='text-muted-foreground block text-xs'>
+                      {t(
+                        'Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.'
+                      )}
+                    </span>
+                  </label>
+                )}
+                {(r.kind === 'contains' ||
+                  r.kind === 'regex' ||
+                  r.kind === 'field') && (
+                  <label className='block text-sm font-medium sm:col-span-2'>
+                    {t(
+                      r.kind === 'field'
+                        ? 'Required top-level field'
+                        : 'Pattern'
+                    )}
+                    <Input
+                      value={r.pattern}
+                      placeholder={
+                        r.kind === 'field' ? 'result' : 'SERVICE_OVERLOADED'
+                      }
+                      onChange={(e) => patch({ pattern: e.target.value })}
+                    />
+                  </label>
+                )}
+              </fieldset>
+              <fieldset className='space-y-2 rounded-lg border p-4'>
+                <legend className='px-2 font-semibold'>
+                  {t('3. When the rule matches')}
+                </legend>
+                <Choice
+                  label='On match'
+                  value={r.action}
+                  items={actions}
+                  onChange={(action) => patch({ action })}
+                />
+                {r.action === 'cooldown' && (
+                  <details className='text-muted-foreground text-sm'>
+                    <summary className='cursor-pointer'>
+                      {t('How cooldown works')}
+                    </summary>
+                    <p className='mt-2'>
+                      {t(
+                        'Three different requests in two minutes cool this channel and model for 30 seconds. Failed probes double the interval up to 15 minutes. Without Redis, only the current request switches.'
+                      )}
+                    </p>
+                  </details>
+                )}
+              </fieldset>
+              <Button
+                variant='ghost'
+                onClick={() => {
+                  setConfig({
+                    ...config,
+                    rules: config.rules.filter((_, i) => i !== index),
                   })
-                }
-              />
-              {r.kind !== 'empty' && (
-                <Choice
-                  label='Inspect'
-                  value={r.target}
-                  items={[
-                    ['body', 'Complete response body'],
-                    ['answer', 'Decoded assistant text'],
-                  ]}
-                  onChange={(target) => patch({ target })}
-                />
-              )}
-              {r.kind === 'field' && (
-                <Choice
-                  label='Required field type'
-                  value={r.field_type ?? 'any'}
-                  items={[
-                    ['any', 'Any type'],
-                    ['string', 'string'],
-                    ['number', 'number'],
-                    ['boolean', 'boolean'],
-                    ['object', 'object'],
-                    ['array', 'array'],
-                  ]}
-                  onChange={(field_type) => patch({ field_type })}
-                />
-              )}
-              {r.kind === 'preset_regex' && (
-                <label className='block space-y-1 text-sm font-medium sm:col-span-2'>
-                  {t('Find expression')}
-                  <Textarea
-                    className='font-mono'
-                    aria-label={t('Find expression')}
-                    value={r.pattern}
-                    placeholder='/server busy|服务繁忙/i'
-                    onChange={(e) => patch({ pattern: e.target.value })}
-                  />
-                  <span className='text-muted-foreground block text-xs'>
-                    {t(
-                      'Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.'
-                    )}
-                  </span>
-                </label>
-              )}
-              {(r.kind === 'contains' ||
-                r.kind === 'regex' ||
-                r.kind === 'field') && (
-                <label className='block text-sm font-medium sm:col-span-2'>
-                  {t(
-                    r.kind === 'field' ? 'Required top-level field' : 'Pattern'
-                  )}
-                  <Input
-                    value={r.pattern}
-                    placeholder={
-                      r.kind === 'field' ? 'result' : 'SERVICE_OVERLOADED'
-                    }
-                    onChange={(e) => patch({ pattern: e.target.value })}
-                  />
-                </label>
-              )}
-            </fieldset>
-            <fieldset className='space-y-2 rounded-lg border p-4'>
-              <legend className='px-2 font-semibold'>
-                {t('3. When the rule matches')}
-              </legend>
-              <Choice
-                label='On match'
-                value={r.action}
-                items={actions}
-                onChange={(action) => patch({ action })}
-              />
-              {r.action === 'cooldown' && (
-                <details className='text-muted-foreground text-sm'>
-                  <summary className='cursor-pointer'>
-                    {t('How cooldown works')}
-                  </summary>
-                  <p className='mt-2'>
-                    {t(
-                      'Three different requests in two minutes cool this channel and model for 30 seconds. Failed probes double the interval up to 15 minutes. Without Redis, only the current request switches.'
-                    )}
-                  </p>
-                </details>
-              )}
-            </fieldset>
+                  setRowKeys(rowKeys.filter((_, i) => i !== index))
+                  edit(null)
+                }}
+              >
+                {t('Remove rule')}
+              </Button>
+            </div>
             <Preview key={index} rule={r} sourceId={sourceId} />
-            <Button
-              variant='ghost'
-              onClick={() => {
-                setConfig({
-                  ...config,
-                  rules: config.rules.filter((_, i) => i !== index),
-                })
-                setRowKeys(rowKeys.filter((_, i) => i !== index))
-                edit(null)
-              }}
-            >
-              {t('Remove rule')}
-            </Button>
           </div>
         )}
         {dirty && invalid && (
@@ -662,9 +671,11 @@ function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
     record?.samples[0]
   const structured =
     record?.structured ?? (format === 'unknown' ? undefined : format === 'json')
+  const clientModel = record?.clientModel || selected?.requestModel
+  const unknownModelScope = !clientModel && rule.scope !== 'all'
   return (
     <section
-      className='bg-muted/20 space-y-4 rounded-xl border p-4'
+      className='bg-muted/20 min-w-0 space-y-4 rounded-xl border p-4 sm:p-6 @min-[68rem]:sticky @min-[68rem]:top-2'
       aria-label={t('Test with a sample')}
     >
       <div>
@@ -763,9 +774,23 @@ function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
                 ])}
                 onChange={select}
               />
-              <p className='text-muted-foreground text-sm'>
-                {t('Model')}: {record.model || t('Unknown')}
-              </p>
+              <dl className='grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm'>
+                <dt>{t('Client model used for rule matching')}</dt>
+                <dd className='wrap-anywhere'>
+                  {clientModel || t('Not recorded')}
+                </dd>
+                <dt>{t('Upstream Model')}</dt>
+                <dd className='text-muted-foreground wrap-anywhere'>
+                  {selected.upstreamModel || t('Not recorded')}
+                </dd>
+              </dl>
+              {unknownModelScope && (
+                <p role='status' className='text-sm'>
+                  {t(
+                    'Cannot verify model scope: this log does not identify the client model.'
+                  )}
+                </p>
+              )}
               {rule.structured_only && record.structured === undefined && (
                 <Choice
                   label='Request format not recorded'
@@ -800,9 +825,12 @@ function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
                 mode={mode}
                 sample={selected.body}
                 stage={selected.stage}
-                model={record.model}
+                model={clientModel}
                 structured={structured}
-                disabled={rule.structured_only && structured === undefined}
+                disabled={
+                  unknownModelScope ||
+                  (rule.structured_only && structured === undefined)
+                }
               />
             </div>
           )}
@@ -897,6 +925,8 @@ async function getBodyAuditForPreview(id: string) {
     label: string
     body: string
     attempt?: number
+    requestModel?: string
+    upstreamModel?: string
   }[] = []
   if (audit) {
     const add = (
@@ -907,6 +937,8 @@ async function getBodyAuditForPreview(id: string) {
       complete: boolean,
       truncated: boolean,
       size: number,
+      requestModel?: string,
+      upstreamModel?: string,
       attempt?: number
     ) => {
       if (
@@ -916,7 +948,14 @@ async function getBodyAuditForPreview(id: string) {
         size <= 1048576 &&
         body
       ) {
-        samples.push({ stage: s, label, body, attempt })
+        samples.push({
+          stage: s,
+          label,
+          body,
+          attempt,
+          requestModel,
+          upstreamModel,
+        })
       }
     }
     for (const a of audit.attempts ?? []) {
@@ -928,9 +967,26 @@ async function getBodyAuditForPreview(id: string) {
         a.complete,
         a.response_body_truncated,
         a.response_body_size,
+        a.request_model,
+        a.upstream_model,
         a.attempt_no
       )
     }
+    const attempts = audit.attempts ?? []
+    const finalAttempt =
+      attempts.find((a) => a.id === audit.trace?.final_attempt_id) ??
+      (attempts.length === 1 ? attempts[0] : undefined)
+    const requested = new Set(
+      attempts.map((a) => a.request_model).filter(Boolean)
+    )
+    const finalRequestModel =
+      finalAttempt?.request_model ||
+      (requested.size === 1 ? [...requested][0] : undefined)
+    const finalUpstream =
+      finalAttempt?.upstream_model ||
+      (audit.trace?.client_terminal_kind !== 'not_sent'
+        ? audit.model_name
+        : undefined)
     if (!samples.length) {
       add(
         'upstream',
@@ -939,7 +995,9 @@ async function getBodyAuditForPreview(id: string) {
         audit.response_body_encoding,
         audit.response_complete,
         audit.response_body_truncated,
-        audit.response_body_size
+        audit.response_body_size,
+        finalRequestModel,
+        finalUpstream
       )
     }
     add(
@@ -949,11 +1007,13 @@ async function getBodyAuditForPreview(id: string) {
       audit.client_response_body_encoding,
       audit.client_response_complete,
       audit.client_response_body_truncated,
-      audit.client_response_body_size
+      audit.client_response_body_size,
+      finalRequestModel,
+      finalUpstream
     )
   }
   let structured: boolean | undefined
-  let model = audit?.model_name ?? ''
+  let clientModel = audit?.trace?.request_model
   const original = audit?.original_request
   if (
     original?.complete &&
@@ -966,13 +1026,17 @@ async function getBodyAuditForPreview(id: string) {
         structured = ['json_object', 'json_schema'].includes(
           request.response_format?.type
         )
-        if (typeof request.model === 'string' && request.model) {
-          model = request.model
+        if (
+          !clientModel &&
+          typeof request.model === 'string' &&
+          request.model
+        ) {
+          clientModel = request.model
         }
       }
     } catch {
       /* The log may not contain a readable original request. */
     }
   }
-  return { id, model, structured, samples }
+  return { id, clientModel, structured, samples }
 }

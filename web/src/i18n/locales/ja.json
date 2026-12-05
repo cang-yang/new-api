@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Client model used for rule matching": "ルールの照合に使うクライアントモデル",
+    "Cannot verify model scope: this log does not identify the client model.": "クライアントモデルが記録されていないため、ルールの対象か確認できません。",
     "1. Apply this rule to": "1 · 対象のリクエスト",
     "2. What should count as a failure?": "2 · 失敗とみなす条件",
     "3. When the rule matches": "3 · 一致した場合の処理",

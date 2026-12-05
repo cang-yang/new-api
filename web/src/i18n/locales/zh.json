@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Client model used for rule matching": "客户端模型（用于规则匹配）",
+    "Cannot verify model scope: this log does not identify the client model.": "无法验证模型范围：这条日志没有记录客户端请求的模型名。上游模型名不能代替客户端模型名。",
     "1. Apply this rule to": "1 · 哪些请求要检查",
     "2. What should count as a failure?": "2 · 什么样的回复算故障",
     "3. When the rule matches": "3 · 命中后怎么处理",

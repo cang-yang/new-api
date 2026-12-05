@@ -1,5 +1,7 @@
 {
   "translation": {
+    "Client model used for rule matching": "Modèle demandé par le client (utilisé par la règle)",
+    "Cannot verify model scope: this log does not identify the client model.": "Portée invérifiable : le modèle demandé par le client ne figure pas dans ce journal.",
     "1. Apply this rule to": "1 · Requêtes concernées",
     "2. What should count as a failure?": "2 · Définir un échec",
     "3. When the rule matches": "3 · Action en cas de correspondance",

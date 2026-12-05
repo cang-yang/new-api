@@ -582,6 +582,7 @@ export interface BodyAudit {
 
 export interface AuditTrace {
   id: number
+  request_model?: string
   status: string
   outcome: string
   source: string
