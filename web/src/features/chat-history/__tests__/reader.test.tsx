@@ -1,11 +1,25 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render as renderUI, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import type { ReactElement } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { useAuthStore } from '@/stores/auth-store'
+
+import * as api from '../api'
 import { HistoryReader } from '../reader'
 import { transcript } from '../transcript'
 
-afterEach(cleanup)
+const render = (ui: ReactElement) =>
+  renderUI(
+    <QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>
+  )
+afterEach(() => {
+  cleanup()
+  useAuthStore.getState().auth.setUser(null)
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 it('identifies speakers for assistive technology without printing names above the bubbles', () => {
   const turn = transcript({
     id: 'read',
@@ -85,7 +99,24 @@ it('keeps supplied context collapsed and shows a failed delivery as an error rat
   expect(open).toHaveBeenCalledWith('req')
 })
 
-it('offers to expand an excerpt instead of silently copying it as the full reply', () => {
+it('retains the excerpt on failure and hydrates it on retry without navigating', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'reader', role: 1 })
+  vi.stubGlobal('IntersectionObserver', undefined)
+  const pick = vi.fn()
+  const open = vi
+    .spyOn(api, 'loadCapture')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({
+      id: 'p',
+      scope: 1,
+      time: 1,
+      model: 'm',
+      failed: false,
+      input_complete: true,
+      complete: true,
+      output:
+        '{"choices":[{"message":{"content":"preview only — final line"}}]}',
+    })
   const turn = transcript({
     id: 'p',
     scope: 1,
@@ -95,6 +126,7 @@ it('offers to expand an excerpt instead of silently copying it as the full reply
     complete: true,
     input_complete: true,
     preview: true,
+    answer_excerpt: true,
     output: '{"choices":[{"message":{"content":"preview only"}}]}',
   })
   render(
@@ -104,11 +136,19 @@ it('offers to expand an excerpt instead of silently copying it as the full reply
       query=''
       parents={new Map()}
       onDetails={() => {}}
-      onPick={() => {}}
+      onPick={pick}
     />
   )
-  expect(screen.getByRole('button', { name: 'Read full turn' })).toBeVisible()
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.getByText('preview only')).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Copy to clipboard' })
+  ).not.toBeInTheDocument()
+  await userEvent.click(retry)
+  expect(await screen.findByText('preview only — final line')).toBeVisible()
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(pick).not.toHaveBeenCalled()
+  expect(
+    screen.queryByRole('button', { name: 'Read full turn' })
   ).not.toBeInTheDocument()
 })

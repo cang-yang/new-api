@@ -24,7 +24,7 @@ func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
 	for _, l := range []model.Log{{UserId: 1, RequestId: "mine", Type: model.LogTypeConsume, CreatedAt: now}, {UserId: 2, RequestId: "foreign", Type: model.LogTypeConsume, CreatedAt: now}, {UserId: 1, RequestId: "no-body", Type: model.LogTypeError, CreatedAt: now}} {
 		require.NoError(t, db.Create(&l).Error)
 	}
-	source := `{"messages":[{"role":"user","content":"` + strings.Repeat("x", 1000) + ` protected-tail"}]}`
+	source := `{"messages":[{"role":"user","content":"` + strings.Repeat("x", 12000) + ` protected-tail"}]}`
 	in, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "client_request", Body: []byte(source), Complete: true})
 	require.NoError(t, err)
 	out, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "upstream_response", Body: []byte("upstream-private")})
@@ -63,6 +63,28 @@ func TestPersonalChatHistoryNativePreview(t *testing.T) {
 	assert.Contains(t, row.Input, "chat")
 	assert.Less(t, len(row.Input), 1024)
 	assert.Empty(t, row.Signatures)
+}
+
+func TestPersonalChatHistoryReadableReply(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		for _, n := range []int{500, 20000} {
+			s := strings.Repeat("读", n)
+			raw := `{"choices":[{"finish_reason":"stop","message":{"content":"` + s + `"}}]}`
+			if stream {
+				raw = "data: " + `{"choices":[{"index":0,"finish_reason":"stop","delta":{"content":"` + s + `"}}]}` + "\n\ndata: [DONE]\n"
+			}
+			row := historyRecord{Output: raw, Complete: true}
+			compactHistoryRecord(&row, "")
+			require.Equal(t, n > 500, row.AnswerExcerpt)
+			require.True(t, row.Complete)
+			if n == 500 {
+				require.Contains(t, row.Output, s)
+			} else {
+				require.NotContains(t, row.Output, s)
+				require.NotEmpty(t, row.Output)
+			}
+		}
+	}
 }
 
 func TestGetBodyAuditReturnsClientResponseCapture(t *testing.T) {

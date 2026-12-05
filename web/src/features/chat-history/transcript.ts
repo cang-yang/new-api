@@ -15,6 +15,8 @@ export type Capture = RecordMeta & {
   signatures?: string[]
   answer_signature?: string
   preview?: boolean
+  answer_excerpt?: boolean
+  prompt_excerpt?: boolean
   history_count?: number
 }
 export type Message = { role: string; text: string; key?: string }
@@ -32,6 +34,8 @@ export type Turn = RecordMeta & {
   signatures?: string[]
   answerSignature?: string
   preview?: boolean
+  answerExcerpt?: boolean
+  promptExcerpt?: boolean
   historyCount?: number
 }
 type Obj = Record<string, unknown>
@@ -241,6 +245,8 @@ export function transcript(c: Capture): Turn {
     signatures: c.signatures,
     answerSignature: c.answer_signature,
     preview: c.preview,
+    answerExcerpt: c.answer_excerpt,
+    promptExcerpt: c.prompt_excerpt,
     historyCount: c.history_count,
   }
 }

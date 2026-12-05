@@ -71,6 +71,7 @@ jobs:
           git diff -- go.mod go.sum
           git diff --exit-code -- go.mod go.sum
           go test ./pkg/contentpolicy -count=1
+          go test ./controller -run '^TestPersonalChatHistory' -count=1
           go test ./controller -run 'BodyAudit|ChannelTestStoresBodyAudit|AuditTrace|RequestLab|SimulateParamOverride|ShouldRetry|AuditReplay|FingerprintChannelError|ErrorIncident|ChannelRegexPreview|Worldbook|AdaptationRetry|SelectedChannelResponseRegex|ChannelRejectsUnavailableReplySourceBeforeSaving' -count=1
           go test ./model -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AuditReplay|ErrorIncident' -count=1
           go test ./service -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AppendStreamStatus|ValidateRequestSpendLimit|PreConsumeBillingRejects|AttemptConfigSnapshot|ResponseTextFilter|PreviewTextRegex|TextRegex|PresetRegex|SendTextRegex|SillyTavern|TavernRuntime|Worldbook|PresetCapability|CapabilityModel|Adaptation|Relay|PresetAudit|PresetDataHost|PresetGeneratedHistory' -count=1
@@ -129,6 +130,7 @@ jobs:
           src/features/channels/lib/__tests__/worldbook.test.ts
           src/features/channels/components/__tests__/worldbook-settings.test.tsx
           src/features/usage-logs/components/__tests__/audit-diagnostics.test.tsx
+          src/features/chat-history
           src/features/system-settings/request-policies/__tests__/decision-record.test.tsx
           src/features/system-settings/request-policies/__tests__/settings.test.tsx
 

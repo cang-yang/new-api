@@ -1,4 +1,8 @@
-import { useInfiniteQuery, useQueries, useQuery } from '@tanstack/react-query'
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -42,6 +46,7 @@ const kinds = [
 export default function ChatHistory() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user?.id)
+  const cache = useQueryClient()
   const wide = useMediaQuery('(min-width: 768px)')
   const initial = route.useSearch().requestId ?? ''
   const navigate = route.useNavigate()
@@ -158,44 +163,7 @@ export default function ChatHistory() {
     visible.find((x) => x.group.some((v) => v.id === selected)) ?? visible[0]
   const active =
     chosen?.group.find((v) => v.id === selected) ?? chosen?.hits.at(-1)
-  const full = useQuery({
-    queryKey: ['own-chat-capture', user, active?.id],
-    enabled: !!user && !!active?.id && (wide || reading),
-    queryFn: ({ signal }) => loadCapture(active?.id ?? '', signal),
-    select: transcript,
-    retry: false,
-    staleTime: 60000,
-    gcTime: 0,
-  })
-  const [opened, setOpened] = useState<string[]>([])
-  const retained = useQueries({
-    queries: opened
-      .filter(
-        (id) => id !== active?.id && chosen?.group.some((v) => v.id === id)
-      )
-      .map((id) => ({
-        queryKey: ['own-chat-capture', user, id],
-        queryFn: ({ signal }: { signal: AbortSignal }) =>
-          loadCapture(id, signal),
-        select: transcript,
-        enabled: !!user,
-        staleTime: 60000,
-        gcTime: 0,
-        retry: false,
-      })),
-  })
-  const rendered = new Map(
-    [full, ...retained].flatMap((x) =>
-      x.data ? [[x.data.id, x.data] as const] : []
-    )
-  )
-  const displayed = chosen?.group.map((v) => rendered.get(v.id) ?? v) ?? []
   const pick = (id: string) => {
-    if (active && chosen?.group.some((v) => v.id === id)) {
-      setOpened((prev) =>
-        [...prev.filter((v) => v !== active.id), active.id].slice(-3)
-      )
-    } else setOpened([])
     setSelected(id)
     setReading(true)
     setDetails('')
@@ -240,7 +208,9 @@ export default function ChatHistory() {
           variant='ghost'
           onClick={() => {
             refresh((v) => v + 1)
-            if (full.isEnabled) void full.refetch()
+            void cache.invalidateQueries({
+              queryKey: ['own-chat-capture', user],
+            })
           }}
         >
           {t('Refresh')}
@@ -608,31 +578,18 @@ export default function ChatHistory() {
                       </Button>
                     </div>
                   ) : (
-                    <>
-                      {full.isError && (
-                        <p role='alert'>
-                          {t('Could not load records')}{' '}
-                          <Button
-                            variant='link'
-                            onClick={() => void full.refetch()}
-                          >
-                            {t('Retry')}
-                          </Button>
-                        </p>
-                      )}
-                      <HistoryReader
-                        turns={displayed}
-                        parents={parent}
-                        active={active.id}
-                        query={words}
-                        onPick={pick}
-                        onDetails={(id) => {
-                          setSelected(id)
-                          setDetails(id)
-                          setAttach('')
-                        }}
-                      />
-                    </>
+                    <HistoryReader
+                      turns={chosen.group}
+                      parents={parent}
+                      active={active.id}
+                      query={words}
+                      onPick={pick}
+                      onDetails={(id) => {
+                        setSelected(id)
+                        setDetails(id)
+                        setAttach('')
+                      }}
+                    />
                   )}
                 </>
               )}

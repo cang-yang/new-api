@@ -37,6 +37,8 @@ type historyRecord struct {
 	Signatures      []string `json:"signatures,omitempty"`
 	AnswerSignature string   `json:"answer_signature,omitempty"`
 	Preview         bool     `json:"preview,omitempty"`
+	AnswerExcerpt   bool     `json:"answer_excerpt,omitempty"`
+	PromptExcerpt   bool     `json:"prompt_excerpt,omitempty"`
 	HistoryCount    int      `json:"history_count,omitempty"`
 }
 
@@ -85,7 +87,7 @@ func compactHistoryRecord(r *historyRecord, q string) {
 	if common.UnmarshalJsonStr(r.Input, &input) == nil && input != nil {
 		for _, key := range []string{"messages", "contents", "input"} {
 			if text, ok := input[key].(string); ok {
-				input[key] = historyExcerpt(text, q)
+				input[key] = historyReadingText(text, q, &r.PromptExcerpt)
 				continue
 			}
 			list, ok := input[key].([]any)
@@ -96,6 +98,13 @@ func compactHistoryRecord(r *historyRecord, q string) {
 			plain := key == "messages" && len(list) <= 1024
 			sigs := make([]string, 0, len(list))
 			preview := make([]any, 0, min(len(list), 64))
+			lastPrompt := -1
+			for i, item := range list {
+				m, _ := item.(map[string]any)
+				if m["role"] == "user" || m["role"] == "tool" || m["type"] == "function_call_output" {
+					lastPrompt = i
+				}
+			}
 			for i, item := range list {
 				m, _ := item.(map[string]any)
 				text, ok := m["content"].(string)
@@ -106,12 +115,21 @@ func compactHistoryRecord(r *historyRecord, q string) {
 				if plain && ok && (role == "assistant" || role == "user") {
 					sigs = append(sigs, role+":"+historyTextSignature(text))
 				}
-				if i < len(list)-63 && !(ok && q != "" && (role == "user" || role == "assistant") && strings.Contains(strings.ToLower(text), q) && len(preview) == 0) {
+				if i != lastPrompt && i < len(list)-63 && !(ok && q != "" && (role == "user" || role == "assistant") && strings.Contains(strings.ToLower(text), q) && len(preview) == 0) {
 					continue
 				}
 				if ok {
-					preview = append(preview, map[string]any{"role": role, "content": historyExcerpt(text, q)})
+					var shown string
+					if i == lastPrompt {
+						shown = historyReadingText(text, q, &r.PromptExcerpt)
+					} else {
+						shown = historyExcerpt(text, q)
+					}
+					preview = append(preview, map[string]any{"role": role, "content": shown})
 					continue
+				}
+				if i == lastPrompt {
+					r.PromptExcerpt = true // multipart/tool projections can omit parts
 				}
 				// Keep searchable text from multipart messages, not the encoded
 				// attachment (which may be megabytes). Never use it as link proof.
@@ -180,7 +198,7 @@ func compactHistoryRecord(r *historyRecord, q string) {
 			m, _ := c["message"].(map[string]any)
 			if s, ok := m["content"].(string); ok && m["tool_calls"] == nil && m["function_call"] == nil && c["finish_reason"] == "stop" {
 				r.AnswerSignature = "assistant:" + historyTextSignature(s)
-				body, _ := common.Marshal(map[string]any{"id": output["id"], "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyExcerpt(s, q)}}}})
+				body, _ := common.Marshal(map[string]any{"id": output["id"], "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 				r.Output = string(body)
 			}
 		}
@@ -231,14 +249,24 @@ func compactHistoryRecord(r *historyRecord, q string) {
 		if plain && done && stop && text.Len() > 0 {
 			s := text.String()
 			r.AnswerSignature = "assistant:" + historyTextSignature(s)
-			b, _ := common.Marshal(map[string]any{"id": id, "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyExcerpt(s, q)}}}})
+			b, _ := common.Marshal(map[string]any{"id": id, "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 			r.Output = string(b)
 		}
 	}
 	if len(r.Output) > 32768 {
 		r.Output = ""
-		r.Complete = false
+		r.AnswerExcerpt = true // transport preview limit, not a failed capture
 	}
+}
+
+// Reading the current exchange is distinct from searching its repeated prior
+// context. Keep ordinary turns intact and bound the payload of a list page.
+func historyReadingText(text, query string, excerpt *bool) string {
+	if len(text) <= 8192 {
+		return text
+	}
+	*excerpt = true
+	return historyExcerpt(text, query)
 }
 
 func readHistoryRecord(user int, log *model.Log) (historyRecord, error) {
