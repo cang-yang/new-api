@@ -1,6 +1,36 @@
 package contentpolicy
 
-import "testing"
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestPresetFindSyntaxAndLegacyIsolation(t *testing.T) {
+	r := Rule{Name: "status", Enabled: true, Scope: "all", Stages: []string{"final"}, Target: "answer", Kind: "preset_regex", Pattern: `/(?<=^状态：)(server busy|维护)(?=$)/gimu`, Action: "cooldown"}
+	p, err := Compile(Config{Enabled: true, Rules: []Rule{r}})
+	require.NoError(t, err)
+	body := []byte(`{"choices":[{"message":{"content":"前言\n状态：Server Busy\n状态：维护"}}]}`)
+	rules := p.Select("m")
+	hits := rules.Match("final", body)
+	require.Len(t, hits, 1)
+	require.False(t, hits[0].Incomplete)
+	require.Nil(t, hits[0].Excerpt)
+	require.Equal(t, "Server Busy", *rules.Preview("final", body)[0].Excerpt)
+	expired := rules.inspect("final", body, true, time.Now().Add(-time.Second))
+	require.Len(t, expired, 1)
+	require.True(t, expired[0].Incomplete)
+	require.Nil(t, expired[0].Excerpt)
+	r.Pattern = `/Server Busy/i`
+	r.Kind = "regex"
+	p, err = Compile(Config{Enabled: true, Rules: []Rule{r}})
+	require.NoError(t, err)
+	require.Empty(t, p.Select("m").Match("final", body))
+	r.Kind, r.Pattern = "preset_regex", `/bad/z`
+	_, err = Compile(Config{Rules: []Rule{r}})
+	require.Error(t, err)
+}
 
 func TestStructuredFieldRule(t *testing.T) {
 	r := Rule{Name: "field", Enabled: true, Scope: "exclude", Models: []string{"other"}, Stages: []string{"final"}, Target: "answer", Kind: "field", Pattern: "items", FieldType: "array", StructuredOnly: true, Action: "cooldown"}

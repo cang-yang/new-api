@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "正则表达式（与预设相同）",
+    "Legacy regex (unchanged)": "旧版正则（保留原写法）",
+    "Find expression": "查找表达式",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "可直接粘贴预设的查找表达式，包括 /表达式/标志。找到一处就命中，不会替换回复内容。",
+    "Regex time limit reached; rule skipped.": "正则检查超时，已跳过这条规则，不计作渠道故障。",
+    "Zero-length match": "已命中一个位置（没有可显示的字符）",
     "No matches in this batch. Older records are still available.": "这批记录没有匹配项，还可以继续查找更早的记录。",
     "No eligible backup channel": "没有符合原路由条件的备用渠道",
     "Streaming response was not checked": "上游改为流式返回，未做内容检查",

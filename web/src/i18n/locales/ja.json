@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "正規表現（プリセットと同じ構文）",
+    "Legacy regex (unchanged)": "従来の正規表現（変更なし）",
+    "Find expression": "検索式",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "プリセットの検索式を /パターン/フラグ の形式でも貼り付けられます。最初の一致でルールが適用され、本文は置換されません。",
+    "Regex time limit reached; rule skipped.": "正規表現の検索がタイムアウトしたため、このルールをスキップしました。",
+    "Zero-length match": "長さゼロの一致",
     "No matches in this batch. Older records are still available.": "今回の読み込み分に一致する記録はありません。さらに古い記録を検索できます。",
     "Back to records": "記録一覧に戻る",
     "Back to chat": "会話に戻る",

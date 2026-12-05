@@ -70,6 +70,7 @@ jobs:
           go mod tidy
           git diff -- go.mod go.sum
           git diff --exit-code -- go.mod go.sum
+          go test ./pkg/contentpolicy -count=1
           go test ./controller -run 'BodyAudit|ChannelTestStoresBodyAudit|AuditTrace|RequestLab|SimulateParamOverride|ShouldRetry|AuditReplay|FingerprintChannelError|ErrorIncident|ChannelRegexPreview|Worldbook|AdaptationRetry|SelectedChannelResponseRegex|ChannelRejectsUnavailableReplySourceBeforeSaving' -count=1
           go test ./model -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AuditReplay|ErrorIncident' -count=1
           go test ./service -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AppendStreamStatus|ValidateRequestSpendLimit|PreConsumeBillingRejects|AttemptConfigSnapshot|ResponseTextFilter|PreviewTextRegex|TextRegex|PresetRegex|SendTextRegex|SillyTavern|TavernRuntime|Worldbook|PresetCapability|CapabilityModel|Adaptation|Relay|PresetAudit|PresetDataHost|PresetGeneratedHistory' -count=1
@@ -129,6 +130,7 @@ jobs:
           src/features/channels/components/__tests__/worldbook-settings.test.tsx
           src/features/usage-logs/components/__tests__/audit-diagnostics.test.tsx
           src/features/system-settings/request-policies/__tests__/decision-record.test.tsx
+          src/features/system-settings/request-policies/__tests__/settings.test.tsx
 
       - name: Typecheck frontend
         working-directory: web
@@ -142,7 +144,7 @@ jobs:
         id: meta
         shell: bash
         run: |
-          STAMP="$(TZ=Asia/Shanghai date +'%Y.%m.%d')"
+          STAMP="$(TZ=Asia/Shanghai date +'%Y.%m.%d-%H.%M.%S')"
           SHORT_SHA="${GITHUB_SHA::12}"
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/new-api"
           VERSION="v${STAMP}-lab.${SHORT_SHA::7}"

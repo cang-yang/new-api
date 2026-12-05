@@ -56,7 +56,15 @@ func PreviewContentRule(c *gin.Context) {
 		return
 	}
 	rs := p.Select(q.Model).ForRequest(q.Structured)
-	c.JSON(200, gin.H{"success": true, "data": gin.H{"in_scope": rs.Needs(q.Stage, false), "matched": len(rs.Match(q.Stage, []byte(q.Sample))) > 0}})
+	data := gin.H{"in_scope": rs.Needs(q.Stage, false), "matched": false}
+	if hits := rs.Preview(q.Stage, []byte(q.Sample)); len(hits) != 0 {
+		hit := hits[0] // Preview compiles exactly one rule.
+		data["incomplete"], data["matched"] = hit.Incomplete, !hit.Incomplete
+		if hit.Excerpt != nil {
+			data["excerpt"] = *hit.Excerpt
+		}
+	}
+	c.JSON(200, gin.H{"success": true, "data": data})
 }
 
 func ContentCooldowns(c *gin.Context) {

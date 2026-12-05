@@ -34,6 +34,9 @@ export function policyLabel(
     case 'response_not_replayable':
       return t('This response cannot be replayed')
     case 'check_busy':
+    case 'upstream_regex_incomplete':
+    case 'final_regex_incomplete':
+      return t('Regex time limit reached; rule skipped.')
     case 'upstream_unavailable':
     case 'final_unavailable':
       return t('Complete response unavailable for inspection')

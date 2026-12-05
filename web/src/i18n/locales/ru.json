@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "Регулярное выражение (как в пресете)",
+    "Legacy regex (unchanged)": "Старое регулярное выражение (без изменений)",
+    "Find expression": "Выражение для поиска",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "Вставьте выражение из пресета, в том числе в виде /шаблон/флаги. Первое совпадение активирует правило без замены текста.",
+    "Regex time limit reached; rule skipped.": "Время поиска истекло; правило пропущено.",
+    "Zero-length match": "Совпадение нулевой длины",
     "No matches in this batch. Older records are still available.": "В этой выборке совпадений нет. Можно продолжить поиск в более ранних записях.",
     "Back to records": "К списку записей",
     "Back to chat": "К переписке",

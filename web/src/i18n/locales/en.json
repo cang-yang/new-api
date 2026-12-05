@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "Regex (preset syntax)",
+    "Legacy regex (unchanged)": "Legacy regex (unchanged)",
+    "Find expression": "Find expression",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.",
+    "Regex time limit reached; rule skipped.": "Regex time limit reached; rule skipped.",
+    "Zero-length match": "Zero-length match",
     "No matches in this batch. Older records are still available.": "No matches in this batch. Older records are still available.",
     "Back to records": "Back to records",
     "Back to chat": "Back to chat",

@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "正規表示式（與預設相同）",
+    "Legacy regex (unchanged)": "舊版正規表示式（保留原寫法）",
+    "Find expression": "搜尋表示式",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "可直接貼上預設的搜尋表示式，包括 /表示式/旗標。找到一處即符合，不會取代回覆內容。",
+    "Regex time limit reached; rule skipped.": "正規表示式檢查逾時，已略過此規則，不計為渠道故障。",
+    "Zero-length match": "符合一個位置（沒有可顯示的字元）",
     "No matches in this batch. Older records are still available.": "這批紀錄沒有符合的項目，還可以繼續查找更早的紀錄。",
     "Back to records": "返回記錄列表",
     "Back to chat": "返回聊天",

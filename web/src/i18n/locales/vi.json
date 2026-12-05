@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "Biểu thức chính quy (cú pháp của preset)",
+    "Legacy regex (unchanged)": "Biểu thức chính quy cũ (không thay đổi)",
+    "Find expression": "Biểu thức tìm kiếm",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "Dán biểu thức tìm kiếm của preset, kể cả dạng /mẫu/cờ. Kết quả khớp đầu tiên kích hoạt quy tắc mà không thay thế văn bản.",
+    "Regex time limit reached; rule skipped.": "Quá thời gian tìm kiếm; đã bỏ qua quy tắc.",
+    "Zero-length match": "Khớp tại một vị trí, không có ký tự",
     "No matches in this batch. Older records are still available.": "Không có kết quả phù hợp trong đợt này. Bạn vẫn có thể tìm trong các bản ghi cũ hơn.",
     "Back to records": "Trở lại danh sách",
     "Back to chat": "Trở lại hội thoại",

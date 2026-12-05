@@ -68,7 +68,12 @@ export async function previewContentRule(
   structured = false
 ) {
   const response = await api.post<
-    Response<{ in_scope: boolean; matched: boolean }>
+    Response<{
+      in_scope: boolean
+      matched: boolean
+      incomplete?: boolean
+      excerpt?: string
+    }>
   >('/api/option/request_policy/content_preview', {
     rule,
     model,

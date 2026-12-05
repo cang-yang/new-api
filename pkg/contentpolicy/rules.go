@@ -9,10 +9,16 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/dlclark/regexp2/v2"
 )
 
 const Option = "ContentFailoverConfig"
 const Limit = 1 << 20
+const stageRegexBudget = 400 * time.Millisecond
 
 type Config struct {
 	Enabled bool   `json:"enabled"`
@@ -31,6 +37,7 @@ type Rule struct {
 	StructuredOnly bool     `json:"structured_only,omitempty"`
 	FieldType      string   `json:"field_type,omitempty"`
 	re             *regexp.Regexp
+	preset         *regexp2.Regexp
 }
 type Rules []Rule
 type Policy struct{ rules Rules }
@@ -69,6 +76,14 @@ func Compile(c Config) (*Policy, error) {
 			return nil, fmt.Errorf("%s：未知检查对象", r.Name)
 		}
 		switch r.Kind {
+		case "preset_regex":
+			// g is accepted like in a preset; one match is one decision,
+			// regardless of the number of occurrences.
+			re, _, err := dto.CompileTextRegex(r.Pattern)
+			if err != nil {
+				return nil, fmt.Errorf("%s：%w", r.Name, err)
+			}
+			r.preset = re
 		case "field":
 			if strings.TrimSpace(r.Pattern) == "" || len(r.Pattern) > 256 || !slices.Contains([]string{"any", "string", "number", "boolean", "array", "object"}, r.FieldType) {
 				return nil, fmt.Errorf("%s：请指定顶层字段名和字段类型", r.Name)
@@ -214,7 +229,22 @@ func answers(body []byte) ([][]byte, bool) {
 	}
 	return out, true
 }
-func (rs Rules) Match(stage string, body []byte) (hits Rules) {
+
+type Finding struct {
+	Rule
+	Incomplete bool
+	Excerpt    *string // Only set for explicit previews. Never recorded in relay logs.
+}
+
+func (rs Rules) Match(stage string, body []byte) []Finding {
+	return rs.inspect(stage, body, false, time.Now().Add(stageRegexBudget))
+}
+
+func (rs Rules) Preview(stage string, body []byte) []Finding {
+	return rs.inspect(stage, body, true, time.Now().Add(stageRegexBudget))
+}
+
+func (rs Rules) inspect(stage string, body []byte, preview bool, deadline time.Time) (hits []Finding) {
 	var texts [][]byte
 	var decoded bool
 	for _, r := range rs {
@@ -229,22 +259,68 @@ func (rs Rules) Match(stage string, body []byte) (hits Rules) {
 			}
 			targets = texts
 		}
+	targetLoop:
 		for _, b := range targets {
 			match := false
+			start, end := -1, 0
 			switch r.Kind {
 			case "field":
 				match = !validField(b, r.Pattern, r.FieldType)
 			case "regex":
-				match = r.re.Match(b)
+				if !preview {
+					match = r.re.Match(b)
+					break
+				}
+				if loc := r.re.FindIndex(b); loc != nil {
+					start, end, match = loc[0], loc[1], true
+				}
+			case "preset_regex":
+				// In addition to the shared preset compiler's per-match timeout,
+				// do not start more expensive searches after the stage budget.
+				if !time.Now().Before(deadline) {
+					hits = append(hits, Finding{Rule: r, Incomplete: true})
+					break targetLoop
+				}
+				var err error
+				if preview {
+					var m *regexp2.Match
+					m, err = r.preset.FindStringMatch(string(b))
+					if m != nil && err == nil {
+						i, n := m.ByteRange()
+						start, end, match = i, i+n, true
+					}
+				} else {
+					match, err = r.preset.MatchString(string(b))
+				}
+				if err != nil {
+					hits = append(hits, Finding{Rule: r, Incomplete: true})
+					break targetLoop
+				}
 			case "contains":
-				match = bytes.Contains(b, []byte(r.Pattern))
+				start = bytes.Index(b, []byte(r.Pattern))
+				match, end = start >= 0, start+len(r.Pattern)
 			case "invalid_json":
 				match = !json.Valid(b)
 			case "empty":
 				match = len(bytes.TrimSpace(b)) == 0
 			}
 			if match {
-				hits = append(hits, r)
+				finding := Finding{Rule: r}
+				if preview && start >= 0 {
+					part := b[start:end]
+					if len(part) > 512 {
+						n := 512
+						for n > 0 && !utf8.RuneStart(part[n]) {
+							n--
+						}
+						excerpt := string(part[:n]) + "…"
+						finding.Excerpt = &excerpt
+					} else {
+						excerpt := string(part)
+						finding.Excerpt = &excerpt
+					}
+				}
+				hits = append(hits, finding)
 				if r.Action != "observe" {
 					return
 				}

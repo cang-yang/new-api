@@ -1,5 +1,11 @@
 {
   "translation": {
+    "Regex (preset syntax)": "Expression régulière (syntaxe du préréglage)",
+    "Legacy regex (unchanged)": "Ancienne expression régulière (inchangée)",
+    "Find expression": "Expression à rechercher",
+    "Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.": "Collez l’expression du préréglage, y compris /motif/options. La première correspondance déclenche la règle sans remplacer le texte.",
+    "Regex time limit reached; rule skipped.": "Délai de recherche dépassé ; règle ignorée.",
+    "Zero-length match": "Correspondance de longueur nulle",
     "No matches in this batch. Older records are still available.": "Aucun résultat dans ce lot. Des enregistrements plus anciens sont encore disponibles.",
     "Back to records": "Retour aux enregistrements",
     "Back to chat": "Retour à la conversation",

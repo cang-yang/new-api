@@ -68,6 +68,7 @@ type ContentAttempt struct {
 	closed          bool
 	Circuit         *ContentCircuit
 	upstreamChecked bool
+	regexIncomplete bool
 	parent          context.Context
 	timeout         context.Context
 	cancel          context.CancelFunc
@@ -249,6 +250,11 @@ func (a *ContentAttempt) check(stage string, b []byte, available bool) *types.Ne
 		return nil
 	}
 	for _, r := range a.rules.Match(stage, b) {
+		if r.Incomplete {
+			a.regexIncomplete = true
+			a.event(r.Name, stage+"_regex_incomplete", "skip")
+			continue
+		}
 		a.event(r.Name, stage+"_matched", r.Action)
 		if r.Action == "cooldown" && a.c.Request.Context().Err() == nil {
 			a.Circuit.Fail(a.c)
@@ -342,7 +348,7 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 		}
 	}
 	fn := a.settle
-	if checked && a.hold {
+	if checked && a.hold && !a.regexIncomplete {
 		a.Circuit.Complete(a.c)
 	}
 	a.Close()

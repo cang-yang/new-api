@@ -250,11 +250,59 @@ describe('request policy settings', () => {
       screen.getByRole('combobox', { name: 'On match' })
     ).toHaveTextContent('Observe only')
     expect(
+      screen.getByRole('combobox', { name: 'Check for' })
+    ).toHaveTextContent('Regex (preset syntax)')
+    expect(screen.getByLabelText('Find expression')).toBeVisible()
+    expect(
       screen.getByRole('combobox', { name: 'Model scope' })
     ).toHaveTextContent('Selected models only')
     expect(
       screen.getByRole('switch', { name: 'Enable content rules' })
     ).not.toBeChecked()
+    expect(api.patch).not.toHaveBeenCalled()
+  })
+  it('previews the matching text without saving a preset-style expression', async () => {
+    const pattern = '/(?<=status: )busy/i'
+    Object.assign(settings, {
+      ContentFailoverConfig: JSON.stringify({
+        enabled: true,
+        rules: [
+          {
+            name: 'Busy status',
+            enabled: true,
+            kind: 'preset_regex',
+            pattern,
+            target: 'body',
+            stages: ['upstream'],
+            scope: 'include',
+            models: ['demo'],
+            action: 'retry',
+          },
+        ],
+      }),
+    })
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { in_scope: true, matched: true, excerpt: 'BUSY' },
+      },
+    })
+    await renderPolicies('/system-settings/request-policies/content')
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Busy status' })
+    )
+    await userEvent.click(screen.getByText('Test with a sample'))
+    await userEvent.type(screen.getByLabelText('Response body'), 'status: BUSY')
+    await userEvent.click(screen.getByRole('button', { name: 'Test rule' }))
+    expect(await screen.findByText('BUSY', { selector: 'mark' })).toBeVisible()
+    expect(api.post).toHaveBeenCalledWith(
+      '/api/option/request_policy/content_preview',
+      expect.objectContaining({
+        rule: expect.objectContaining({ pattern, kind: 'preset_regex' }),
+        sample: 'status: BUSY',
+        stage: 'upstream',
+      })
+    )
     expect(api.patch).not.toHaveBeenCalled()
   })
   it.each([

@@ -55,7 +55,7 @@ const fresh = (): Rule => ({
   scope: 'include',
   stages: ['upstream'],
   target: 'body',
-  kind: 'regex',
+  kind: 'preset_regex',
   pattern: '',
   action: 'observe',
 })
@@ -334,7 +334,10 @@ function Editor({ initialValue }: { initialValue: string }) {
                 label='Check for'
                 value={r.kind}
                 items={[
-                  ['regex', 'Regular expression'],
+                  ['preset_regex', 'Regex (preset syntax)'],
+                  ...(r.kind === 'regex'
+                    ? [['regex', 'Legacy regex (unchanged)']]
+                    : []),
                   ['contains', 'Contains text'],
                   ['invalid_json', 'Invalid JSON'],
                   ['field', 'Missing or incorrect JSON field'],
@@ -398,6 +401,23 @@ function Editor({ initialValue }: { initialValue: string }) {
                 ]}
                 onChange={(field_type) => patch({ field_type })}
               />
+            )}
+            {r.kind === 'preset_regex' && (
+              <label className='block space-y-1 text-sm font-medium'>
+                {t('Find expression')}
+                <Textarea
+                  className='font-mono'
+                  aria-label={t('Find expression')}
+                  value={r.pattern}
+                  placeholder='/server busy|服务繁忙/i'
+                  onChange={(e) => patch({ pattern: e.target.value })}
+                />
+                <span className='text-muted-foreground block text-xs'>
+                  {t(
+                    'Paste a preset find expression, including /pattern/flags. The first match triggers the rule; no text is replaced.'
+                  )}
+                </span>
+              </label>
             )}
             {(r.kind === 'contains' ||
               r.kind === 'regex' ||
@@ -662,10 +682,33 @@ function Preview({ rule, sourceId }: { rule: Rule; sourceId: string }) {
           {t('Test rule')}
         </Button>
         {q.data?.key === key && (
-          <p role='status'>
+          <div role='status' className='space-y-1 text-sm'>
             {!q.data.in_scope && t('Outside rule scope')}
-            {q.data.in_scope && t(q.data.matched ? 'Rule matched' : 'No match')}
-          </p>
+            {q.data.incomplete && t('Regex time limit reached; rule skipped.')}
+            {q.data.in_scope &&
+              !q.data.incomplete &&
+              t(q.data.matched ? 'Rule matched' : 'No match')}
+            {q.data.matched && (
+              <p>
+                {t(
+                  stage === 'upstream'
+                    ? 'Upstream response'
+                    : 'Before client delivery'
+                )}{' '}
+                ·{' '}
+                {t(
+                  rule.target === 'body'
+                    ? 'Complete response body'
+                    : 'Decoded assistant text'
+                )}
+              </p>
+            )}
+            {q.data.excerpt !== undefined && (
+              <pre className='bg-muted rounded p-2 wrap-anywhere whitespace-pre-wrap'>
+                <mark>{q.data.excerpt || t('Zero-length match')}</mark>
+              </pre>
+            )}
+          </div>
         )}
       </div>
     </details>
