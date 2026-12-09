@@ -28,6 +28,46 @@ import { WorldbookSettings } from '../worldbook-settings'
 
 afterEach(() => vi.restoreAllMocks())
 
+test('worldbook imports and applies every keyword in long primary and secondary lists', async () => {
+  const user = userEvent.setup()
+  const keys = Array.from({ length: 65 }, (_, i) => `primary-${i + 1}`)
+  const secondaryKeys = Array.from(
+    { length: 66 },
+    (_, i) => `secondary-${i + 1}`
+  )
+  const book = {
+    ...config.books[0],
+    entries: [
+      {
+        ...config.books[0].entries[0],
+        keys,
+        secondary_keys: secondaryKeys,
+        secondary_logic: 'any',
+      },
+    ],
+  }
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: book },
+  })
+  const onChange = mount(JSON.stringify({ ...config, books: [] }))
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  const source = { entries: [{ key: keys, keysecondary: secondaryKeys }] }
+  const text = JSON.stringify(source)
+  const file = new File([text], 'places.json', { type: 'application/json' })
+  file.text = async () => text
+  await user.upload(screen.getByLabelText('Import worldbook file'), file)
+  const dialog = screen.getByRole('dialog', { name: 'Manage worldbooks' })
+  await within(dialog).findByRole('button', { name: 'Edit City' })
+  await user.click(
+    within(dialog).getByRole('button', { name: 'Apply changes' })
+  )
+  expect(post).toHaveBeenCalledWith('/api/channel/worldbook/import', {
+    name: 'places',
+    book: source,
+  })
+  expect(JSON.parse(onChange.mock.lastCall?.[0]).books).toEqual([book])
+})
+
 test('worldbook export and reimport preserve disabled entries, order and insertion settings', async () => {
   const user = userEvent.setup()
   let exported: Blob | undefined
@@ -54,6 +94,7 @@ test('worldbook export and reimport preserve disabled entries, order and inserti
             enabled: false,
             priority: 250,
             injection_mode: 'before_last_user',
+            keys: Array.from({ length: 65 }, (_, i) => `place-${i + 1}`),
           },
           {
             ...config.books[0].entries[0],
