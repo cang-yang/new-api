@@ -305,6 +305,37 @@ func TestWorldbookRegexAndValidation(t *testing.T) {
 	assert.Contains(t, book.Entries[0].Issues, "regex", "invalid imported regex must be blocked")
 }
 
+func TestWorldbookImportAndMatchLongKeyLists(t *testing.T) {
+	keys, secondaryKeys := make([]string, 65), make([]string, 65)
+	for i := range keys {
+		keys[i] = fmt.Sprintf("primary-%02d", i)
+		secondaryKeys[i] = fmt.Sprintf("secondary-%02d", i)
+	}
+	data, err := common.Marshal(map[string]any{
+		"entries": []any{map[string]any{
+			"key": keys, "keysecondary": secondaryKeys, "selective": true, "selectiveLogic": 0,
+			"content": "Imported lore",
+		}},
+	})
+	require.NoError(t, err)
+	book, err := ImportWorldbook("long key lists", data)
+	require.NoError(t, err)
+	require.Len(t, book.Entries, 1)
+	assert.Equal(t, keys, book.Entries[0].Keys)
+	assert.Equal(t, secondaryKeys, book.Entries[0].SecondaryKeys)
+
+	config := &dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{book}}
+	request := &dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: "primary-64"}}}
+	result, err := MatchWorldbook(config, request)
+	require.NoError(t, err)
+	assert.Empty(t, result.Text, "secondary keywords must still be required")
+
+	request.Messages[0].Content = "primary-64 secondary-64"
+	result, err = MatchWorldbook(config, request)
+	require.NoError(t, err)
+	assert.Equal(t, "Imported lore", result.Text)
+}
+
 func TestWorldbookSecondaryConditionsAndTextScope(t *testing.T) {
 	for _, test := range []struct {
 		logic, text string

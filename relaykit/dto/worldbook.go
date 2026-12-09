@@ -164,9 +164,6 @@ func (c *WorldbookConfig) Validate() error {
 				return fmt.Errorf("invalid worldbook secondary_logic")
 			}
 			for _, keys := range [][]string{entry.Keys, entry.SecondaryKeys} {
-				if len(keys) > 64 {
-					return fmt.Errorf("worldbook supports at most 64 keys per list")
-				}
 				for _, key := range keys {
 					if utf8.RuneCountInString(key) > 256 {
 						return fmt.Errorf("worldbook key exceeds 256 characters")
