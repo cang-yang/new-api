@@ -24,7 +24,6 @@ import { useTranslation } from 'react-i18next'
 import { GroupBadge } from '@/components/group-badge'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Button } from '@/components/ui/button'
 import {
   Popover,
   PopoverContent,
@@ -74,7 +73,6 @@ import {
   isPerCallBilling,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
-import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
 import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
@@ -824,7 +822,6 @@ export function useCommonLogsColumns(
         cell: function DetailsCell({ row }) {
           const { t, i18n } = useTranslation()
           const [dialogOpen, setDialogOpen] = useState(false)
-          const [testing, setTesting] = useState(false)
           const log = row.original
           const other = parseLogOther(log.other)
 
@@ -898,25 +895,6 @@ export function useCommonLogsColumns(
                 open={dialogOpen}
                 onOpenChange={setDialogOpen}
               />
-              {isAdmin && isDisplayableLogType(log.type) && log.request_id && (
-                <Button
-                  size='sm'
-                  variant='ghost'
-                  onClick={() => setTesting(true)}
-                >
-                  {t('Replay test')}
-                </Button>
-              )}
-              {testing && isAdmin && log.request_id && (
-                <AuditReplayDialog
-                  clientTest
-                  open
-                  onOpenChange={setTesting}
-                  requestId={log.request_id}
-                  attemptId={0}
-                  channelLabel={log.model_name}
-                />
-              )}
             </>
           )
         },

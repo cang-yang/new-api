@@ -82,7 +82,7 @@ const latest = Array.from({ length: 16 }, (_, i) =>
   transcript(record(`Latest ${i}`, 100 + i, i === 0 ? 'thread' : undefined))
 )
 
-it('opens the sheet from the selected chat turn and closes back to the same reader without executing', async () => {
+it('opens the standard detail dialog from the selected chat turn and closes back to the same reader without executing', async () => {
   const id = '2026121123595900000000replay'
   vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
     turns: [],
@@ -100,9 +100,12 @@ it('opens the sheet from the selected chat turn and closes back to the same read
   await userEvent.type(screen.getByRole('searchbox'), `${id}{Enter}`)
   const action = await screen.findByRole('button', { name: 'Replay test' })
   await userEvent.click(action)
-  const sheet = await screen.findByRole('dialog')
+  const dialog = await screen.findByRole('dialog', {
+    name: 'Replay this client request',
+  })
+  expect(dialog).toHaveAttribute('data-slot', 'dialog-content')
   expect(
-    within(sheet).getByRole('link', { name: 'Open in new tab' })
+    within(dialog).getByRole('link', { name: 'Open in new tab' })
   ).toHaveAttribute('href', expect.stringContaining(`request=${id}`))
   await userEvent.keyboard('{Escape}')
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

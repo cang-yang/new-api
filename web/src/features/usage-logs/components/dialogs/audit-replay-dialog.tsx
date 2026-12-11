@@ -11,6 +11,7 @@ import { AlertTriangle, Loader2, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Dialog } from '@/components/dialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,12 +26,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
-import {
-  Sheet,
-  SheetContent,
-  SheetTitle,
-  SheetDescription,
-} from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -415,382 +410,405 @@ export function AuditReplayDialog(props: {
     previewContent = <ReplayPreviewDetails preview={selected} />
   }
 
-  const Root = props.clientTest ? Sheet : AlertDialog
   const visibleHistory = history.filter(
     (r) => !props.clientTest || r.mode === 'client_pinned'
   )
   let sendLabel = t('Confirm and send real upstream request')
   if (props.clientTest) {
-    sendLabel = t('Run once on {{channel}}', { channel: target?.name ?? '—' })
+    sendLabel = target
+      ? t('Run once on {{channel}}', { channel: target.name })
+      : t('Select a channel')
   } else if (count === 3 && selected?.repeatable) {
     sendLabel = t('Confirm and send up to 3 paid requests')
   }
-  const Content = props.clientTest ? SheetContent : AlertDialogContent
-  const Title = props.clientTest ? SheetTitle : AlertDialogTitle
-  const Description = props.clientTest
-    ? SheetDescription
-    : AlertDialogDescription
-  return (
-    <Root open={props.open} onOpenChange={props.onOpenChange}>
-      <Content
-        className={
-          props.clientTest
-            ? 'h-dvh w-full gap-0 sm:w-[min(90vw,76rem)] sm:max-w-none'
-            : 'flex max-h-[94dvh] w-[calc(100vw-1.5rem)] !max-w-[88rem] grid-rows-none flex-col gap-0 overflow-hidden !p-0'
+  const description = (
+    <>
+      {props.requestId} {props.channelLabel && ` · ${props.channelLabel}`}
+      {!props.standalone && (
+        <a
+          className='ml-2 underline'
+          target='_blank'
+          rel='noreferrer'
+          href={`/usage-logs/replay?${new URLSearchParams({ request: props.requestId, attempt: String(props.attemptId), mode: selectedMode, ...(props.clientTest ? { view: 'client', origin: props.origin ?? 'common', ...(targetId ? { channel: String(targetId) } : {}) } : {}) })}`}
+        >
+          {t('Open in new tab')}
+        </a>
+      )}
+    </>
+  )
+  const body = (
+    <div
+      data-slot='audit-replay-scroll-area'
+      className={cn(
+        'min-w-0 space-y-4',
+        !props.clientTest &&
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-4 pb-4 sm:px-6'
+      )}
+    >
+      {props.clientTest && (
+        <>
+          {props.summary && <p className='line-clamp-2'>{props.summary}</p>}
+          <Button
+            variant='link'
+            aria-expanded={showInput}
+            onClick={() => setShowInput(!showInput)}
+          >
+            {t('View original client request')}
+          </Button>
+          {showInput && (
+            <div className='flex h-72 flex-col'>
+              {input.data ? (
+                <AuditPayload capture={input.data} />
+              ) : (
+                t(
+                  input.isPending
+                    ? 'Loading...'
+                    : 'No capture available for comparison'
+                )
+              )}
+            </div>
+          )}
+          {choices.isPending && <p role='status'>{t('Loading...')}</p>}
+          {choices.error && (
+            <p role='alert'>
+              {t(requestErrorMessage(choices.error))}{' '}
+              <Button variant='link' onClick={() => void choices.refetch()}>
+                {t('Retry')}
+              </Button>
+            </p>
+          )}
+          {choices.data && (
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor='replay-target'>
+                  {t('Test channel')}
+                </FieldLabel>
+                <Combobox
+                  id='replay-target'
+                  disabled={executing}
+                  placeholder={t('Select a channel')}
+                  options={choices.data.channels.map((ch) => ({
+                    value: String(ch.id),
+                    label: [
+                      `${ch.name} #${ch.id}`,
+                      ch.id === choices.data.original_channel_id &&
+                        t('Original channel'),
+                    ]
+                      .filter(Boolean)
+                      .join(' · '),
+                  }))}
+                  value={targetId ? String(targetId) : null}
+                  onValueChange={(v) => {
+                    setSelected(undefined)
+                    setChosen(Number(v))
+                    setOverride('')
+                    setResult(null)
+                    setBaseline(undefined)
+                    setError('')
+                  }}
+                />
+                {!choices.data.channels.length && (
+                  <p>{t('No eligible channels for the original key')}</p>
+                )}
+              </Field>
+              {target && !target.accepts_original && (
+                <Field>
+                  <FieldLabel htmlFor='replay-model'>
+                    {t(
+                      'Target does not accept {{model}}. Choose a model for this run.',
+                      { model: choices.data.model }
+                    )}
+                  </FieldLabel>
+                  <Combobox
+                    id='replay-model'
+                    disabled={executing}
+                    options={(target.models ?? []).map((m) => ({
+                      value: m,
+                      label: m,
+                    }))}
+                    value={override || null}
+                    onValueChange={(v) => {
+                      setSelected(undefined)
+                      setResult(null)
+                      setBaseline(undefined)
+                      setOverride(v ?? '')
+                    }}
+                  />
+                </Field>
+              )}
+            </FieldGroup>
+          )}
+        </>
+      )}
+      {!props.clientTest && (
+        <div className='flex flex-wrap gap-2'>
+          {(['exact_upstream', 'client_pinned', 'client_level'] as const).map(
+            (mode) => (
+              <Button
+                key={mode}
+                type='button'
+                size='sm'
+                variant={
+                  (result?.mode ?? selectedMode) === mode
+                    ? 'default'
+                    : 'outline'
+                }
+                aria-pressed={(result?.mode ?? selectedMode) === mode}
+                disabled={executing}
+                onClick={() => {
+                  setSelectedMode(mode)
+                  setSelected(undefined)
+                  setResult(null)
+                  setBaseline(undefined)
+                  setCount(1)
+                  setRevision((n) => n + 1)
+                }}
+              >
+                {
+                  {
+                    exact_upstream: t('Resend captured upstream input'),
+                    client_pinned: t('Test current preset on this channel'),
+                    client_level: t('Replay using live routing'),
+                  }[mode]
+                }
+              </Button>
+            )
+          )}
+        </div>
+      )}
+      <p className='text-muted-foreground text-sm'>
+        {
+          {
+            exact_upstream: t(
+              'Same upstream body; no preset processing. Provider charges may apply.'
+            ),
+            client_pinned: t(
+              'Original client input, current preset, selected channel only. Normal token charges apply.'
+            ),
+            client_level: t(
+              'Original client input and current routing. May switch channels, affect cooldowns and incur charges.'
+            ),
+          }[result?.mode ?? selectedMode]
         }
+      </p>
+      {!result &&
+        (!props.clientTest || loading || selected?.available === false) &&
+        previewContent}
+      {props.clientTest && override && (
+        <p>
+          {choices.data?.model} → {override}
+        </p>
+      )}
+      {selected?.repeatable && !result && (
+        <div className='flex gap-2'>
+          {[1, 3].map((n) => (
+            <Button
+              size='sm'
+              key={n}
+              disabled={executing}
+              aria-pressed={n === count}
+              variant={n === count ? 'secondary' : 'outline'}
+              onClick={() => setCount(n)}
+            >
+              {t('Run {{count}} time(s)', { count: n })}
+            </Button>
+          ))}
+        </div>
+      )}
+      {selected?.available && expiresInSeconds != null && !result && (
+        <div
+          className={cn(
+            'text-xs',
+            expired ? 'text-destructive' : 'text-muted-foreground'
+          )}
+        >
+          {expired
+            ? t('Confirmation expired')
+            : t('One-time confirmation expires in {{seconds}} seconds', {
+                seconds: expiresInSeconds,
+              })}
+        </div>
+      )}
+      {result && (
+        <>
+          <ResultPanel result={result} />
+          <ReplayComparison
+            key={result.id ?? result.replay_request_id}
+            requestId={props.requestId}
+            result={result}
+            baseline={baseline}
+          />
+        </>
+      )}
+      <details
+        className='rounded-lg border p-3'
+        open={result || props.clientTest ? undefined : true}
       >
+        <summary className='cursor-pointer text-sm font-medium'>
+          {t('Recent replay runs')} · {visibleHistory.length}
+        </summary>
+        <Button
+          size='sm'
+          variant='link'
+          onClick={() => setHistoryRevision((n) => n + 1)}
+        >
+          {t('Refresh history')}
+        </Button>
+        {historyError && <p role='alert'>{historyError}</p>}
+        {visibleHistory.map((r) => (
+          <div
+            key={r.id}
+            className='flex flex-wrap items-center gap-2 border-t py-1 text-xs'
+          >
+            <Button
+              size='sm'
+              variant='ghost'
+              disabled={executing}
+              onClick={() => void read(r.id)}
+            >
+              #{r.id} ·{' '}
+              {r.target_channel_name &&
+                `${r.target_channel_name} #${r.target_channel_id} · `}
+              {r.model_override && `${r.model_override} · `}
+              {
+                {
+                  exact_upstream: t('Resend captured upstream input'),
+                  client_pinned: t('Test current preset on this channel'),
+                  client_level: t('Replay using live routing'),
+                }[r.mode]
+              }
+            </Button>
+            <span>
+              {r.state === 'executing' && Date.now() - r.consumed_at > 150000
+                ? t('Outcome unknown')
+                : t(r.state)}{' '}
+              · HTTP {r.response_status || '—'}
+            </span>
+            {result &&
+              result.id !== r.id &&
+              (r.mode === 'exact_upstream') ===
+                (result.mode === 'exact_upstream') &&
+              r.state !== 'executing' && (
+                <Button
+                  disabled={executing}
+                  size='sm'
+                  variant='link'
+                  onClick={() => void read(r.id, true)}
+                >
+                  {t('Use as baseline')}
+                </Button>
+              )}
+          </div>
+        ))}
+        {baseline && (
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setBaseline(undefined)}
+          >
+            {t('Compare with original record')}
+          </Button>
+        )}
+      </details>
+      {executing && (
+        <p role='status'>
+          {t('Running {{current}} of {{total}}', {
+            current: progress,
+            total: selected?.repeatable ? count : 1,
+          })}
+        </p>
+      )}
+      {error && <div className='text-destructive text-xs'>{error}</div>}
+    </div>
+  )
+  const actions = (
+    <>
+      {props.clientTest ? (
+        <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+          {t('Close')}
+        </Button>
+      ) : (
+        <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
+      )}
+      {executing && count > 1 && (
+        <Button
+          onClick={() => {
+            stop.current = true
+          }}
+          variant='outline'
+        >
+          {t('Stop remaining runs')}
+        </Button>
+      )}
+      {!executing && (result || expired || error) && (
+        <Button
+          variant='outline'
+          onClick={() => {
+            if (result?.mode) setSelectedMode(result.mode)
+            setResult(null)
+            setBaseline(undefined)
+            setSelected(undefined)
+            setRevision((n) => n + 1)
+          }}
+        >
+          {t('Prepare another replay')}
+        </Button>
+      )}
+      {!result && (
+        <AlertDialogAction
+          variant='destructive'
+          disabled={
+            !selected?.available ||
+            !selected.confirmation_token ||
+            expired ||
+            executing
+          }
+          onClick={execute}
+        >
+          {executing && <Loader2 className='size-4 animate-spin' />}
+          {sendLabel}
+        </AlertDialogAction>
+      )}
+    </>
+  )
+  if (props.clientTest) {
+    return (
+      <Dialog
+        open={props.open}
+        onOpenChange={props.onOpenChange}
+        title={t('Replay this client request')}
+        description={description}
+        contentClassName={cn(
+          'overflow-hidden',
+          result ? 'sm:max-w-[min(88rem,calc(100%-2rem))]' : 'sm:max-w-3xl'
+        )}
+        headerClassName='pr-8'
+        descriptionClassName='break-all'
+        footer={actions}
+      >
+        {body}
+      </Dialog>
+    )
+  }
+  return (
+    <AlertDialog open={props.open} onOpenChange={props.onOpenChange}>
+      <AlertDialogContent className='flex max-h-[94dvh] w-[calc(100vw-1.5rem)] !max-w-[88rem] grid-rows-none flex-col gap-0 overflow-hidden !p-0'>
         <AlertDialogHeader className='shrink-0 grid-cols-[2.5rem_minmax(0,1fr)] place-items-start px-4 pt-4 pb-3 text-left sm:px-6 sm:pt-6'>
           <AlertDialogMedia className='row-span-2 mb-0'>
             <RotateCcw aria-hidden='true' />
           </AlertDialogMedia>
-          <Title className='col-start-2'>
-            {props.clientTest
-              ? t('Replay this client request')
-              : t('Replay and compare')}
-          </Title>
-          <Description className='col-start-2 min-w-0 break-all'>
-            {props.requestId} {props.channelLabel && ` · ${props.channelLabel}`}
-            {!props.standalone && (
-              <a
-                className='ml-2 underline'
-                target='_blank'
-                rel='noreferrer'
-                href={`/usage-logs/replay?${new URLSearchParams({ request: props.requestId, attempt: String(props.attemptId), mode: selectedMode, ...(props.clientTest ? { view: 'client', origin: props.origin ?? 'common', ...(targetId ? { channel: String(targetId) } : {}) } : {}) })}`}
-              >
-                {t('Open in new tab')}
-              </a>
-            )}
-          </Description>
+          <AlertDialogTitle className='col-start-2'>
+            {t('Replay and compare')}
+          </AlertDialogTitle>
+          <AlertDialogDescription className='col-start-2 min-w-0 break-all'>
+            {description}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        <div
-          data-slot='audit-replay-scroll-area'
-          className='min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pb-4 sm:px-6'
-        >
-          {props.clientTest && (
-            <>
-              {props.summary && <p className='line-clamp-2'>{props.summary}</p>}
-              <Button
-                variant='link'
-                aria-expanded={showInput}
-                onClick={() => setShowInput(!showInput)}
-              >
-                {t('View original client request')}
-              </Button>
-              {showInput && (
-                <div className='flex h-72 flex-col'>
-                  {input.data ? (
-                    <AuditPayload capture={input.data} />
-                  ) : (
-                    t(
-                      input.isPending
-                        ? 'Loading...'
-                        : 'No capture available for comparison'
-                    )
-                  )}
-                </div>
-              )}
-              {choices.isPending && <p role='status'>{t('Loading...')}</p>}
-              {choices.error && (
-                <p role='alert'>
-                  {t(requestErrorMessage(choices.error))}{' '}
-                  <Button variant='link' onClick={() => void choices.refetch()}>
-                    {t('Retry')}
-                  </Button>
-                </p>
-              )}
-              {choices.data && (
-                <FieldGroup>
-                  <Field>
-                    <FieldLabel htmlFor='replay-target'>
-                      {t('Test channel')}
-                    </FieldLabel>
-                    <Combobox
-                      id='replay-target'
-                      disabled={executing}
-                      placeholder={t('Select a channel')}
-                      options={choices.data.channels.map((ch) => ({
-                        value: String(ch.id),
-                        label: [
-                          `${ch.name} #${ch.id}`,
-                          ch.id === choices.data.original_channel_id &&
-                            t('Original channel'),
-                        ]
-                          .filter(Boolean)
-                          .join(' · '),
-                      }))}
-                      value={targetId ? String(targetId) : null}
-                      onValueChange={(v) => {
-                        setSelected(undefined)
-                        setChosen(Number(v))
-                        setOverride('')
-                        setResult(null)
-                        setBaseline(undefined)
-                        setError('')
-                      }}
-                    />
-                    {!choices.data.channels.length && (
-                      <p>{t('No eligible channels for the original key')}</p>
-                    )}
-                  </Field>
-                  {target && !target.accepts_original && (
-                    <Field>
-                      <FieldLabel htmlFor='replay-model'>
-                        {t(
-                          'Target does not accept {{model}}. Choose a model for this run.',
-                          { model: choices.data.model }
-                        )}
-                      </FieldLabel>
-                      <Combobox
-                        id='replay-model'
-                        disabled={executing}
-                        options={(target.models ?? []).map((m) => ({
-                          value: m,
-                          label: m,
-                        }))}
-                        value={override || null}
-                        onValueChange={(v) => {
-                          setSelected(undefined)
-                          setResult(null)
-                          setBaseline(undefined)
-                          setOverride(v ?? '')
-                        }}
-                      />
-                    </Field>
-                  )}
-                </FieldGroup>
-              )}
-            </>
-          )}
-          {!props.clientTest && (
-            <div className='flex flex-wrap gap-2'>
-              {(
-                ['exact_upstream', 'client_pinned', 'client_level'] as const
-              ).map((mode) => (
-                <Button
-                  key={mode}
-                  type='button'
-                  size='sm'
-                  variant={
-                    (result?.mode ?? selectedMode) === mode
-                      ? 'default'
-                      : 'outline'
-                  }
-                  aria-pressed={(result?.mode ?? selectedMode) === mode}
-                  disabled={executing}
-                  onClick={() => {
-                    setSelectedMode(mode)
-                    setSelected(undefined)
-                    setResult(null)
-                    setBaseline(undefined)
-                    setCount(1)
-                    setRevision((n) => n + 1)
-                  }}
-                >
-                  {
-                    {
-                      exact_upstream: t('Resend captured upstream input'),
-                      client_pinned: t('Test current preset on this channel'),
-                      client_level: t('Replay using live routing'),
-                    }[mode]
-                  }
-                </Button>
-              ))}
-            </div>
-          )}
-          <p className='text-muted-foreground text-sm'>
-            {
-              {
-                exact_upstream: t(
-                  'Same upstream body; no preset processing. Provider charges may apply.'
-                ),
-                client_pinned: t(
-                  'Original client input, current preset, selected channel only. Normal token charges apply.'
-                ),
-                client_level: t(
-                  'Original client input and current routing. May switch channels, affect cooldowns and incur charges.'
-                ),
-              }[result?.mode ?? selectedMode]
-            }
-          </p>
-          {!result &&
-            (!props.clientTest || loading || selected?.available === false) &&
-            previewContent}
-          {props.clientTest && override && (
-            <p>
-              {choices.data?.model} → {override}
-            </p>
-          )}
-          {selected?.repeatable && !result && (
-            <div className='flex gap-2'>
-              {[1, 3].map((n) => (
-                <Button
-                  size='sm'
-                  key={n}
-                  disabled={executing}
-                  aria-pressed={n === count}
-                  variant={n === count ? 'secondary' : 'outline'}
-                  onClick={() => setCount(n)}
-                >
-                  {t('Run {{count}} time(s)', { count: n })}
-                </Button>
-              ))}
-            </div>
-          )}
-          {selected?.available && expiresInSeconds != null && !result && (
-            <div
-              className={cn(
-                'text-xs',
-                expired ? 'text-destructive' : 'text-muted-foreground'
-              )}
-            >
-              {expired
-                ? t('Confirmation expired')
-                : t('One-time confirmation expires in {{seconds}} seconds', {
-                    seconds: expiresInSeconds,
-                  })}
-            </div>
-          )}
-          {result && (
-            <>
-              <ResultPanel result={result} />
-              <ReplayComparison
-                key={result.id ?? result.replay_request_id}
-                requestId={props.requestId}
-                result={result}
-                baseline={baseline}
-              />
-            </>
-          )}
-          <details
-            className='rounded-lg border p-3'
-            open={result || props.clientTest ? undefined : true}
-          >
-            <summary className='cursor-pointer text-sm font-medium'>
-              {t('Recent replay runs')} · {visibleHistory.length}
-            </summary>
-            <Button
-              size='sm'
-              variant='link'
-              onClick={() => setHistoryRevision((n) => n + 1)}
-            >
-              {t('Refresh history')}
-            </Button>
-            {historyError && <p role='alert'>{historyError}</p>}
-            {visibleHistory.map((r) => (
-              <div
-                key={r.id}
-                className='flex flex-wrap items-center gap-2 border-t py-1 text-xs'
-              >
-                <Button
-                  size='sm'
-                  variant='ghost'
-                  disabled={executing}
-                  onClick={() => void read(r.id)}
-                >
-                  #{r.id} ·{' '}
-                  {r.target_channel_name &&
-                    `${r.target_channel_name} #${r.target_channel_id} · `}
-                  {r.model_override && `${r.model_override} · `}
-                  {
-                    {
-                      exact_upstream: t('Resend captured upstream input'),
-                      client_pinned: t('Test current preset on this channel'),
-                      client_level: t('Replay using live routing'),
-                    }[r.mode]
-                  }
-                </Button>
-                <span>
-                  {r.state === 'executing' &&
-                  Date.now() - r.consumed_at > 150000
-                    ? t('Outcome unknown')
-                    : t(r.state)}{' '}
-                  · HTTP {r.response_status || '—'}
-                </span>
-                {result &&
-                  result.id !== r.id &&
-                  (r.mode === 'exact_upstream') ===
-                    (result.mode === 'exact_upstream') &&
-                  r.state !== 'executing' && (
-                    <Button
-                      disabled={executing}
-                      size='sm'
-                      variant='link'
-                      onClick={() => void read(r.id, true)}
-                    >
-                      {t('Use as baseline')}
-                    </Button>
-                  )}
-              </div>
-            ))}
-            {baseline && (
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => setBaseline(undefined)}
-              >
-                {t('Compare with original record')}
-              </Button>
-            )}
-          </details>
-          {executing && (
-            <p role='status'>
-              {t('Running {{current}} of {{total}}', {
-                current: progress,
-                total: selected?.repeatable ? count : 1,
-              })}
-            </p>
-          )}
-          {error && <div className='text-destructive text-xs'>{error}</div>}
-        </div>
+        {body}
         <AlertDialogFooter className='mx-0 mb-0 shrink-0 flex-wrap rounded-b-xl border-t p-3 sm:p-4'>
-          {props.clientTest ? (
-            <Button variant='outline' onClick={() => props.onOpenChange(false)}>
-              {t('Close')}
-            </Button>
-          ) : (
-            <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
-          )}
-          {executing && count > 1 && (
-            <Button
-              onClick={() => {
-                stop.current = true
-              }}
-              variant='outline'
-            >
-              {t('Stop remaining runs')}
-            </Button>
-          )}
-          {!executing && (result || expired || error) && (
-            <Button
-              variant='outline'
-              onClick={() => {
-                if (result?.mode) setSelectedMode(result.mode)
-                setResult(null)
-                setBaseline(undefined)
-                setSelected(undefined)
-                setRevision((n) => n + 1)
-              }}
-            >
-              {t('Prepare another replay')}
-            </Button>
-          )}
-          {!result && (
-            <AlertDialogAction
-              variant='destructive'
-              disabled={
-                !selected?.available ||
-                !selected.confirmation_token ||
-                expired ||
-                executing
-              }
-              onClick={execute}
-            >
-              {executing && <Loader2 className='size-4 animate-spin' />}
-              {sendLabel}
-            </AlertDialogAction>
-          )}
+          {actions}
         </AlertDialogFooter>
-      </Content>
-    </Root>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }

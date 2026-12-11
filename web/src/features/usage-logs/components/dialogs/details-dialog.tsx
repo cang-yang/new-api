@@ -598,6 +598,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
+  const draftReview = adminInfo?.draft_review
   const topupAuditFields =
     isTopup && props.isAdmin && adminInfo
       ? ([
@@ -926,7 +927,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         </div>
 
         {showBodyAudit && (
-          <div className='bg-muted/20 flex items-center justify-between gap-3 rounded-lg border p-4'>
+          <div className='bg-muted/20 flex flex-wrap items-center gap-3 rounded-lg border p-4'>
             <div className='min-w-0'>
               <p className='text-sm font-medium'>{t('Body Audit')}</p>
               <p className='text-muted-foreground mt-1 text-xs'>
@@ -935,25 +936,28 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 )}
               </p>
             </div>
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => setTesting(true)}
-            >
-              {t('Replay test')}
-            </Button>
-            <Button
-              ref={entryRef}
-              variant='outline'
-              className='shrink-0'
-              onClick={() => {
-                detailScroll.current = detailsRef.current?.scrollTop ?? 0
-                setAuditRequestId(props.log.request_id)
-              }}
-            >
-              <FileText className='size-4' aria-hidden='true' />
-              {t('Open audit workspace')}
-            </Button>
+            <div className='flex flex-wrap items-center gap-2 sm:ml-auto'>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => setTesting(true)}
+              >
+                {t('Replay test')}
+              </Button>
+              <Button
+                ref={entryRef}
+                size='sm'
+                variant='outline'
+                className='shrink-0'
+                onClick={() => {
+                  detailScroll.current = detailsRef.current?.scrollTop ?? 0
+                  setAuditRequestId(props.log.request_id)
+                }}
+              >
+                <FileText className='size-4' aria-hidden='true' />
+                {t('Open audit workspace')}
+              </Button>
+            </div>
           </div>
         )}
         {showBodyAudit && testing && (
@@ -1007,20 +1011,20 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Quota saturation marker (admin only) */}
-        {props.isAdmin && adminInfo?.draft_review && (
+        {props.isAdmin && draftReview && (
           <DetailSection label={t('Draft and review channel')}>
-            {typeof adminInfo.draft_review.dispatches === 'number' && (
+            {typeof draftReview.dispatches === 'number' && (
               <DetailRow
                 label={t('Upstream calls')}
-                value={String(adminInfo.draft_review.dispatches)}
+                value={String(draftReview.dispatches)}
               />
             )}
             <DetailRow
               label={t('Result')}
-              value={t(`review_outcome_${adminInfo.draft_review.outcome}`)}
+              value={t(`review_outcome_${draftReview.outcome}`)}
             />
-            {adminInfo.draft_review.attempts.map((a) => {
-              const ref = adminInfo.draft_review![a.stage]
+            {draftReview.attempts.map((a) => {
+              const ref = draftReview[a.stage]
               return (
                 <DetailRow
                   key={`${a.stage}-${a.attempt}`}

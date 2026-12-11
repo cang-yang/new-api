@@ -132,6 +132,17 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
   return screen.getByTitle(i18n.t('Click to view full details'))
 }
 
+test('offers replay inside log details without duplicating it in the row', async () => {
+  const view = renderPreview({})
+  expect(screen.queryByRole('button', { name: 'Replay test' })).toBeNull()
+  fireEvent.click(view)
+  expect(
+    within(await screen.findByRole('dialog')).getByRole('button', {
+      name: 'Replay test',
+    })
+  ).toBeVisible()
+})
+
 test('keeps log details open when the parent refreshes with unchanged data', async () => {
   const other = { model_price: 0.25 }
   const wrapper = ({ children }: { children: React.ReactNode }) => (
