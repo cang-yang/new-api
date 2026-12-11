@@ -536,6 +536,14 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 }
 
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	if c.GetBool("composite_stage_log") {
+		if c.GetBool("composite_dispatched") {
+			return nil, errors.New("stage attempted an unbudgeted upstream replay")
+		}
+		c.Set("composite_dispatched", true)
+		req = req.WithContext(c.Request.Context())
+		req.GetBody = nil // do not replay a generation inside the HTTP transport
+	}
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)

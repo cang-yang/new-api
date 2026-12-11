@@ -341,6 +341,10 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	// Request plugin report hooks read what the request settled, whether or
 	// not consume logs are kept.
 	common.SetContextKey(c, constant.ContextKeyConsumeLog, &params)
+	if c.GetBool("composite_stage_log") {
+		// The parent records the accepted stage charges in a single consume log.
+		return
+	}
 	if !common.LogConsumeEnabled {
 		return
 	}

@@ -37,6 +37,7 @@ export const CHANNEL_TYPE_TASK_PLUGIN = 61
 export const CHANNEL_TYPE_VLLM = 62
 
 export const CHANNEL_TYPE_SGLANG = 63
+export const CHANNEL_TYPE_DRAFT_REVIEW = 64
 
 export const CHANNEL_TYPES = {
   0: 'Unknown',

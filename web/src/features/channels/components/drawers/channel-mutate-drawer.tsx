@@ -5872,6 +5872,19 @@ export function ChannelMutateDrawer({
             </div>
           </SheetHeader>
 
+          {showProviderPicker &&
+            !isEditing &&
+            canEditSensitive && (
+              <div className='px-4 pt-2 sm:px-6'>
+                <Button
+                  type='button'
+                  variant='outline'
+                  onClick={() => setOpen('create-composite')}
+                >
+                  {t('Draft and review channel')}
+                </Button>
+              </div>
+            )}
           {showProviderPicker && (
             <ChannelProviderPicker
               isCreating={!isEditing}

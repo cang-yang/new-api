@@ -91,6 +91,8 @@ jobs:
         run: |
           go test ./model -run '^TestChannelAdaptationLifecycle$' -count=1 -v
           go test ./controller -run '^TestRelayFailureBodyAudit$' -count=1 -v
+          go test ./model -run '^TestReviewWorkflowDatabaseMatrix$' -count=1 -v
+          go test ./controller ./pkg/draftreview -run 'TestDraftReview|TestReviewSelection' -count=1
           go test ./controller -run '^TestAuditReplayHistoryDatabases$' -count=1 -v
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -padaptation-test-only -e 'CREATE DATABASE history_acceptance'
           docker exec "${{ job.services.postgres.id }}" createdb -U postgres history_acceptance

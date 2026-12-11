@@ -124,6 +124,7 @@ func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]an
 var channelNonSensitiveFields = map[string]struct{}{
 	// A concurrency token grants no write authority and is never persisted.
 	"adaptation_digest":   {},
+	"previous_workflow":   {}, // concurrency token only; recipe edits separately require sensitive-write
 	"id":                  {},
 	"test_model":          {},
 	"name":                {},

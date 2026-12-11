@@ -47,6 +47,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Tooltip,
   TooltipContent,
@@ -57,8 +58,10 @@ import {
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
+import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { CHANNEL_TYPE_DRAFT_REVIEW } from '../constants'
 import {
   useChannelBalanceQueryable,
   useChannelModelFetchable,
@@ -83,6 +86,10 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   const { t } = useTranslation()
   const layout = useContext(ChannelRowActionsLayoutContext)
   const channel = row.original
+  const composite = channel.type === CHANNEL_TYPE_DRAFT_REVIEW
+  const [flowOpen, setFlowOpen] = useState(false)
+  const [probe, setProbe] = useState('')
+  const [testOutput, setTestOutput] = useState('')
   const modelFetchable = useChannelModelFetchable(channel)
   const balanceQueryable = useChannelBalanceQueryable(channel)
   const { setOpen, setCurrentRow, upstream } = useChannels()
@@ -106,12 +113,20 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
   }
 
   const handleTest = () => {
+    if (composite) {
+      setFlowOpen(true)
+      return
+    }
     setCurrentRow(channel)
     setOpen('test-channel')
   }
 
   const handleDirectTest = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation()
+    if (composite) {
+      setFlowOpen(true)
+      return
+    }
     setIsTesting(true)
     try {
       await handleTestChannel(channel.id, { channelName: channel.name }, () => {
@@ -197,7 +212,7 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
               size='icon-sm'
               onClick={handleDirectTest}
               disabled={isTesting}
-              aria-label={t('Test Connection')}
+              aria-label={composite ? t('Test workflow') : t('Test Connection')}
             />
           }
         >
@@ -207,7 +222,9 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
             <Gauge className='size-4' />
           )}
         </TooltipTrigger>
-        <TooltipContent>{t('Test Connection')}</TooltipContent>
+        <TooltipContent>
+          {composite ? t('Test workflow') : t('Test Connection')}
+        </TooltipContent>
       </Tooltip>
 
       {layout === 'card' && (
@@ -279,14 +296,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
           {/* Test Connection */}
           <DropdownMenuItem onClick={handleTest}>
-            {t('Test Connection')}
+            {composite ? t('Test workflow') : t('Test Connection')}
             <DropdownMenuShortcut>
               <PlugZap size={16} />
             </DropdownMenuShortcut>
           </DropdownMenuItem>
 
           {/* Query Balance */}
-          {balanceQueryable && (
+          {!composite && balanceQueryable && (
             <DropdownMenuItem onClick={handleQueryBalance}>
               {t('Query Balance')}
               <DropdownMenuShortcut>
@@ -296,15 +313,17 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
           )}
 
           {/* Fetch Models */}
-          <DropdownMenuItem onClick={handleFetchModels}>
-            {t('Fetch Models')}
-            <DropdownMenuShortcut>
-              <Download size={16} />
-            </DropdownMenuShortcut>
-          </DropdownMenuItem>
+          {!composite && (
+            <DropdownMenuItem onClick={handleFetchModels}>
+              {t('Fetch Models')}
+              <DropdownMenuShortcut>
+                <Download size={16} />
+              </DropdownMenuShortcut>
+            </DropdownMenuItem>
+          )}
 
           {/* Detect Upstream Updates (only for fetchable channel types) */}
-          {modelFetchable && (
+          {!composite && modelFetchable && (
             <DropdownMenuItem
               onClick={() => upstream.detectChannelUpdates(channel)}
             >
@@ -373,6 +392,56 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         </DropdownMenuContent>
       </DropdownMenu>
 
+      {composite && (
+        <ConfirmDialog
+          open={flowOpen}
+          onOpenChange={setFlowOpen}
+          title={t('Test workflow')}
+          desc={t('Workflow test charges')}
+          confirmText={t('Test workflow')}
+          disabled={!probe.trim() || isTesting}
+          isLoading={isTesting}
+          handleConfirm={async () => {
+            setIsTesting(true)
+            setTestOutput('')
+            try {
+              const { data } = await api.post(
+                `/api/channel/composite/${channel.id}/test`,
+                { text: probe }
+              )
+              setTestOutput(
+                data.success
+                  ? [
+                      t(`review_outcome_${data.data.outcome}`),
+                      data.data.request_id,
+                      `${t('Upstream calls')}: ${data.data.dispatches}`,
+                      data.data.text,
+                    ].join('\n')
+                  : [data.message, data.request_id].filter(Boolean).join('\n')
+              )
+            } catch (err) {
+              setTestOutput(
+                err instanceof Error ? err.message : t('Request failed')
+              )
+            } finally {
+              setIsTesting(false)
+            }
+          }}
+        >
+          <Textarea
+            aria-label={t('Test message')}
+            placeholder={t('Test message')}
+            value={probe}
+            onChange={(e) => setProbe(e.target.value)}
+          />
+          <pre
+            aria-live='polite'
+            className='max-h-52 overflow-auto whitespace-pre-wrap'
+          >
+            {testOutput}
+          </pre>
+        </ConfirmDialog>
+      )}
       <ConfirmDialog
         open={deleteConfirmOpen}
         onOpenChange={setDeleteConfirmOpen}

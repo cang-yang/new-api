@@ -40,6 +40,9 @@ func joinPaths(absolutePath, relativePath string) string {
 func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 	channelRoute := apiRouter.Group("/channel")
 	channelRoute.Use(middleware.AdminAuth())
+	handlePermissionRoute(channelRoute, http.MethodGet, "/composite/candidates", authz.ChannelRead, middleware.DisableCache(), controller.DraftReviewCandidates)
+	handlePermissionRoute(channelRoute, http.MethodPost, "/composite/:id/test", authz.ChannelSensitiveWrite, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.TestDraftReview)
+	handlePermissionRoute(channelRoute, http.MethodPost, "/composite/preview", authz.ChannelWrite, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.PreviewDraftReview)
 	handlePermissionRoute(channelRoute, http.MethodPost, "/worldbook/import", authz.ChannelWrite, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.ImportChannelWorldbook)
 	handlePermissionRoute(channelRoute, http.MethodPost, "/worldbook/preview", authz.ChannelWrite, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.PreviewChannelWorldbook)
 	handlePermissionRoute(channelRoute, http.MethodPost, "/sillytavern/inspect", authz.ChannelWrite, middleware.CriticalRateLimit(), middleware.DisableCache(), controller.InspectChannelSillyTavernPreset)

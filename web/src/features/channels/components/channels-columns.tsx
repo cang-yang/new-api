@@ -64,6 +64,7 @@ import { getCodexUsage, updateChannelBalance } from '../api'
 import {
   CHANNEL_STATUS_CONFIG,
   CHANNEL_TYPE_TASK_PLUGIN,
+  CHANNEL_TYPE_DRAFT_REVIEW,
   CHANNEL_TYPE_VLLM,
   CHANNEL_TYPE_SGLANG,
 } from '../constants'
@@ -867,7 +868,10 @@ export function useChannelsColumns(
 
           const type = row.getValue('type') as number
           const typeNameKey = getChannelTypeLabel(type)
-          const typeName = t(typeNameKey)
+          const typeName =
+            type === CHANNEL_TYPE_DRAFT_REVIEW
+              ? t('Draft and review channel')
+              : t(typeNameKey)
           const iconName = getChannelTypeIcon(type)
           const channel = row.original as Channel
           const isMultiKey = isMultiKeyChannel(channel)

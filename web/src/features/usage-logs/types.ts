@@ -201,6 +201,20 @@ export type RequestPluginAdminStep = {
 
 export interface LogOtherData {
   admin_info?: {
+    draft_review?: {
+      outcome: string
+      dispatches?: number
+      draft: { channel_id: number; model: string }
+      review: { channel_id: number; model: string }
+      attempts: {
+        stage: 'draft' | 'review'
+        attempt: number
+        elapsed_ms?: number
+        outcome: string
+        status?: number
+        rule?: string
+      }[]
+    }
     request_policy?: PolicyEvent[]
     request_plugins?: RequestPluginAdminStep[]
     is_multi_key?: boolean

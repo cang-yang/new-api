@@ -171,6 +171,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
+	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeDraftReview {
+		chat, ok := request.(*kitdto.GeneralOpenAIRequest)
+		if !ok || relayFormat != types.RelayFormatOpenAI || relayInfo.RelayMode != relayconstant.RelayModeChatCompletions || len(ingressSteps) != 0 {
+			newAPIError = types.NewErrorWithStatusCode(errors.New("this composite channel requires Chat Completions without request plugins"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+			return
+		}
+		newAPIError = relayDraftReview(c, relayInfo, chat)
+		return
+	}
 	defer service.ClosePresetScriptResponse(c)
 	initialChannelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	preparation, prepErr := prepareChannelAdaptation(c, relayInfo, request)
@@ -260,6 +269,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			break
 		}
+		if channel.Type == constant.ChannelTypeDraftReview {
+			newAPIError = types.NewErrorWithStatusCode(errors.New("cannot switch an in-progress request to a draft/review workflow"), types.ErrorCodeGetChannelFailed, 503, types.ErrOptionWithSkipRetry())
+			break
+		}
 		service.AppendUsedChannel(c, channel.Id)
 		retryParam.BestRemaining = false
 		selectedSettingsForScripts, _ := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
@@ -341,48 +354,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				break
 			}
 		}
-		// Reply plugins check the payload after any preset reply transforms.
-		finishReply := requestplugin.Reply(c, relayFormat, relayInfo)
-		var textFilter *service.ResponseTextFilterWriter
-		if relayInfo.RelayMode == relayconstant.RelayModeChatCompletions ||
-			relayInfo.RelayMode == relayconstant.RelayModeResponses ||
-			relayFormat == types.RelayFormatClaude ||
-			(relayInfo.RelayMode == relayconstant.RelayModeGemini &&
-				(strings.Contains(c.Request.URL.Path, "generateContent") || strings.Contains(c.Request.URL.Path, "streamGenerateContent"))) ||
-			relayInfo.RelayMode == relayconstant.RelayModeCompletions {
-			textFilter = beginSelectedResponseTextFilter(c, relayInfo.OriginModelName)
+		var admitted bool
+		newAPIError, admitted = deliverChannelAttempt(c, relayFormat, relayInfo)
+		if !admitted {
+			activeAttempt.Close()
+			break
 		}
-
-		if textFilter != nil {
-			if err := textFilter.Admit(c); err != nil {
-				_ = textFilter.Finish(c, false)
-				finishReply()
-				activeAttempt.Close()
-				newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeGetChannelFailed, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
-				if errors.Is(err, service.ErrReplyProcessingBusy) {
-					c.Header("Retry-After", "1")
-					newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeReplyProcessingBusy, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
-				}
-				break
-			}
-		}
-
-		switch relayFormat {
-		case types.RelayFormatOpenAIRealtime:
-			newAPIError = relay.WssHelper(c, relayInfo)
-		case types.RelayFormatClaude:
-			newAPIError = relay.ClaudeHelper(c, relayInfo)
-		case types.RelayFormatGemini:
-			newAPIError = geminiRelayHandler(c, relayInfo)
-		default:
-			newAPIError = relayHandler(c, relayInfo)
-		}
-		if textFilter != nil {
-			if filterErr := textFilter.Finish(c, newAPIError == nil); filterErr != nil {
-				newAPIError = types.NewError(filterErr, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
-			}
-		}
-		finishReply()
 		newAPIError = activeAttempt.Finish(newAPIError)
 		service.RecordAdaptationWriteback(c, newAPIError == nil)
 		service.RefreshBodyAuditAdaptationSnapshot(c, relayInfo)
@@ -423,6 +400,48 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		retryLogStr := common.LogText("retry: %s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
 	}
+}
+
+// deliverChannelAttempt sends exactly one adapter request into the caller's
+// writer. The caller sees the result after preset transforms and reply plugins.
+// Admission failures have never entered the ordinary retry/health path.
+func deliverChannelAttempt(c *gin.Context, format types.RelayFormat, info *relaycommon.RelayInfo) (*types.NewAPIError, bool) {
+	finishReply := requestplugin.Reply(c, format, info)
+	defer finishReply()
+	var filter *service.ResponseTextFilterWriter
+	if info.RelayMode == relayconstant.RelayModeChatCompletions || info.RelayMode == relayconstant.RelayModeResponses ||
+		format == types.RelayFormatClaude || info.RelayMode == relayconstant.RelayModeCompletions ||
+		(info.RelayMode == relayconstant.RelayModeGemini && (strings.Contains(c.Request.URL.Path, "generateContent") || strings.Contains(c.Request.URL.Path, "streamGenerateContent"))) {
+		filter = beginSelectedResponseTextFilter(c, info.OriginModelName)
+	}
+	if filter != nil {
+		if err := filter.Admit(c); err != nil {
+			_ = filter.Finish(c, false)
+			code := types.ErrorCodeGetChannelFailed
+			if errors.Is(err, service.ErrReplyProcessingBusy) {
+				c.Header("Retry-After", "1")
+				code = types.ErrorCodeReplyProcessingBusy
+			}
+			return types.NewErrorWithStatusCode(err, code, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry()), false
+		}
+	}
+	var apiErr *types.NewAPIError
+	switch format {
+	case types.RelayFormatOpenAIRealtime:
+		apiErr = relay.WssHelper(c, info)
+	case types.RelayFormatClaude:
+		apiErr = relay.ClaudeHelper(c, info)
+	case types.RelayFormatGemini:
+		apiErr = geminiRelayHandler(c, info)
+	default:
+		apiErr = relayHandler(c, info)
+	}
+	if filter != nil {
+		if err := filter.Finish(c, apiErr == nil); err != nil {
+			apiErr = types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+		}
+	}
+	return apiErr, true
 }
 
 // The selected channel is stored in the request context on both the initial

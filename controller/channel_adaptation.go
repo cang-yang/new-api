@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
@@ -74,6 +75,9 @@ func ChangeChannelAdaptation(c *gin.Context) {
 }
 
 func validateAdaptationCandidate(channel *model.Channel) error {
+	if channel.Type == constant.ChannelTypeDraftReview && channel.OtherSettings != "" && channel.OtherSettings != "{}" {
+		return errors.New("presets and worldbooks belong to the child channels")
+	}
 	settings := channel.GetOtherSettings()
 	models := strings.Split(channel.Models, ",")
 	// Static compilation only: never execute arbitrary scripts while holding a

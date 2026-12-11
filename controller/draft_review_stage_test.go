@@ -1,0 +1,190 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/draftreview"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.Token{}, &model.Log{}, &model.UserSubscription{}))
+	cache, logs, prices := common.MemoryCacheEnabled, common.LogConsumeEnabled, ratio_setting.ModelPrice2JSONString()
+	common.MemoryCacheEnabled, common.LogConsumeEnabled = false, true
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled, common.LogConsumeEnabled = cache, logs
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prices))
+	})
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o-mini":0.001}`))
+	u := model.User{Username: "draft-review-user", Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
+	require.NoError(t, db.Create(&u).Error)
+	token := model.Token{UserId: u.Id, Key: "unit-key", UnlimitedQuota: true, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(&token).Error)
+	var counts [2]atomic.Int32
+	var refs [2]reviewChannelRef
+	for i, name := range []string{"draft", "review"} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := counts[i].Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			msg := name
+			if i == 1 && n == 1 {
+				msg = "maintenance"
+			}
+			fmt.Fprintf(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"%s"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}`, msg)
+		}))
+		defer up.Close()
+		ch := &model.Channel{Name: name, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Key: "test", BaseURL: &up.URL, Models: "gpt-4o-mini", Group: "default"}
+		require.NoError(t, db.Create(ch).Error)
+		require.NoError(t, ch.AddAbilities(db))
+		refs[i] = reviewChannelRef{ch.Id, ch.Models}
+	}
+	config, _ := common.Marshal(reviewChannelConfig{Version: 1, Draft: refs[0], Review: refs[1], Rules: draftreview.Config{DraftRetry: draftreview.Retry{Rules: []draftreview.ErrorRule{{Name: "busy", Action: "retry", Match: draftreview.Match{Type: "equals", Pattern: "maintenance"}}}}}})
+	parent := &model.Channel{Name: "workflow", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeDraftReview, Models: "writing-reviewed", Group: "default", Other: string(config)}
+	require.NoError(t, validateReviewChannel(parent))
+	require.NoError(t, db.Create(parent).Error)
+	require.NoError(t, parent.AddAbilities(db))
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"writing-reviewed","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"write"}]}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set(common.RequestIdKey, "parent-test")
+	for k, v := range map[constant.ContextKey]any{constant.ContextKeyUserId: u.Id, constant.ContextKeyUsingGroup: "default", constant.ContextKeyUserGroup: "default", constant.ContextKeyTokenGroup: "default", constant.ContextKeyOriginalModel: parent.Models, constant.ContextKeyUserQuota: u.Quota, constant.ContextKeyTokenId: token.Id, constant.ContextKeyTokenKey: token.Key, constant.ContextKeyTokenUnlimited: true} {
+		common.SetContextKey(c, k, v)
+	}
+	require.Nil(t, middleware.SetupContextForSelectedChannel(c, parent, parent.Models))
+	Relay(c, types.RelayFormatOpenAI)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), `"content":"review"`)
+	require.NotContains(t, rec.Body.String(), "maintenance")
+	require.Equal(t, 1, strings.Count(rec.Body.String(), "[DONE]"))
+	require.EqualValues(t, 1, counts[0].Load())
+	require.EqualValues(t, 2, counts[1].Load())
+	var rows []model.Log
+	require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, parent.Id, rows[0].ChannelId)
+	require.Contains(t, rows[0].Other, "busy")
+	require.Equal(t, 20, rows[0].PromptTokens)
+	require.Positive(t, rows[0].Quota)
+	var after model.User
+	require.NoError(t, db.First(&after, u.Id).Error)
+	require.Equal(t, rows[0].Quota, u.Quota-after.Quota)
+	require.Equal(t, 1, after.RequestCount)
+	// The saved admin test uses the same workflow, with playground billing
+	// charged to the account rather than to an invented API token.
+	probe := httptest.NewRecorder()
+	pc, _ := gin.CreateTestContext(probe)
+	pc.Set("id", u.Id)
+	pc.Params = gin.Params{{Key: "id", Value: fmt.Sprint(parent.Id)}}
+	pc.Request = httptest.NewRequest("POST", "/api/channel/composite/test", strings.NewReader(`{"text":"write again"}`))
+	TestDraftReview(pc)
+	require.Contains(t, probe.Body.String(), `"success":true`, probe.Body.String())
+	require.Contains(t, probe.Body.String(), `"outcome":"reviewed"`)
+	// An outdated browser edit must not replace a newer routing definition.
+	original := parent.Other
+	parent.Other = strings.TrimSuffix(original, "}") + `,"edit_revision":"updated"}`
+	require.NoError(t, parent.UpdateReviewWorkflow(original))
+	require.ErrorIs(t, parent.UpdateReviewWorkflow(original), model.ErrReviewWorkflowChanged)
+}
+
+func TestDraftReviewFullChannelReplyBoundary(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	service.InitHttpClient()
+	old := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = false
+	t.Cleanup(func() { common.MemoryCacheEnabled = old })
+	incoming := `{"model":"alias","messages":[{"role":"system","content":"keep my style"},{"role":"user","content":"write a story"}]}`
+	rawReqs := make(chan string, 3)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		rawReqs <- string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"raw"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
+	}))
+	defer up.Close()
+	parentRec := httptest.NewRecorder()
+	parent, _ := gin.CreateTestContext(parentRec)
+	parent.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(incoming))
+	parent.Request.Header.Set("Content-Type", "application/json")
+	a := model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Name: "draft", Key: "test", Group: "default", Models: "writer", BaseURL: &up.URL}
+	b := a
+	b.Id = 2
+	b.Name = "review"
+	b.Models = "editor"
+	for ch, to := range map[*model.Channel]string{&a: "<g>draft</g>outside", &b: "revised"} {
+		ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "clean", Stage: "receive", Action: "replace", Pattern: "raw", Replacement: to}}}})
+	}
+	p, err := draftreview.Compile(draftreview.Config{Pattern: "<g>(.*?)</g>", Group: 1, ReplaceCapture: true})
+	require.NoError(t, err)
+	result, err := p.Run(t.Context(), func(ctx context.Context, stage draftreview.Stage, mat string) (draftreview.Reply, *draftreview.Failure) {
+		ch := &a
+		if stage == draftreview.Review {
+			ch = &b
+		}
+		attempt, e := prepareDraftStage(parent, ctx, ch, []byte(incoming), ch.Models, mat)
+		require.NoError(t, e)
+		defer attempt.close()
+		held := service.HoldStageSettlement(attempt.ctx)
+		defer held.Complete(attempt.ctx, false)
+		apiErr, admitted := deliverChannelAttempt(attempt.ctx, types.RelayFormatOpenAI, attempt.info)
+		require.True(t, admitted)
+		require.Nil(t, apiErr)
+		reply, e := attempt.response()
+		require.NoError(t, e)
+		return reply, nil
+	})
+	require.NoError(t, err)
+	require.Equal(t, "<g>revised</g>outside", result.Text)
+	require.Empty(t, parentRec.Body.String())
+	require.Contains(t, <-rawReqs, `"model":"writer"`)
+	req := <-rawReqs
+	require.Contains(t, req, `"model":"editor"`)
+	require.Contains(t, req, "keep my style")
+	require.Contains(t, req, "write a story")
+	require.Contains(t, req, "draft")
+	require.NotContains(t, req, "outside")
+}
+
+func TestDraftReviewStreamToolMetadata(t *testing.T) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	env := map[string]jsonRaw{"choices": jsonRaw(`[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{\"q\":\"雪\"}"}}]},"finish_reason":"tool_calls"}]`)}
+	require.NoError(t, writeDraftReviewResult(c, env, true, nil))
+	frames := strings.Split(strings.TrimSpace(rec.Body.String()), "\n\n")
+	require.Len(t, frames, 3)
+	require.Contains(t, frames[0], `"id":"call_1"`)
+	require.Contains(t, frames[0], `"finish_reason":null`)
+	var chunk struct {
+		Choices []struct {
+			Delta struct {
+				Calls []struct {
+					Index *int `json:"index"`
+				} `json:"tool_calls"`
+			} `json:"delta"`
+		} `json:"choices"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(strings.TrimPrefix(frames[0], "data: "), &chunk))
+	require.Equal(t, 0, *chunk.Choices[0].Delta.Calls[0].Index)
+	require.Contains(t, frames[1], `"finish_reason":"tool_calls"`)
+	require.Equal(t, "data: [DONE]", frames[2])
+}

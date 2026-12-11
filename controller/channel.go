@@ -589,6 +589,9 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
 	}
+	if channel.Type == constant.ChannelTypeDraftReview {
+		return validateReviewChannel(channel)
+	}
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
@@ -860,6 +863,10 @@ func AddChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if addChannelRequest.Channel.Type == constant.ChannelTypeDraftReview && addChannelRequest.Mode != "single" {
+		common.ApiErrorT(c, "Unsupported add mode")
+		return
+	}
 	if err := checkPluginChannelKeys(c, addChannelRequest.Channel, addChannelRequest.Channel.Key, ""); err != nil {
 		common.ApiError(c, err)
 		return
@@ -952,6 +959,10 @@ func AddChannel(c *gin.Context) {
 		service.PluginLoginNeededStatus(addChannelRequest.Channel)
 		channels = append(channels, *addChannelRequest.Channel)
 		channelInputIndices = append(channelInputIndices, nil)
+	}
+	if addChannelRequest.Channel.Type == constant.ChannelTypeDraftReview {
+		channels = append(channels, *addChannelRequest.Channel)
+		channelInputIndices = append(channelInputIndices, []int{0})
 	}
 	err = model.BatchInsertChannels(channels)
 	if err != nil {
@@ -1216,8 +1227,9 @@ func DeleteChannelBatch(c *gin.Context) {
 
 type PatchChannel struct {
 	model.Channel
-	MultiKeyMode *string `json:"multi_key_mode"`
-	KeyMode      *string `json:"key_mode"` // 多key模式下密钥覆盖或者追加
+	PreviousWorkflow *string `json:"previous_workflow,omitempty"`
+	MultiKeyMode     *string `json:"multi_key_mode"`
+	KeyMode          *string `json:"key_mode"` // 多key模式下密钥覆盖或者追加
 }
 
 type ChannelStatusRequest struct {
@@ -1274,6 +1286,44 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	originProxy := originChannel.GetSetting().Proxy
+	if originChannel.Type == constant.ChannelTypeDraftReview || channel.Type == constant.ChannelTypeDraftReview {
+		if originChannel.Type != channel.Type {
+			common.ApiError(c, errors.New("a composite channel must be edited as a composite channel"))
+			return
+		}
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+			common.ApiErrorT(c, "Unauthorized, insufficient privileges")
+			return
+		}
+		if channel.PreviousWorkflow == nil {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Reload the workflow before saving"})
+			return
+		}
+		var config map[string]any
+		if err := common.UnmarshalJsonStr(channel.Other, &config); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		config["edit_revision"] = common.NewRequestId()
+		data, err := common.Marshal(config)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		channel.Other = string(data)
+		if err := channel.UpdateReviewWorkflow(*channel.PreviousWorkflow); err != nil {
+			if errors.Is(err, model.ErrReviewWorkflowChanged) {
+				c.JSON(http.StatusConflict, gin.H{"success": false, "message": "Workflow changed. Reload before saving."})
+				return
+			}
+			common.ApiError(c, err)
+			return
+		}
+		model.InitChannelCache()
+		recordManageAudit(c, "channel.update", map[string]any{"id": channel.Id, "changed_fields": []string{"workflow"}})
+		common.ApiSuccess(c, channel.Channel)
+		return
+	}
 	proxyChanged := false
 	_, settingProvided := requestData["setting"]
 	if settingProvided {

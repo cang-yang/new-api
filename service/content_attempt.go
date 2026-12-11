@@ -113,6 +113,12 @@ func getContentAttempt(c *gin.Context) *ContentAttempt {
 	return a
 }
 func CaptureContentUpstream(c *gin.Context, r *http.Response) {
+	if c.GetBool("composite_stage_log") && r != nil {
+		c.Set("composite_retry_after", r.Header.Get("Retry-After"))
+		if strings.Contains(r.Header.Get("Content-Type"), "text/event-stream") {
+			c.Set("composite_forced_stream", true)
+		}
+	}
 	a := getContentAttempt(c)
 	if a == nil || r.Body == nil || r.StatusCode != 200 {
 		return
@@ -163,7 +169,33 @@ func deferContentSettlement(c *gin.Context, fn func()) bool {
 		a.settle = fn
 		return true
 	}
+	if v, ok := c.Get("composite_stage_settlement"); ok {
+		if pending, ok := v.(*StageSettlement); ok && pending != nil {
+			pending.settle = fn
+			return true
+		}
+	}
 	return false
+}
+
+// StageSettlement postpones the ordinary adapter settlement until the parent
+// selects this attempt for delivery. Remove the marker before invoking settle
+// because PostTextConsumeQuota re-enters deferContentSettlement.
+type StageSettlement struct{ settle func() }
+
+func HoldStageSettlement(c *gin.Context) *StageSettlement {
+	p := &StageSettlement{}
+	c.Set("composite_stage_settlement", p)
+	return p
+}
+
+func (p *StageSettlement) Complete(c *gin.Context, accept bool) {
+	c.Set("composite_stage_settlement", (*StageSettlement)(nil))
+	fn := p.settle
+	p.settle = nil
+	if accept && fn != nil {
+		fn()
+	}
 }
 func (a *ContentAttempt) event(rule, reason, action string) {
 	RequestPolicy(a.c).AddEvent(PolicyEvent{Rule: rule, ChannelID: common.GetContextKeyInt(a.c, constant.ContextKeyChannelId), Decision: PolicyDecision{Source: "content", Action: action, Reason: reason}})

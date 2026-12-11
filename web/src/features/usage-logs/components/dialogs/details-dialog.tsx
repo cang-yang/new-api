@@ -1007,6 +1007,39 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Quota saturation marker (admin only) */}
+        {props.isAdmin && adminInfo?.draft_review && (
+          <DetailSection label={t('Draft and review channel')}>
+            {typeof adminInfo.draft_review.dispatches === 'number' && (
+              <DetailRow
+                label={t('Upstream calls')}
+                value={String(adminInfo.draft_review.dispatches)}
+              />
+            )}
+            <DetailRow
+              label={t('Result')}
+              value={t(`review_outcome_${adminInfo.draft_review.outcome}`)}
+            />
+            {adminInfo.draft_review.attempts.map((a) => {
+              const ref = adminInfo.draft_review![a.stage]
+              return (
+                <DetailRow
+                  key={`${a.stage}-${a.attempt}`}
+                  label={`${a.stage === 'draft' ? t('Draft channel') : t('Review channel')} · ${a.attempt}`}
+                  value={[
+                    `#${ref.channel_id}`,
+                    ref.model,
+                    typeof a.elapsed_ms === 'number' && `${a.elapsed_ms} ms`,
+                    t(`review_attempt_${a.outcome}`),
+                    a.status && `HTTP ${a.status}`,
+                    a.rule,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                />
+              )
+            })}
+          </DetailSection>
+        )}
         {props.isAdmin && adminInfo?.request_policy?.length ? (
           <DetailSection
             label={t('Request policy decisions')}
