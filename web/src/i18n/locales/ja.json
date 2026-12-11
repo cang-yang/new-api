@@ -445,6 +445,8 @@
     "Addresses the plugin may call besides the channel API address.": "チャネルの API アドレス以外にプラグインがアクセスするアドレスです。",
     "Adds one declarative function tool for providers that return the visible response in a JSON string. Browser scripts are preserved but never executed by New API.": "JSON文字列で本文を返すプロバイダー向けに宣言的な関数ツールを追加します。ブラウザースクリプトは保存のみで、New APIでは実行しません。",
     "Adjust chat grouping": "チャットのグループを変更",
+    "Possible earlier requests; not linked automatically": "一致する過去のリクエストが複数あります。関連付ける前に比較してください。",
+    "Previous turn not confirmed": "前のターンは未確認",
     "Adjust filters, then search to refresh the logs.": "フィルターを調整してから検索し、ログを更新します。",
     "Adjust grouping for this visit": "今回の表示のみグループを調整",
     "Adjust Quota": "クォータを調整",

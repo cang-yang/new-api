@@ -445,6 +445,8 @@
     "Addresses the plugin may call besides the channel API address.": "Адреса, к которым плагин может обращаться помимо адреса API канала.",
     "Adds one declarative function tool for providers that return the visible response in a JSON string. Browser scripts are preserved but never executed by New API.": "Добавляет декларативный инструмент для провайдеров, возвращающих текст в строке JSON. Скрипты браузера сохраняются, но не выполняются New API.",
     "Adjust chat grouping": "Изменить группировку чата",
+    "Possible earlier requests; not linked automatically": "Найдено несколько подходящих запросов. Сравните их перед связыванием.",
+    "Previous turn not confirmed": "Предыдущая реплика не подтверждена",
     "Adjust filters, then search to refresh the logs.": "Настройте фильтры, затем выполните поиск, чтобы обновить журналы.",
     "Adjust grouping for this visit": "Изменить группировку на время просмотра",
     "Adjust Quota": "Изменить квоту",

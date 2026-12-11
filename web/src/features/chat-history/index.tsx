@@ -22,7 +22,12 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { loadCapture, loadHistory, setHistoryParent } from './api'
+import {
+  loadCapture,
+  loadHistory,
+  loadThreadContext,
+  setHistoryParent,
+} from './api'
 import { bounds, emptyFilters, matchesTurn } from './filter-values'
 import { HistoryFilterBar } from './filters'
 import { HistoryList } from './history-list'
@@ -137,6 +142,14 @@ export default function ChatHistory() {
     retry: false,
     gcTime: 0,
   })
+  const context = useQuery({
+    queryKey: ['own-chat-context', user, exact, revision],
+    enabled: !!user && !!exact && !!capture.data && mode === 'chat',
+    queryFn: ({ signal }) => loadThreadContext(exact, signal),
+    retry: false,
+    meta: { errorToast: false },
+    gcTime: 0,
+  })
   const turns = useMemo(() => {
     const all = new Map<string, Turn>()
     for (const p of history.data?.pages ?? []) {
@@ -144,18 +157,28 @@ export default function ChatHistory() {
         if (!v.context_only || !all.has(v.id)) all.set(v.id, v)
       }
     }
+    for (const v of context.data ?? []) {
+      const old = all.get(v.id)
+      all.set(
+        v.id,
+        old && v.context_only
+          ? { ...old, thread: v.thread, parent: v.parent, possible: v.possible }
+          : v
+      )
+    }
     if (capture.data) {
       const previous = all.get(capture.data.id)
       all.set(capture.data.id, {
         ...transcript(capture.data),
         thread: previous?.thread ?? capture.data.id,
         parent: previous?.parent,
+        possible: previous?.possible,
       })
     }
     return [...all.values()].sort(
       (a, b) => b.time - a.time || b.id.localeCompare(a.id)
     )
-  }, [history.data, capture.data])
+  }, [history.data, capture.data, context.data])
   const [attach, setAttach] = useState('')
   const { groups, parent } = useMemo(() => groupTurns(turns), [turns])
   const edited = turns.find((v) => v.id === details)
@@ -168,7 +191,9 @@ export default function ChatHistory() {
       (v.time < edited.time ||
         (v.time === edited.time && v.id.localeCompare(edited.id) < 0))
   )
-  const attachable = eligible.some((v) => v.id === attach)
+  const attachable =
+    eligible.some((v) => v.id === attach) ||
+    !!edited?.possible?.includes(attach)
   const correction = useMutation({
     mutationFn: ({ id, value }: { id: string; value: string | null }) =>
       setHistoryParent(id, value),
@@ -456,7 +481,12 @@ export default function ChatHistory() {
                               {preview(target)}
                             </span>
                             <span className='text-muted-foreground text-xs'>
-                              {t(turnKind(group))} · {group.length} ·{' '}
+                              {group.length === 1 &&
+                              hasPriorContext(group[0]) &&
+                              !group[0].background
+                                ? t('Previous turn not confirmed')
+                                : t(turnKind(group))}{' '}
+                              · {group.length} ·{' '}
                               {new Date(last.time * 1000).toLocaleString()}
                             </span>
                           </span>
@@ -590,6 +620,26 @@ export default function ChatHistory() {
                         <summary className='cursor-pointer'>
                           {t('Adjust chat grouping')}
                         </summary>
+                        {!!edited?.possible?.length && (
+                          <div className='my-2 text-sm'>
+                            {t(
+                              'Possible earlier requests; not linked automatically'
+                            )}
+                            {edited.possible.map((id) => (
+                              <Link
+                                key={id}
+                                className='block underline'
+                                target='_blank'
+                                rel='noopener noreferrer'
+                                to='/usage-logs/$section'
+                                params={{ section: 'chats' }}
+                                search={{ requestId: id }}
+                              >
+                                {id}
+                              </Link>
+                            ))}
+                          </div>
+                        )}
                         <div className='mt-2 flex flex-wrap gap-2'>
                           <Button
                             size='sm'
@@ -621,7 +671,9 @@ export default function ChatHistory() {
                           <Select
                             value={attach || null}
                             onValueChange={(v) => setAttach(v ?? '')}
-                            disabled={!eligible.length}
+                            disabled={
+                              !eligible.length && !edited?.possible?.length
+                            }
                           >
                             <SelectTrigger
                               className='min-w-0 flex-1'
@@ -639,6 +691,15 @@ export default function ChatHistory() {
                                     {label(v)}
                                   </SelectItem>
                                 ))}
+                                {edited?.possible
+                                  ?.filter(
+                                    (id) => !eligible.some((v) => v.id === id)
+                                  )
+                                  .map((id) => (
+                                    <SelectItem key={id} value={id}>
+                                      {id}
+                                    </SelectItem>
+                                  ))}
                               </SelectGroup>
                             </SelectContent>
                           </Select>

@@ -30,6 +30,13 @@ export async function loadCapture(id: string, signal: AbortSignal) {
   )
   return requireServerSuccess(data).data
 }
+export async function loadThreadContext(id: string, signal: AbortSignal) {
+  const { data } = await api.get<Envelope<{ items: Capture[] }>>(
+    `${base}/threads`,
+    { params: { member: id }, signal, disableDuplicate: true }
+  )
+  return requireServerSuccess(data).data.items.map(transcript)
+}
 export async function loadHistory(
   page: number,
   until: number,

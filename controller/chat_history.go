@@ -24,6 +24,9 @@ import (
 // Even an administrator uses their own identity here. Re-use log retention
 // and do not create another permanent store of message bodies.
 type historyRecord struct {
+	// Indexer only: retain complete decoded content until evidence is derived.
+	indexing        bool
+	deliveredText   string
 	ID              string   `json:"id"`
 	Time            int64    `json:"time"`
 	Model           string   `json:"model"`
@@ -43,6 +46,7 @@ type historyRecord struct {
 	HistoryCount    int      `json:"history_count,omitempty"`
 	Thread          string   `json:"thread,omitempty"`
 	Parent          string   `json:"parent,omitempty"`
+	Possible        []string `json:"possible,omitempty"`
 	ContextOnly     bool     `json:"context_only,omitempty"`
 	Corrected       bool     `json:"corrected,omitempty"`
 	NotSent         bool     `json:"not_sent,omitempty"`
@@ -210,6 +214,9 @@ func compactHistoryRecord(r *historyRecord, q string) {
 			c, _ := choices[0].(map[string]any)
 			m, _ := c["message"].(map[string]any)
 			if s, ok := m["content"].(string); ok && m["tool_calls"] == nil && m["function_call"] == nil && c["finish_reason"] == "stop" {
+				if r.indexing {
+					r.deliveredText = s
+				}
 				r.AnswerSignature = "assistant:" + historyTextSignature(strings.ReplaceAll(s, "\r\n", "\n"))
 				body, _ := common.Marshal(map[string]any{"id": output["id"], "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 				r.Output = string(body)
@@ -261,6 +268,9 @@ func compactHistoryRecord(r *historyRecord, q string) {
 		}
 		if plain && done && stop && text.Len() > 0 {
 			s := text.String()
+			if r.indexing {
+				r.deliveredText = s
+			}
 			r.AnswerSignature = "assistant:" + historyTextSignature(strings.ReplaceAll(s, "\r\n", "\n"))
 			b, _ := common.Marshal(map[string]any{"id": id, "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 			r.Output = string(b)

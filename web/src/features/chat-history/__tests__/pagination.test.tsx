@@ -82,6 +82,9 @@ const latest = Array.from({ length: 16 }, (_, i) =>
 )
 
 it('opens a precise request ID even from an empty continuous conversation filter', async () => {
+  vi.spyOn(historyApi, 'loadThreadContext').mockRejectedValue(
+    new Error('History index offline')
+  )
   vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
     turns: [],
     next: null,
@@ -93,6 +96,29 @@ it('opens a precise request ID even from an empty continuous conversation filter
   const id = '2026121123595900000000test'
   await userEvent.type(screen.getByRole('searchbox'), `${id}{Enter}`)
   expect(await screen.findByText(id, { selector: 'strong' })).toBeVisible()
+})
+
+it('opens an older request together with its thread even with no loaded list rows', async () => {
+  const id = '2026121123595900000000older'
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [],
+    next: null,
+  })
+  vi.spyOn(historyApi, 'loadThreadContext').mockResolvedValue([
+    transcript({ ...record('Earlier turn', 0), thread: 'Earlier turn' }),
+    transcript({
+      ...record(id, 1),
+      thread: 'Earlier turn',
+      parent: 'Earlier turn',
+    }),
+  ])
+  await openHistory()
+  await userEvent.type(screen.getByRole('searchbox'), `${id}{Enter}`)
+  expect(
+    await screen.findByRole('button', {
+      name: /Earlier turn.*Continuous chats.*2/,
+    })
+  ).toBeVisible()
 })
 
 it('applies model and group to the same turn without breaking continuous chats', async () => {

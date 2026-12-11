@@ -23,9 +23,12 @@ import (
 // an extra copy of messages survive the source trace's retention period.
 type threadEvidence struct {
 	Client, Session, Previous, Response, Before, After string
+	InTail, OutTail                                    []string `json:",omitempty"`
+	ToolIn, ToolOut                                    string   `json:",omitempty"`
 }
 
 func historyEvidence(r historyRecord) threadEvidence {
+	wireOutput := r.Output
 	var in map[string]any
 	_ = common.UnmarshalJsonStr(r.Input, &in)
 	identifier := func(v any) string {
@@ -79,6 +82,7 @@ func historyEvidence(r historyRecord) threadEvidence {
 	}
 	// Native replies can exceed the transport preview limit. Read protocol IDs
 	// before compacting; don't hash the display excerpt as evidence.
+	r.indexing = true
 	compactHistoryRecord(&r, "")
 	if e.Response == "" {
 		var compact map[string]any
@@ -88,6 +92,19 @@ func historyEvidence(r historyRecord) threadEvidence {
 	list, _ := in["messages"].([]any)
 	if !r.InputComplete || len(list) == 0 || len(list) > 1024 {
 		return e
+	}
+	e.InTail, e.OutTail = historyExchangeTails(list, r)
+	e.ToolIn = historyToolContinuation(list)
+	if r.Complete && !r.Failed {
+		if choices, ok := out["choices"].([]any); ok && len(choices) == 1 {
+			ch, _ := choices[0].(map[string]any)
+			if ch["finish_reason"] == "tool_calls" {
+				m, _ := ch["message"].(map[string]any)
+				e.ToolOut, _ = historyToolSignature(m)
+			}
+		} else if out == nil && strings.Contains(wireOutput, `"tool_calls"`) {
+			e.ToolOut = historyStreamToolSignature(wireOutput)
+		}
 	}
 	var chain, lastRole, lastText string
 	for i, v := range list {
@@ -163,7 +180,7 @@ func StartHistoryIndexer() {
 
 func indexHistoryBatch(ctx context.Context, size int) (int, error) {
 	var traces []model.AuditTrace
-	err := model.DB.WithContext(ctx).Where("user_id > 0 AND source IN ? AND status <> ? AND (history_index IS NULL OR history_input_id <> original_request_blob_id OR history_output_id <> client_response_blob_id)", []string{"relay", "replay_client_level"}, "recording").Order("id desc").Limit(size).Find(&traces).Error
+	err := model.DB.WithContext(ctx).Where("user_id > 0 AND source IN ? AND status <> ? AND (history_index_version < ? OR history_index IS NULL OR history_input_id <> original_request_blob_id OR history_output_id <> client_response_blob_id)", []string{"relay", "replay_client_level"}, "recording", historyEvidenceVersion).Order("id desc").Limit(size).Find(&traces).Error
 	if err != nil {
 		return 0, err
 	}
@@ -177,10 +194,7 @@ func indexHistoryBatch(ctx context.Context, size int) (int, error) {
 		if err != nil {
 			return 0, err
 		}
-		if evidence == (threadEvidence{}) {
-			b = nil
-		}
-		err = model.DB.WithContext(ctx).Model(&model.AuditTrace{}).Where("id = ? AND original_request_blob_id = ? AND client_response_blob_id = ?", t.Id, t.OriginalRequestBlobId, t.ClientResponseBlobId).UpdateColumns(map[string]any{"history_index": string(b), "history_input_id": t.OriginalRequestBlobId, "history_output_id": t.ClientResponseBlobId, "history_indexed_at": time.Now().UnixMilli()}).Error
+		err = model.DB.WithContext(ctx).Model(&model.AuditTrace{}).Where("id = ? AND original_request_blob_id = ? AND client_response_blob_id = ?", t.Id, t.OriginalRequestBlobId, t.ClientResponseBlobId).UpdateColumns(map[string]any{"history_index": string(b), "history_index_version": historyEvidenceVersion, "history_input_id": t.OriginalRequestBlobId, "history_output_id": t.ClientResponseBlobId, "history_indexed_at": time.Now().UnixMilli()}).Error
 		if err != nil {
 			return 0, err
 		}
@@ -189,13 +203,14 @@ func indexHistoryBatch(ctx context.Context, size int) (int, error) {
 }
 
 type historyNode struct {
-	ID       string  `json:"id" gorm:"column:request_id"`
-	Time     int64   `json:"time" gorm:"column:created_at"`
-	Scope    int     `json:"scope" gorm:"column:token_id"`
-	Model    string  `json:"model" gorm:"column:request_model"`
-	Proof    string  `json:"-" gorm:"column:history_index"`
-	Override *string `json:"-" gorm:"column:history_parent_override"`
-	Parent   string  `json:"parent,omitempty" gorm:"-"`
+	ID       string   `json:"id" gorm:"column:request_id"`
+	Time     int64    `json:"time" gorm:"column:created_at"`
+	Scope    int      `json:"scope" gorm:"column:token_id"`
+	Model    string   `json:"model" gorm:"column:request_model"`
+	Proof    string   `json:"-" gorm:"column:history_index"`
+	Override *string  `json:"-" gorm:"column:history_parent_override"`
+	Parent   string   `json:"parent,omitempty" gorm:"-"`
+	Possible []string `json:"-" gorm:"-"`
 }
 type historyIdentity struct {
 	scope         int
@@ -219,10 +234,16 @@ var historyGraphCache = struct {
 }{items: make(map[historyGraphKey]historyGraphCacheEntry)}
 
 func historyComponents(nodes []historyNode) [][]historyNode {
+	return historyComponentsWithContinuity(nodes, os.Getenv("CHAT_HISTORY_INDEX_MODE") != "exact")
+}
+
+func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) [][]historyNode {
 	// The input is ordered by start time, not by completion/arrival time.
 	keys := make(map[historyIdentity]int)
 	responses := make(map[historyIdentity][]int)
 	endings := make(map[historyIdentity][]int)
+	recent := make(map[historyIdentity][]int)
+	tools := make(map[historyIdentity][]int)
 	byID := make(map[string]int)
 	roots := make([]int, len(nodes))
 	labels := make([]string, len(nodes))
@@ -259,6 +280,14 @@ func historyComponents(nodes []historyNode) [][]historyNode {
 			k := historyIdentity{n.Scope, e.Client, e.After}
 			endings[k] = append(endings[k], i)
 		}
+		if useContinuity && len(e.OutTail) >= 2 {
+			k := historyIdentity{n.Scope, e.Client, e.OutTail[0] + e.OutTail[1]}
+			recent[k] = append(recent[k], i)
+		}
+		if useContinuity && e.ToolOut != "" {
+			k := historyIdentity{n.Scope, e.Client, e.ToolOut}
+			tools[k] = append(tools[k], i)
+		}
 	}
 	for i, n := range nodes {
 		if n.Scope <= 0 {
@@ -273,10 +302,37 @@ func historyComponents(nodes []historyNode) [][]historyNode {
 			}
 		case e.Previous != "":
 			c = responses[historyIdentity{n.Scope, e.Client, e.Previous}]
+		case useContinuity && e.ToolIn != "":
+			c = tools[historyIdentity{n.Scope, e.Client, e.ToolIn}]
 		case e.Before != "":
 			c = endings[historyIdentity{n.Scope, e.Client, e.Before}]
 		}
+		if len(c) == 0 && useContinuity && n.Override == nil && e.Previous == "" && e.ToolIn == "" && len(e.InTail) >= 2 {
+			bucket := recent[historyIdentity{n.Scope, e.Client, e.InTail[0] + e.InTail[1]}]
+			// A widespread template is not evidence; bound work per node.
+			if len(bucket) <= 32 {
+				for _, j := range bucket {
+					if j >= i {
+						break
+					}
+					commonLen := min(len(e.InTail), len(ev[j].OutTail))
+					if slices.Equal(e.InTail[:commonLen], ev[j].OutTail[:commonLen]) {
+						c = append(c, j)
+						if len(c) > 3 {
+							break
+						}
+					}
+				}
+			}
+		}
 		if len(c) != 1 || c[0] >= i || nodes[c[0]].Scope != n.Scope || ev[c[0]].Client != e.Client {
+			if len(c) > 1 && len(c) <= 3 && n.Override == nil {
+				for _, j := range c {
+					if j < i && (e.Session == "" || ev[j].Session == "" || e.Session == ev[j].Session) {
+						nodes[i].Possible = append(nodes[i].Possible, nodes[j].ID)
+					}
+				}
+			}
 			continue
 		}
 		p := c[0]
@@ -349,9 +405,17 @@ func ownedComponents(c *gin.Context, snapshot int64) ([][]historyNode, error) {
 		return nil, err
 	}
 	groups := historyComponents(nodes)
+	grouped := map[string]bool{}
 	for _, g := range groups {
 		for i := range g {
 			g[i].Proof = ""
+			grouped[g[i].ID] = true
+		}
+	}
+	for _, n := range nodes {
+		if len(n.Possible) > 0 && !grouped[n.ID] {
+			n.Proof = ""
+			groups = append(groups, []historyNode{n})
 		}
 	}
 	if len(nodes) <= 20000 {
@@ -382,6 +446,7 @@ func addHistoryThread(rows []historyRecord, positions map[string]int, group []hi
 		}
 		rows[i].Thread = group[0].ID
 		rows[i].Parent = n.Parent
+		rows[i].Possible = n.Possible
 		rows[i].Corrected = n.Override != nil
 	}
 	return rows
@@ -389,7 +454,16 @@ func addHistoryThread(rows []historyRecord, positions map[string]int, group []hi
 
 // The continuous tab pages actual server-side conversations, not raw logs.
 func GetOwnHistoryThreads(c *gin.Context) {
+	member := strings.TrimSpace(c.Query("member"))
+	if len(member) > 64 {
+		c.Status(400)
+		return
+	}
 	if !historyReadIndex() {
+		if member != "" {
+			c.JSON(200, gin.H{"success": true, "data": gin.H{"items": []historyRecord{}}})
+			return
+		}
 		GetOwnChatRecordList(c)
 		return
 	}
@@ -457,6 +531,12 @@ func GetOwnHistoryThreads(c *gin.Context) {
 	count := 0
 	more := false
 	for _, g := range groups {
+		if member == "" && len(g) < 2 {
+			continue
+		}
+		if member != "" && !slices.ContainsFunc(g, func(n historyNode) bool { return n.ID == member }) {
+			continue
+		}
 		last := g[len(g)-1]
 		if cursor.Time != 0 && (last.Time > cursor.Time || last.Time == cursor.Time && last.ID >= cursor.ID) {
 			continue
@@ -506,7 +586,7 @@ func GetOwnHistoryThreads(c *gin.Context) {
 	}
 	b, _ := common.Marshal(cursor)
 	var pending int64
-	err = ownHistoryNodes(c).Where("history_index IS NULL AND status <> ?", "recording").Limit(1).Select("1").Scan(&pending).Error
+	err = ownHistoryNodes(c).Where("(history_index IS NULL OR history_index_version < ? OR history_input_id <> original_request_blob_id OR history_output_id <> client_response_blob_id) AND status <> ?", historyEvidenceVersion, "recording").Limit(1).Select("1").Scan(&pending).Error
 	if err != nil {
 		common.ApiError(c, err)
 		return

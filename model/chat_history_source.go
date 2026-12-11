@@ -90,7 +90,7 @@ func PersonalHistoryGroups(ctx context.Context, user int, names []string, since,
 		return result, nil
 	}
 	var rows []Log
-	q := LOG_DB.WithContext(ctx).Model(&Log{}).Where("user_id = ? AND type IN ? AND request_id <> '' AND "+logGroupCol+" IN ?", user, []int{LogTypeConsume, LogTypeError}, names)
+	q := LOG_DB.WithContext(ctx).Model(&Log{}).Where("user_id = ? AND type IN ? AND request_id <> ''", user, []int{LogTypeConsume, LogTypeError}).Where(map[string]any{"group": names})
 	if since > 0 {
 		q = q.Where("created_at >= ?", since)
 	}

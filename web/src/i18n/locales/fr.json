@@ -445,6 +445,8 @@
     "Addresses the plugin may call besides the channel API address.": "Adresses que le plugin peut appeler en plus de l’adresse API du canal.",
     "Adds one declarative function tool for providers that return the visible response in a JSON string. Browser scripts are preserved but never executed by New API.": "Ajoute un outil déclaratif pour les fournisseurs renvoyant le texte visible dans une chaîne JSON. Les scripts de navigateur sont conservés, jamais exécutés par New API.",
     "Adjust chat grouping": "Modifier le regroupement",
+    "Possible earlier requests; not linked automatically": "Plusieurs requêtes antérieures correspondent. Comparez-les avant de les relier.",
+    "Previous turn not confirmed": "Tour précédent non confirmé",
     "Adjust filters, then search to refresh the logs.": "Ajustez les filtres, puis lancez la recherche pour actualiser les journaux.",
     "Adjust grouping for this visit": "Ajuster le regroupement pour cette visite",
     "Adjust Quota": "Ajuster le quota",

@@ -445,6 +445,8 @@
     "Addresses the plugin may call besides the channel API address.": "除渠道 API 地址外，插件还会访问的地址。",
     "Adds one declarative function tool for providers that return the visible response in a JSON string. Browser scripts are preserved but never executed by New API.": "为将可见正文放在 JSON 字符串中的上游添加声明式函数工具。浏览器脚本会保留，但 New API 不会执行它们。",
     "Adjust chat grouping": "调整聊天归属",
+    "Possible earlier requests; not linked automatically": "有多条较早的请求符合条件，未自动合并。可打开对照，再决定是否关联。",
+    "Previous turn not confirmed": "尚未确认上一轮",
     "Adjust filters, then search to refresh the logs.": "调整筛选条件，然后搜索以刷新日志。",
     "Adjust grouping for this visit": "调整聊天归属（仅本次查看）",
     "Adjust Quota": "调整额度",

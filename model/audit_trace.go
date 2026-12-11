@@ -41,6 +41,7 @@ type AuditTrace struct {
 	// Derived, body-free evidence for the personal history reader. Deleting
 	// the trace automatically deletes this projection and any manual decision.
 	HistoryIndex          *string `json:"-" gorm:"type:text"`
+	HistoryIndexVersion   int     `json:"-" gorm:"default:0;index"`
 	HistoryInputID        int64   `json:"-" gorm:"default:0"`
 	HistoryOutputID       int64   `json:"-" gorm:"default:0"`
 	HistoryIndexedAt      int64   `json:"-" gorm:"default:0"`

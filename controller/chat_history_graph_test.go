@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -46,6 +47,46 @@ func TestHistoryGraphRefusesAmbiguousOrCrossKeyParents(t *testing.T) {
 	require.Empty(t, historyComponents(nodes))
 }
 
+func TestHistoryGraphClientContinuity(t *testing.T) {
+	const question = `Which archived documents should I review next?`
+	const answer = `Review the signed inventory first, then the shipping ledger.`
+	msg := func(role, text string) map[string]string { return map[string]string{"role": role, "content": text} }
+	node := func(id string, messages []map[string]string, response string) historyNode {
+		input, _ := common.Marshal(map[string]any{"messages": messages})
+		out, _ := common.Marshal(map[string]any{"choices": []any{map[string]any{"finish_reason": "stop", "message": msg("assistant", response)}}})
+		e, _ := common.Marshal(historyEvidence(historyRecord{InputComplete: true, Complete: true, Input: string(input), Output: string(out)}))
+		return historyNode{ID: id, Scope: 1, Proof: string(e)}
+	}
+	prior := []map[string]string{msg("system", "yesterday"), msg("user", "older question"), msg("assistant", "older response"), msg("user", question)}
+	parent := node("first", prior, "\n"+answer+"\n")
+	for _, tc := range []struct {
+		name  string
+		input []map[string]string
+		match bool
+	}{
+		{"boundary newlines", append(slices.Clone(prior), msg("assistant", answer), msg("user", "Next?")), true},
+		{"rolling history and changed system", []map[string]string{msg("system", "today"), msg("user", question), msg("assistant", answer), msg("user", "Next?")}, true},
+		{"same last pair but conflicting retained history", []map[string]string{msg("user", "different question"), msg("assistant", "different response"), msg("user", question), msg("assistant", answer), msg("user", "Next?")}, false},
+		{"interior whitespace significant", []map[string]string{msg("user", question), msg("assistant", strings.Replace(answer, "first, then", "first,\nthen", 1)), msg("user", "Next?")}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := node("next", tc.input, "ok")
+			g := historyComponents([]historyNode{parent, child})
+			if tc.match {
+				require.Len(t, g, 1)
+				require.Equal(t, "first", g[0][1].Parent)
+				twin := parent
+				twin.ID = "parallel"
+				parallel := []historyNode{parent, twin, child}
+				require.Empty(t, historyComponents(parallel))
+				require.ElementsMatch(t, []string{"first", "parallel"}, parallel[2].Possible)
+			} else {
+				require.Empty(t, g)
+			}
+		})
+	}
+}
+
 func BenchmarkHistoryConversationGraph(b *testing.B) {
 	nodes := make([]historyNode, 20000)
 	for i := range nodes {
@@ -57,6 +98,29 @@ func BenchmarkHistoryConversationGraph(b *testing.B) {
 			b.Fatal("incorrect grouping")
 		}
 	}
+}
+
+func TestHistoryEvidenceToolContinuations(t *testing.T) {
+	const calls = `[{"id":"example-a","type":"function","function":{"name":"lookup","arguments":"{}"}},{"id":"example-b","type":"function","function":{"name":"lookup","arguments":"{}"}}]`
+	parent := historyRecord{InputComplete: true, Complete: true, Input: `{"messages":[{"role":"user","content":"Look up both entries"}]}`, Output: `{"choices":[{"message":{"tool_calls":` + calls + `},"finish_reason":"tool_calls"}]}`}
+	child := historyRecord{InputComplete: true, Input: `{"messages":[{"role":"assistant","tool_calls":` + calls + `},{"role":"tool","tool_call_id":"example-b","content":"one"},{"role":"tool","tool_call_id":"example-a","content":"two"}]}`}
+	po, ci := historyEvidence(parent), historyEvidence(child)
+	require.NotEmpty(t, po.ToolOut)
+	require.Equal(t, po.ToolOut, ci.ToolIn)
+	stream := "data: " + `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"example-a","type":"function","function":{"name":"lookup","arguments":"{"}},{"index":1,"id":"example-b","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}` + "\n" +
+		"data: " + `{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]},"finish_reason":"tool_calls"}]}` + "\ndata: [DONE]\n"
+	streamParent := parent
+	streamParent.Output = stream
+	require.Equal(t, ci.ToolIn, historyEvidence(streamParent).ToolOut)
+	streamParent.Output = strings.TrimSuffix(stream, "data: [DONE]\n")
+	require.Empty(t, historyEvidence(streamParent).ToolOut)
+	p, _ := common.Marshal(po)
+	c, _ := common.Marshal(ci)
+	require.Len(t, historyComponents([]historyNode{{ID: "p", Scope: 1, Proof: string(p)}, {ID: "c", Scope: 1, Proof: string(c)}}), 1)
+	child.Input = strings.Replace(child.Input, `"tool_call_id":"example-a"`, `"tool_call_id":"wrong"`, 1)
+	require.Empty(t, historyEvidence(child).ToolIn)
+	parent.Complete = false
+	require.Empty(t, historyEvidence(parent).ToolOut)
 }
 
 // Run only against dedicated, empty acceptance databases. Never touch real
@@ -167,9 +231,13 @@ func TestHistoryCatalogDatabases(t *testing.T) {
 			require.Len(t, seen, 36)
 			require.True(t, seen["legacy"])
 			require.False(t, seen["foreign"])
-			require.NotContains(t, get("/threads?groups=%5B%22absent%22%5D"), `"thread":"r000"`)
+			missingGroup := get("/threads?groups=%5B%22absent%22%5D")
+			require.Contains(t, missingGroup, `"success":true`)
+			require.NotContains(t, missingGroup, `"thread":"r000"`)
 			require.NotContains(t, get("/threads?keys=2"), `"thread":"r000"`)
 			require.Contains(t, get("/threads"), `"thread":"r000"`)
+			require.Contains(t, get("/threads?member=r034"), `"id":"r000"`)
+			require.NotContains(t, get("/threads?member=foreign"), `"thread":"r000"`)
 			require.Contains(t, get("/list?grouped=1"), `"context_only":true`)
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest("PUT", "/detail/r034", strings.NewReader(`{"parent":""}`)))

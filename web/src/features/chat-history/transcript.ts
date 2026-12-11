@@ -10,6 +10,7 @@ export type RecordMeta = {
   response_id?: string
   thread?: string
   parent?: string
+  possible?: string[]
   context_only?: boolean
   corrected?: boolean
 }
@@ -241,6 +242,7 @@ export function transcript(c: Capture): Turn {
     not_sent: c.not_sent,
     thread: c.thread,
     parent: c.parent,
+    possible: c.possible,
     context_only: c.context_only,
     corrected: c.corrected,
     plainInput: plainMessages,

@@ -445,6 +445,8 @@
     "Addresses the plugin may call besides the channel API address.": "Các địa chỉ plugin có thể gọi ngoài địa chỉ API của kênh.",
     "Adds one declarative function tool for providers that return the visible response in a JSON string. Browser scripts are preserved but never executed by New API.": "Thêm công cụ khai báo cho nhà cung cấp trả văn bản trong chuỗi JSON. Mã trình duyệt được giữ lại nhưng New API không thực thi.",
     "Adjust chat grouping": "Chỉnh nhóm hội thoại",
+    "Possible earlier requests; not linked automatically": "Có nhiều yêu cầu trước đó trùng khớp. Hãy so sánh trước khi liên kết.",
+    "Previous turn not confirmed": "Chưa xác định lượt trước",
     "Adjust filters, then search to refresh the logs.": "Điều chỉnh bộ lọc, sau đó tìm kiếm để làm mới nhật ký.",
     "Adjust grouping for this visit": "Chỉnh nhóm trong lần xem này",
     "Adjust Quota": "Điều chỉnh hạn mức",
