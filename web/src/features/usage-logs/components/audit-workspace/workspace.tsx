@@ -47,6 +47,7 @@ export function AuditWorkspace(props: {
   const { t } = useTranslation()
   const [source, setSource] = useState('result')
   const [replay, setReplay] = useState(false)
+  const [testing, setTesting] = useState(false)
   const audit = props.audit
   const canEditRules = useAuthStore(
     (s) => s.auth.user?.role === ROLE.SUPER_ADMIN
@@ -151,6 +152,15 @@ export function AuditWorkspace(props: {
         </Select>
         <div className='ml-auto shrink-0'>
           {source !== 'execution' && (
+            <Button
+              variant='outline'
+              size='sm'
+              onClick={() => setTesting(true)}
+            >
+              {t('Replay this client request')}
+            </Button>
+          )}
+          {source !== 'execution' && (
             <Button variant='outline' size='sm' onClick={() => setReplay(true)}>
               {t('Replay and compare')}
             </Button>
@@ -190,6 +200,15 @@ export function AuditWorkspace(props: {
             audit.attempts?.find((a) => a.id === audit.trace?.final_attempt_id)
               ?.channel_name
           }
+        />
+      )}
+      {testing && (
+        <AuditReplayDialog
+          clientTest
+          open
+          onOpenChange={setTesting}
+          requestId={audit.request_id}
+          attemptId={0}
         />
       )}
       <TabsContent

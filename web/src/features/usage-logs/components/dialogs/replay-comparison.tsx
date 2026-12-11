@@ -91,7 +91,7 @@ export function ReplayComparison(props: {
     ['client_response_body', t('Gateway delivery')],
   ]
   return (
-    <section className='min-w-0 space-y-3'>
+    <section className='@container min-w-0 space-y-3'>
       <div className='flex flex-wrap gap-1'>
         {stages
           .filter(
@@ -120,16 +120,25 @@ export function ReplayComparison(props: {
           </Button>
         </p>
       )}
-      <div className='grid gap-3 lg:grid-cols-2'>
+      <div className='grid gap-3 @3xl:grid-cols-2'>
         {(
           [
             [
               props.baseline
-                ? `${t('Previous replay')} #${props.baseline.id}`
+                ? `${t('Previous replay')} #${props.baseline.id} ${props.baseline.target_channel_name ?? ''} ${props.baseline.model_override ?? ''}`
                 : t('Original record'),
               left,
             ],
-            [t('This replay'), right],
+            [
+              [
+                t('This replay'),
+                props.result.target_channel_name,
+                props.result.model_override,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              right,
+            ],
           ] as const
         ).map(([label, cap]) => (
           <section

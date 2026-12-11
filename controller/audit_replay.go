@@ -44,8 +44,10 @@ const (
 )
 
 type auditReplayPreviewRequest struct {
-	Mode      string `json:"mode"`
-	AttemptId int64  `json:"attempt_id"`
+	Mode            string `json:"mode"`
+	AttemptId       int64  `json:"attempt_id"`
+	TargetChannelId int    `json:"target_channel_id"`
+	ModelOverride   string `json:"model_override"`
 }
 
 type auditReplayExecuteRequest struct {
@@ -426,6 +428,10 @@ func PreviewAuditReplay(c *gin.Context) {
 		common.ApiErrorMsg(c, "invalid replay preview request")
 		return
 	}
+	if request.TargetChannelId < 0 || (request.TargetChannelId != 0 && (request.AttemptId != 0 || request.Mode != auditReplayModeClientPinned)) || (request.ModelOverride != "" && request.TargetChannelId <= 0) {
+		common.ApiErrorMsg(c, "Invalid replay target")
+		return
+	}
 	trace, err := model.GetAuditTraceByRequestId(c.Param("request_id"))
 	if err != nil {
 		common.ApiError(c, err)
@@ -439,21 +445,40 @@ func PreviewAuditReplay(c *gin.Context) {
 		}
 		var attemptID int64
 		var revision string
+		var targetName, sourceDigest string
+		bodyChange := "unchanged"
 		routing := "current_token_policy_and_current_channel_selection_are_reapplied"
 		routeRisk := "may_select_a_different_channel"
 		if unavailableReason == "" && request.Mode == auditReplayModeClientPinned {
-			attempt, reason := pinnedReplayAttempt(trace.Id, request.AttemptId, resources.route.Path)
-			unavailableReason = reason
-			if attempt != nil {
-				attemptID = attempt.Id
-				channel, err := model.GetChannelById(attempt.ChannelId, false)
-				if err != nil || channel.Status != common.ChannelStatusEnabled {
-					unavailableReason = "Selected replay channel is unavailable"
+			if request.TargetChannelId > 0 {
+				sourceDigest = replayClientBinding(trace, resources)
+				channel, err := prepareExplicitTarget(resources, request.TargetChannelId, request.ModelOverride)
+				if err != nil {
+					unavailableReason = err.Error()
 				} else {
 					revision = replayChannelRevision(channel)
+					targetName = channel.Name
+				}
+				if request.ModelOverride != "" {
+					bodyChange = "Only the client model is changed"
+				}
+			} else {
+				attempt, reason := pinnedReplayAttempt(trace.Id, request.AttemptId, resources.route.Path)
+				unavailableReason = reason
+				if attempt != nil {
+					attemptID = attempt.Id
+					channel, err := model.GetChannelById(attempt.ChannelId, false)
+					if err != nil || channel.Status != common.ChannelStatusEnabled {
+						unavailableReason = "Selected replay channel is unavailable"
+					} else {
+						revision = replayChannelRevision(channel)
+					}
 				}
 			}
 			routing = "Use only the selected historical channel with its current configuration"
+			if request.TargetChannelId > 0 {
+				routing = "Use only the selected channel with its current configuration"
+			}
 			routeRisk = "No fallback or production cooldown for this diagnostic request"
 		}
 		if unavailableReason != "" {
@@ -471,17 +496,25 @@ func PreviewAuditReplay(c *gin.Context) {
 		if revision != "" {
 			confirmation += "." + revision
 		}
+		if request.TargetChannelId > 0 {
+			confirmation = "target:" + confirmation
+		}
 		expiresAt := time.Now().Add(auditReplayConfirmationTTL).UnixMilli()
 		if err := model.CreateAuditReplayGrant(&model.AuditReplayGrant{
-			TokenDigest: confirmationDigest(confirmation), TraceId: trace.Id,
+			TokenDigest: replayGrantDigest(confirmation, c.GetInt("id")), TraceId: trace.Id,
+			OperatorId: c.GetInt("id"), TargetChannelId: request.TargetChannelId, TargetChannelName: targetName, ModelOverride: request.ModelOverride, ClientInputDigest: sourceDigest,
 			Mode: request.Mode, AttemptId: attemptID, State: "prepared", ExpiresAt: expiresAt,
 		}); err != nil {
 			common.ApiError(c, err)
 			return
 		}
+		var previewBody any
+		if request.TargetChannelId == 0 {
+			previewBody = auditReplayBodyPreview(resources.body)
+		}
 		common.ApiSuccess(c, gin.H{
 			"mode": request.Mode, "available": true, "method": trace.Method,
-			"target": resources.route.String(), "body": auditReplayBodyPreview(resources.body),
+			"target": resources.route.String(), "body": previewBody,
 			"body_digest": resources.body.Digest,
 			"differences": []gin.H{
 				{"path": "routing", "change": routing},
@@ -492,7 +525,7 @@ func PreviewAuditReplay(c *gin.Context) {
 					}
 					return "no_historical_credential_query_parameters_present"
 				}()},
-				{"path": "request.body", "change": "unchanged"},
+				{"path": "request.body", "change": bodyChange},
 			},
 			"risks": []string{
 				"re_enters_current_routing_and_billing", routeRisk,
@@ -556,6 +589,7 @@ func auditReplayResult(grant *model.AuditReplayGrant, idempotent bool) gin.H {
 		"id": grant.Id, "mode": grant.Mode, "attempt_id": grant.AttemptId,
 		"state": grant.State, "replay_trace_id": grant.ReplayTraceId,
 		"response_status": grant.ResponseStatus, "idempotent_replay": idempotent,
+		"target_channel_id": grant.TargetChannelId, "target_channel_name": grant.TargetChannelName, "model_override": grant.ModelOverride,
 	}
 	if grant.ResponseBlobId != 0 {
 		if blob, err := model.GetAuditBlob(grant.ResponseBlobId); err == nil {
@@ -589,7 +623,7 @@ func ExecuteAuditReplay(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	grant, claimed, err := model.ClaimAuditReplayGrant(confirmationDigest(request.ConfirmationToken), trace.Id, time.Now().UnixMilli())
+	grant, claimed, err := model.ClaimAuditReplayGrant(replayGrantDigest(request.ConfirmationToken, c.GetInt("id")), trace.Id, time.Now().UnixMilli())
 	if err != nil {
 		if errors.Is(err, model.ErrAuditReplayGrantExpired) {
 			common.ApiErrorMsg(c, "replay confirmation expired; request a new preview")
@@ -608,10 +642,15 @@ func ExecuteAuditReplay(c *gin.Context) {
 	}
 	if grant.Mode == auditReplayModeClientLevel || grant.Mode == auditReplayModeClientPinned {
 		if grant.Mode == auditReplayModeClientPinned {
-			attempt, e := model.GetAuditAttemptById(grant.AttemptId)
 			matches := false
-			if e == nil && attempt.TraceId == trace.Id {
-				ch, e := model.GetChannelById(attempt.ChannelId, false)
+			id := grant.TargetChannelId
+			if id == 0 {
+				if a, e := model.GetAuditAttemptById(grant.AttemptId); e == nil && a.TraceId == trace.Id {
+					id = a.ChannelId
+				}
+			}
+			if id > 0 {
+				ch, e := model.GetChannelById(id, false)
 				matches = e == nil && strings.HasSuffix(request.ConfirmationToken, "."+replayChannelRevision(ch))
 			}
 			if !matches {
@@ -863,6 +902,19 @@ func executeClientLevelAuditReplay(c *gin.Context, grant *model.AuditReplayGrant
 	}
 	timeoutContext, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 2*time.Minute)
 	defer cancel()
+	if grant.TargetChannelId > 0 {
+		var reason string
+		if replayClientBinding(sourceTrace, resources) != grant.ClientInputDigest {
+			reason = "Replay configuration changed. Refresh the preview before continuing."
+		} else if _, err := prepareExplicitTarget(resources, grant.TargetChannelId, grant.ModelOverride); err != nil {
+			reason = err.Error()
+		}
+		if reason != "" {
+			_ = model.CompleteAuditReplayGrant(grant.Id, 0, 0, 0, "failed", reason)
+			common.ApiErrorMsg(c, reason)
+			return
+		}
+	}
 	request, err := http.NewRequestWithContext(timeoutContext, sourceTrace.Method, target.String(), bytes.NewReader(resources.body.Body))
 	if err != nil {
 		_ = model.CompleteAuditReplayGrant(grant.Id, 0, 0, 0, "failed", err.Error())
@@ -882,7 +934,15 @@ func executeClientLevelAuditReplay(c *gin.Context, grant *model.AuditReplayGrant
 	loopbackStartedAt := time.Now().UnixMilli()
 	var response *http.Response
 	if grant.Mode == auditReplayModeClientPinned {
-		attempt, reason := pinnedReplayAttempt(sourceTrace.Id, grant.AttemptId, resources.route.Path)
+		id := grant.TargetChannelId
+		var reason string
+		if id == 0 {
+			var attempt *model.AuditAttempt
+			attempt, reason = pinnedReplayAttempt(sourceTrace.Id, grant.AttemptId, resources.route.Path)
+			if attempt != nil {
+				id = attempt.ChannelId
+			}
+		}
 		engine, _ := c.Get("audit_replay_engine")
 		handler, ok := engine.(http.Handler)
 		if reason != "" || !ok {
@@ -893,7 +953,7 @@ func executeClientLevelAuditReplay(c *gin.Context, grant *model.AuditReplayGrant
 			common.ApiErrorMsg(c, reason)
 			return
 		}
-		response = dispatchPinnedAuditReplay(handler, request, attempt.ChannelId)
+		response = dispatchPinnedAuditReplay(handler, request, id)
 	} else {
 		response, err = loopbackClient.Do(request)
 	}

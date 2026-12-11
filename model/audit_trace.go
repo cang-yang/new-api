@@ -140,19 +140,24 @@ var (
 // The row is also the idempotency record: once claimed, repeated execution
 // reads the stored result and never sends another upstream request.
 type AuditReplayGrant struct {
-	Id             int64  `json:"id" gorm:"primaryKey;autoIncrement"`
-	TokenDigest    string `json:"-" gorm:"size:64;uniqueIndex;not null"`
-	TraceId        int64  `json:"trace_id" gorm:"not null;index"`
-	AttemptId      int64  `json:"attempt_id" gorm:"index"`
-	Mode           string `json:"mode" gorm:"size:32;not null"`
-	State          string `json:"state" gorm:"size:32;not null;index"`
-	CreatedAt      int64  `json:"created_at" gorm:"bigint;index"`
-	ExpiresAt      int64  `json:"expires_at" gorm:"bigint;index"`
-	ConsumedAt     int64  `json:"consumed_at" gorm:"bigint"`
-	ReplayTraceId  int64  `json:"replay_trace_id" gorm:"index"`
-	ResponseStatus int    `json:"response_status"`
-	ResponseBlobId int64  `json:"response_blob_id" gorm:"index"`
-	ErrorMessage   string `json:"error_message" gorm:"type:text"`
+	Id                int64  `json:"id" gorm:"primaryKey;autoIncrement"`
+	TokenDigest       string `json:"-" gorm:"size:64;uniqueIndex;not null"`
+	TraceId           int64  `json:"trace_id" gorm:"not null;index"`
+	AttemptId         int64  `json:"attempt_id" gorm:"index"`
+	TargetChannelId   int    `json:"target_channel_id,omitempty"`
+	TargetChannelName string `json:"target_channel_name,omitempty" gorm:"size:256"`
+	ModelOverride     string `json:"model_override,omitempty" gorm:"size:255"`
+	ClientInputDigest string `json:"-" gorm:"size:64"`
+	OperatorId        int    `json:"-"`
+	Mode              string `json:"mode" gorm:"size:32;not null"`
+	State             string `json:"state" gorm:"size:32;not null;index"`
+	CreatedAt         int64  `json:"created_at" gorm:"bigint;index"`
+	ExpiresAt         int64  `json:"expires_at" gorm:"bigint;index"`
+	ConsumedAt        int64  `json:"consumed_at" gorm:"bigint"`
+	ReplayTraceId     int64  `json:"replay_trace_id" gorm:"index"`
+	ResponseStatus    int    `json:"response_status"`
+	ResponseBlobId    int64  `json:"response_blob_id" gorm:"index"`
+	ErrorMessage      string `json:"error_message" gorm:"type:text"`
 }
 
 func nowMillis() int64 { return time.Now().UnixMilli() }

@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -22,13 +23,24 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+  SheetDescription,
+} from '@/components/ui/sheet'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   executeBodyAuditReplay,
   previewBodyAuditReplay,
   getReplayHistory,
   getReplayResult,
+  getReplayTargets,
+  getReplayCapture,
 } from '../../api'
 import { summarizeReplayBody } from '../../lib/audit-replay'
 import type {
@@ -37,6 +49,7 @@ import type {
   AuditReplayReceipt,
   AuditReplayResult,
 } from '../../types'
+import { AuditPayload } from '../audit-workspace/payload'
 import { ReplayComparison } from './replay-comparison'
 
 function readableReason(reason?: string): string {
@@ -167,12 +180,43 @@ export function AuditReplayDialog(props: {
   initialMode?: AuditReplayMode
   channelLabel?: string
   standalone?: boolean
+  clientTest?: boolean
+  summary?: string
+  preferredChannel?: number
+  origin?: 'chats' | 'common'
 }) {
   const { t } = useTranslation()
   const [selected, setSelected] = useState<AuditReplayPreview>()
   const [selectedMode, setSelectedMode] = useState<AuditReplayMode>(
-    props.initialMode ?? 'exact_upstream'
+    props.clientTest ? 'client_pinned' : (props.initialMode ?? 'exact_upstream')
   )
+  const [chosen, setChosen] = useState<number>()
+  const [override, setOverride] = useState('')
+  const [showInput, setShowInput] = useState(false)
+  const operator = useAuthStore((s) => s.auth.user?.id)
+  const choices = useQuery({
+    queryKey: ['audit-replay-targets', operator, props.requestId],
+    queryFn: () => getReplayTargets(props.requestId),
+    enabled: !!props.clientTest && props.open,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  })
+  const input = useQuery({
+    queryKey: ['audit-replay-input', operator, props.requestId],
+    queryFn: () => getReplayCapture(props.requestId, 'original_request'),
+    enabled: !!props.clientTest && showInput,
+    retry: false,
+    gcTime: 0,
+  })
+  const target = choices.data?.channels.find(
+    (ch) =>
+      ch.id ===
+      (chosen ?? props.preferredChannel ?? choices.data.original_channel_id)
+  )
+  const targetId = target?.id
+  const needsModel =
+    !!props.clientTest && !target?.accepts_original && !override
   const [revision, setRevision] = useState(0)
   const [historyRevision, setHistoryRevision] = useState(0)
   const [history, setHistory] = useState<AuditReplayReceipt[]>([])
@@ -192,11 +236,23 @@ export function AuditReplayDialog(props: {
 
   useEffect(() => {
     if (!props.open) return
+    if (props.clientTest && (!targetId || needsModel)) {
+      setSelected(undefined)
+      setLoading(false)
+      return
+    }
     const epoch = ++generation.current
     setLoading(true)
     setError('')
     setSelected(undefined)
-    void previewBodyAuditReplay(props.requestId, props.attemptId, selectedMode)
+    void (
+      props.clientTest && targetId
+        ? previewBodyAuditReplay(props.requestId, 0, 'client_pinned', {
+            target_channel_id: targetId,
+            model_override: override,
+          })
+        : previewBodyAuditReplay(props.requestId, props.attemptId, selectedMode)
+    )
       .then((p) => {
         if (generation.current === epoch) setSelected(p)
       })
@@ -211,7 +267,17 @@ export function AuditReplayDialog(props: {
       readGeneration.current = -epoch
       stop.current = true
     }
-  }, [props.attemptId, props.open, props.requestId, selectedMode, revision])
+  }, [
+    props.attemptId,
+    props.open,
+    props.requestId,
+    selectedMode,
+    revision,
+    props.clientTest,
+    targetId,
+    override,
+    needsModel,
+  ])
   useEffect(() => {
     if (!props.open) return
     let active = true
@@ -349,37 +415,157 @@ export function AuditReplayDialog(props: {
     previewContent = <ReplayPreviewDetails preview={selected} />
   }
 
+  const Root = props.clientTest ? Sheet : AlertDialog
+  const visibleHistory = history.filter(
+    (r) => !props.clientTest || r.mode === 'client_pinned'
+  )
+  let sendLabel = t('Confirm and send real upstream request')
+  if (props.clientTest) {
+    sendLabel = t('Run once on {{channel}}', { channel: target?.name ?? '—' })
+  } else if (count === 3 && selected?.repeatable) {
+    sendLabel = t('Confirm and send up to 3 paid requests')
+  }
+  const Content = props.clientTest ? SheetContent : AlertDialogContent
+  const Title = props.clientTest ? SheetTitle : AlertDialogTitle
+  const Description = props.clientTest
+    ? SheetDescription
+    : AlertDialogDescription
   return (
-    <AlertDialog open={props.open} onOpenChange={props.onOpenChange}>
-      <AlertDialogContent className='flex max-h-[94dvh] w-[calc(100vw-1.5rem)] !max-w-[88rem] grid-rows-none flex-col gap-0 overflow-hidden !p-0'>
+    <Root open={props.open} onOpenChange={props.onOpenChange}>
+      <Content
+        className={
+          props.clientTest
+            ? 'h-dvh w-full gap-0 sm:w-[min(90vw,76rem)] sm:max-w-none'
+            : 'flex max-h-[94dvh] w-[calc(100vw-1.5rem)] !max-w-[88rem] grid-rows-none flex-col gap-0 overflow-hidden !p-0'
+        }
+      >
         <AlertDialogHeader className='shrink-0 grid-cols-[2.5rem_minmax(0,1fr)] place-items-start px-4 pt-4 pb-3 text-left sm:px-6 sm:pt-6'>
           <AlertDialogMedia className='row-span-2 mb-0'>
             <RotateCcw aria-hidden='true' />
           </AlertDialogMedia>
-          <AlertDialogTitle className='col-start-2'>
-            {t('Replay and compare')}
-          </AlertDialogTitle>
-          <AlertDialogDescription className='col-start-2'>
+          <Title className='col-start-2'>
+            {props.clientTest
+              ? t('Replay this client request')
+              : t('Replay and compare')}
+          </Title>
+          <Description className='col-start-2 min-w-0 break-all'>
             {props.requestId} {props.channelLabel && ` · ${props.channelLabel}`}
             {!props.standalone && (
               <a
                 className='ml-2 underline'
                 target='_blank'
                 rel='noreferrer'
-                href={`/usage-logs/replay?${new URLSearchParams({ request: props.requestId, attempt: String(props.attemptId), mode: selectedMode })}`}
+                href={`/usage-logs/replay?${new URLSearchParams({ request: props.requestId, attempt: String(props.attemptId), mode: selectedMode, ...(props.clientTest ? { view: 'client', origin: props.origin ?? 'common', ...(targetId ? { channel: String(targetId) } : {}) } : {}) })}`}
               >
                 {t('Open in new tab')}
               </a>
             )}
-          </AlertDialogDescription>
+          </Description>
         </AlertDialogHeader>
         <div
           data-slot='audit-replay-scroll-area'
           className='min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pb-4 sm:px-6'
         >
-          <div className='flex flex-wrap gap-2'>
-            {(['exact_upstream', 'client_pinned', 'client_level'] as const).map(
-              (mode) => (
+          {props.clientTest && (
+            <>
+              {props.summary && <p className='line-clamp-2'>{props.summary}</p>}
+              <Button
+                variant='link'
+                aria-expanded={showInput}
+                onClick={() => setShowInput(!showInput)}
+              >
+                {t('View original client request')}
+              </Button>
+              {showInput && (
+                <div className='flex h-72 flex-col'>
+                  {input.data ? (
+                    <AuditPayload capture={input.data} />
+                  ) : (
+                    t(
+                      input.isPending
+                        ? 'Loading...'
+                        : 'No capture available for comparison'
+                    )
+                  )}
+                </div>
+              )}
+              {choices.isPending && <p role='status'>{t('Loading...')}</p>}
+              {choices.error && (
+                <p role='alert'>
+                  {t(requestErrorMessage(choices.error))}{' '}
+                  <Button variant='link' onClick={() => void choices.refetch()}>
+                    {t('Retry')}
+                  </Button>
+                </p>
+              )}
+              {choices.data && (
+                <FieldGroup>
+                  <Field>
+                    <FieldLabel htmlFor='replay-target'>
+                      {t('Test channel')}
+                    </FieldLabel>
+                    <Combobox
+                      id='replay-target'
+                      disabled={executing}
+                      placeholder={t('Select a channel')}
+                      options={choices.data.channels.map((ch) => ({
+                        value: String(ch.id),
+                        label: [
+                          `${ch.name} #${ch.id}`,
+                          ch.id === choices.data.original_channel_id &&
+                            t('Original channel'),
+                        ]
+                          .filter(Boolean)
+                          .join(' · '),
+                      }))}
+                      value={targetId ? String(targetId) : null}
+                      onValueChange={(v) => {
+                        setSelected(undefined)
+                        setChosen(Number(v))
+                        setOverride('')
+                        setResult(null)
+                        setBaseline(undefined)
+                        setError('')
+                      }}
+                    />
+                    {!choices.data.channels.length && (
+                      <p>{t('No eligible channels for the original key')}</p>
+                    )}
+                  </Field>
+                  {target && !target.accepts_original && (
+                    <Field>
+                      <FieldLabel htmlFor='replay-model'>
+                        {t(
+                          'Target does not accept {{model}}. Choose a model for this run.',
+                          { model: choices.data.model }
+                        )}
+                      </FieldLabel>
+                      <Combobox
+                        id='replay-model'
+                        disabled={executing}
+                        options={(target.models ?? []).map((m) => ({
+                          value: m,
+                          label: m,
+                        }))}
+                        value={override || null}
+                        onValueChange={(v) => {
+                          setSelected(undefined)
+                          setResult(null)
+                          setBaseline(undefined)
+                          setOverride(v ?? '')
+                        }}
+                      />
+                    </Field>
+                  )}
+                </FieldGroup>
+              )}
+            </>
+          )}
+          {!props.clientTest && (
+            <div className='flex flex-wrap gap-2'>
+              {(
+                ['exact_upstream', 'client_pinned', 'client_level'] as const
+              ).map((mode) => (
                 <Button
                   key={mode}
                   type='button'
@@ -408,9 +594,9 @@ export function AuditReplayDialog(props: {
                     }[mode]
                   }
                 </Button>
-              )
-            )}
-          </div>
+              ))}
+            </div>
+          )}
           <p className='text-muted-foreground text-sm'>
             {
               {
@@ -426,7 +612,14 @@ export function AuditReplayDialog(props: {
               }[result?.mode ?? selectedMode]
             }
           </p>
-          {!result && previewContent}
+          {!result &&
+            (!props.clientTest || loading || selected?.available === false) &&
+            previewContent}
+          {props.clientTest && override && (
+            <p>
+              {choices.data?.model} → {override}
+            </p>
+          )}
           {selected?.repeatable && !result && (
             <div className='flex gap-2'>
               {[1, 3].map((n) => (
@@ -470,10 +663,10 @@ export function AuditReplayDialog(props: {
           )}
           <details
             className='rounded-lg border p-3'
-            open={result ? undefined : true}
+            open={result || props.clientTest ? undefined : true}
           >
             <summary className='cursor-pointer text-sm font-medium'>
-              {t('Recent replay runs')} · {history.length}
+              {t('Recent replay runs')} · {visibleHistory.length}
             </summary>
             <Button
               size='sm'
@@ -483,7 +676,7 @@ export function AuditReplayDialog(props: {
               {t('Refresh history')}
             </Button>
             {historyError && <p role='alert'>{historyError}</p>}
-            {history.map((r) => (
+            {visibleHistory.map((r) => (
               <div
                 key={r.id}
                 className='flex flex-wrap items-center gap-2 border-t py-1 text-xs'
@@ -495,6 +688,9 @@ export function AuditReplayDialog(props: {
                   onClick={() => void read(r.id)}
                 >
                   #{r.id} ·{' '}
+                  {r.target_channel_name &&
+                    `${r.target_channel_name} #${r.target_channel_id} · `}
+                  {r.model_override && `${r.model_override} · `}
                   {
                     {
                       exact_upstream: t('Resend captured upstream input'),
@@ -547,7 +743,13 @@ export function AuditReplayDialog(props: {
           {error && <div className='text-destructive text-xs'>{error}</div>}
         </div>
         <AlertDialogFooter className='mx-0 mb-0 shrink-0 flex-wrap rounded-b-xl border-t p-3 sm:p-4'>
-          <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
+          {props.clientTest ? (
+            <Button variant='outline' onClick={() => props.onOpenChange(false)}>
+              {t('Close')}
+            </Button>
+          ) : (
+            <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
+          )}
           {executing && count > 1 && (
             <Button
               onClick={() => {
@@ -584,13 +786,11 @@ export function AuditReplayDialog(props: {
               onClick={execute}
             >
               {executing && <Loader2 className='size-4 animate-spin' />}
-              {count === 3 && selected?.repeatable
-                ? t('Confirm and send up to 3 paid requests')
-                : t('Confirm and send real upstream request')}
+              {sendLabel}
             </AlertDialogAction>
           )}
         </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
+      </Content>
+    </Root>
   )
 }

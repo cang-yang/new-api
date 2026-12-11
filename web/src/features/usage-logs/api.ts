@@ -117,16 +117,37 @@ export async function getBodyAudit(
 export async function previewBodyAuditReplay(
   requestId: string,
   attemptId: number,
-  mode: AuditReplayMode
+  mode: AuditReplayMode,
+  target?: { target_channel_id: number; model_override: string }
 ): Promise<AuditReplayPreview> {
   const res = await api.post(
     `/api/log/body-audit/${encodeURIComponent(requestId)}/replay/preview`,
-    { attempt_id: attemptId, mode }
+    { attempt_id: attemptId, mode, ...target }
   )
   if (!res.data?.success || !res.data?.data) {
     throw new Error(res.data?.message || 'Failed to preview replay')
   }
   return res.data.data as AuditReplayPreview
+}
+
+export interface ReplayTargets {
+  channels: {
+    id: number
+    name: string
+    models: string[]
+    accepts_original: boolean
+  }[]
+  original_channel_id: number
+  model: string
+}
+export async function getReplayTargets(
+  request: string
+): Promise<ReplayTargets> {
+  const res = await api.get(
+    `/api/log/body-audit/${encodeURIComponent(request)}/replay/targets`
+  )
+  requireServerSuccess(res.data)
+  return res.data.data
 }
 
 export async function executeBodyAuditReplay(

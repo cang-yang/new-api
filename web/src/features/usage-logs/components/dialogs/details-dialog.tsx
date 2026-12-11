@@ -109,6 +109,7 @@ import {
   RequestPluginAdminSteps,
   RequestPluginRecord,
 } from '../request-plugin-record'
+import { AuditReplayDialog } from './audit-replay-dialog'
 import { BodyAuditSection } from './body-audit-section'
 import { DetailRow, DetailSection } from './log-detail-layout'
 
@@ -544,6 +545,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const viewerId = useAuthStore((s) => s.auth.user?.id)
   const [auditRequestId, setAuditRequestId] = useState<string | null>(null)
+  const [testing, setTesting] = useState(false)
   const detailsRef = useRef<HTMLDivElement>(null)
   const entryRef = useRef<HTMLButtonElement>(null)
   const backRef = useRef<HTMLButtonElement>(null)
@@ -934,6 +936,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
               </p>
             </div>
             <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setTesting(true)}
+            >
+              {t('Replay test')}
+            </Button>
+            <Button
               ref={entryRef}
               variant='outline'
               className='shrink-0'
@@ -946,6 +955,15 @@ export function DetailsDialog(props: DetailsDialogProps) {
               {t('Open audit workspace')}
             </Button>
           </div>
+        )}
+        {showBodyAudit && testing && (
+          <AuditReplayDialog
+            clientTest
+            open
+            requestId={props.log.request_id}
+            attemptId={0}
+            onOpenChange={setTesting}
+          />
         )}
 
         {/* Request conversion (admin only, not for refund) */}

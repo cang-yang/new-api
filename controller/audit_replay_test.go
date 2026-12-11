@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
@@ -509,6 +511,87 @@ func TestAuditReplaySeriesAndStreamBoundaries(t *testing.T) {
 	assert.True(t, replayStreamTerminal("text/event-stream", []byte("data: [DONE]\r\n\r\n")))
 }
 
+func TestAuditReplayCrossChannelUsesOnlyClientCapture(t *testing.T) {
+	setupAuditReplayControllerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.User{}, &model.Ability{}))
+	u := &model.User{Username: "replay-owner", Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, model.DB.Create(u).Error)
+	token := &model.Token{UserId: u.Id, Key: "sample-only", Group: "", UnlimitedQuota: true, ExpiredTime: -1, Status: common.TokenStatusEnabled}
+	require.NoError(t, model.DB.Create(token).Error)
+	b := &model.Channel{Name: "new B", Key: "not-returned", Models: "demo,alternate", Group: "default"}
+	require.NoError(t, model.DB.Create(b).Error)
+	for _, m := range []string{"demo", "alternate"} {
+		require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: m, ChannelId: b.Id, Enabled: true}).Error)
+	}
+	raw := `{"model":"demo", "messages":[{"role":"user","content":"client only"}],"temperature":0,"tools":[{"type":"function","function":{"name":"T"}}]}`
+	blob, err := model.CreateAuditBlob(&model.AuditBlob{MediaType: "application/json", CaptureStage: "client_request", Complete: true, Body: []byte(raw)})
+	require.NoError(t, err)
+	trace := &model.AuditTrace{RequestId: "cross", Method: "POST", Route: "/v1/chat/completions", TokenId: token.Id, UserId: u.Id, OriginalRequestBlobId: blob.Id, RequestModel: "demo"}
+	require.NoError(t, model.CreateAuditTrace(trace))
+	a, err := model.CreateAuditBlob(&model.AuditBlob{Complete: true, CaptureStage: "upstream_request", Body: []byte(`{"tools":["A1"]}`)})
+	require.NoError(t, err)
+	require.NoError(t, model.CreateAuditAttempt(&model.AuditAttempt{TraceId: trace.Id, ChannelId: b.Id + 1, RequestBlobId: a.Id}))
+	for _, override := range []string{"", "alternate"} {
+		req, _ := common.Marshal(gin.H{"mode": "client_pinned", "target_channel_id": b.Id, "model_override": override})
+		preview := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, string(req))
+		require.True(t, preview["available"].(bool), "%v", preview)
+		execPayload, _ := common.Marshal(gin.H{"confirmation_token": preview["confirmation_token"]})
+		// A different admin cannot consume (or invalidate) the confirmation.
+		foreignRec := httptest.NewRecorder()
+		foreign, _ := gin.CreateTestContext(foreignRec)
+		foreign.Set("id", 99)
+		foreign.Request = httptest.NewRequest("POST", "/", bytes.NewReader(execPayload))
+		foreign.Params = gin.Params{{Key: "request_id", Value: trace.RequestId}}
+		ExecuteAuditReplay(foreign)
+		assert.Contains(t, foreignRec.Body.String(), "confirmation does not match")
+		calls := 0
+		for range 2 {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Set("audit_replay_engine", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				require.Equal(t, b.Id, service.AuditReplayChannel(&gin.Context{Request: r}))
+				body, err := io.ReadAll(r.Body)
+				require.NoError(t, err)
+				expected := raw
+				if override != "" {
+					expected = strings.Replace(raw, `"demo"`, `"alternate"`, 1)
+				}
+				assert.Equal(t, expected, string(body))
+				// Exercise the actual preset compiler at B's gateway input, not
+				// a second pass over the captured upstream request from A.
+				var original dto.GeneralOpenAIRequest
+				require.NoError(t, common.Unmarshal(body, &original))
+				config := dto.SillyTavernPresetConfig{Preset: []byte(`{"prompts":[{"identifier":"main","role":"system","content":"B1 directive"},{"identifier":"chatHistory","marker":true}],"prompt_order":[{"character_id":100001,"order":[{"identifier":"main","enabled":true},{"identifier":"chatHistory","enabled":true}]}]}`)}
+				compiled, _, err := service.CompileSillyTavernPreset(&config, &original, service.SillyTavernContext{})
+				require.NoError(t, err)
+				payload, err := common.Marshal(compiled)
+				require.NoError(t, err)
+				assert.Contains(t, string(payload), "B1 directive")
+				assert.Contains(t, string(payload), `"name":"T"`)
+				assert.NotContains(t, string(payload), "A1")
+				generated := &model.AuditTrace{RequestId: "generated-" + override, TokenId: token.Id, Method: "POST", Route: r.URL.RequestURI(), Status: "succeeded"}
+				require.NoError(t, model.CreateAuditTrace(generated))
+				w.Header().Set(common.RequestIdKey, generated.RequestId)
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"B"}}]}`))
+			}))
+			c.Request = httptest.NewRequest("POST", "/", bytes.NewReader(execPayload))
+			c.Params = gin.Params{{Key: "request_id", Value: trace.RequestId}}
+			ExecuteAuditReplay(c)
+		}
+		assert.Equal(t, 1, calls)
+		var stored model.AuditReplayGrant
+		require.NoError(t, model.DB.Last(&stored).Error)
+		assert.Equal(t, "completed", stored.State)
+		assert.Equal(t, b.Id, stored.TargetChannelId)
+	}
+	// A real upstream capture is not a substitute when the source is gone.
+	require.NoError(t, model.DB.Model(trace).Update("original_request_blob_id", 0).Error)
+	req, _ := common.Marshal(gin.H{"mode": "client_pinned", "target_channel_id": b.Id})
+	missing := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, string(req))
+	assert.Equal(t, "original_client_request_not_captured", missing["unavailable_reason"])
+}
+
 func TestAuditReplayReadOneStageWithoutLegacyLog(t *testing.T) {
 	setupAuditReplayControllerTest(t)
 	blob, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "client_request", MediaType: "application/json", Body: []byte(`{"input":"original"}`), Complete: true})
@@ -566,7 +649,7 @@ func TestAuditReplayHistoryDatabases(t *testing.T) {
 			old := model.DB
 			model.DB = db
 			defer func() { model.DB = old }()
-			for _, v := range []any{&model.AuditTrace{}, &model.AuditReplayGrant{}} {
+			for _, v := range []any{&model.AuditTrace{}, &model.AuditReplayGrant{}, &model.Channel{}, &model.Ability{}} {
 				require.False(t, db.Migrator().HasTable(v))
 				require.NoError(t, db.AutoMigrate(v))
 				defer db.Migrator().DropTable(v)
@@ -578,6 +661,26 @@ func TestAuditReplayHistoryDatabases(t *testing.T) {
 			var version string
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Log(dialect, version)
+			// Recreate the previous grant shape in this disposable test table.
+			// Existing receipts must remain readable after two startup migrations.
+			grants := db.NamingStrategy.TableName("AuditReplayGrant")
+			for _, column := range []string{"target_channel_id", "target_channel_name", "model_override", "client_input_digest", "operator_id"} {
+				require.NoError(t, db.Exec("ALTER TABLE "+grants+" DROP COLUMN "+column).Error)
+			}
+			require.NoError(t, db.Table(grants).Create(map[string]any{"trace_id": int64(999), "mode": "client_pinned", "state": "completed", "token_digest": "legacy"}).Error)
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(&model.AuditReplayGrant{}))
+			}
+			var legacy model.AuditReplayGrant
+			require.NoError(t, db.Where("token_digest = ?", "legacy").First(&legacy).Error)
+			assert.Zero(t, legacy.TargetChannelId)
+			ch := model.Channel{Name: "target", Key: "fixture"}
+			require.NoError(t, db.Create(&ch).Error)
+			require.NoError(t, db.Create(&model.Ability{Group: "test", ChannelId: ch.Id, Model: "sample", Enabled: true}).Error)
+			options, err := model.ReplayTargetAbilities([]string{"test"}, ch.Id)
+			require.NoError(t, err)
+			require.Len(t, options, 1)
+			assert.Equal(t, "target", options[0].Name)
 			trace := &model.AuditTrace{RequestId: "history", Source: "relay", Status: "succeeded"}
 			require.NoError(t, model.CreateAuditTrace(trace))
 			for i, state := range []string{"prepared", "executing", "completed", "failed"} {

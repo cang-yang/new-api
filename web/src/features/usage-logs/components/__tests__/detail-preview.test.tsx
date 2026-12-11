@@ -129,7 +129,7 @@ function renderPreview(other: LogOtherData, isAdmin = true, type?: number) {
       </QueryClientProvider>
     </I18nextProvider>
   )
-  return screen.getByRole('button', { name: /./ })
+  return screen.getByTitle(i18n.t('Click to view full details'))
 }
 
 test('keeps log details open when the parent refreshes with unchanged data', async () => {

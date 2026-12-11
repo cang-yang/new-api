@@ -636,6 +636,9 @@ export type AuditReplayMode =
   | 'exact_upstream'
 
 export interface AuditReplayReceipt {
+  target_channel_id?: number
+  target_channel_name?: string
+  model_override?: string
   id: number
   attempt_id: number
   mode: AuditReplayMode
@@ -670,6 +673,9 @@ export interface AuditReplayPreview {
 }
 
 export interface AuditReplayResult {
+  target_channel_id?: number
+  target_channel_name?: string
+  model_override?: string
   id?: number
   mode?: AuditReplayMode
   attempt_id?: number

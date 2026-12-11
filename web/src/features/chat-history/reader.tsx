@@ -29,6 +29,7 @@ export function HistoryReader(props: {
   query: string
   parents: Map<string, string>
   onDetails: (id: string) => void
+  onReplay?: (turn: Turn) => void
   onPick: (id: string) => void
 }) {
   const { t, i18n } = useTranslation()
@@ -247,6 +248,15 @@ export function HistoryReader(props: {
                     >
                       {t('Request details')}
                     </Button>
+                    {props.onReplay && (
+                      <Button
+                        variant='ghost'
+                        size='sm'
+                        onClick={() => props.onReplay?.(turn)}
+                      >
+                        {t('Replay test')}
+                      </Button>
+                    )}
                   </footer>
                   {(!turn.inputComplete ||
                     !turn.complete ||

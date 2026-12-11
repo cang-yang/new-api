@@ -158,7 +158,7 @@ func AuditReplayHistory(c *gin.Context) {
 		return
 	}
 	var rows []model.AuditReplayGrant
-	if err := query.Select("id", "attempt_id", "mode", "state", "consumed_at", "response_status").Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
+	if err := query.Select("id", "attempt_id", "mode", "state", "consumed_at", "response_status", "target_channel_id", "target_channel_name", "model_override").Order("id DESC").Limit(50).Find(&rows).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}

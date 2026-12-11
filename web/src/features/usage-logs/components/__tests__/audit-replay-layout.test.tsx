@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -24,12 +25,14 @@ describe('audit replay dialog layout', () => {
     )
 
     render(
-      <AuditReplayDialog
-        open
-        onOpenChange={() => undefined}
-        requestId='request-1'
-        attemptId={7}
-      />
+      <QueryClientProvider client={new QueryClient()}>
+        <AuditReplayDialog
+          open
+          onOpenChange={() => undefined}
+          requestId='request-1'
+          attemptId={7}
+        />
+      </QueryClientProvider>
     )
 
     const dialog = await screen.findByRole('alertdialog')

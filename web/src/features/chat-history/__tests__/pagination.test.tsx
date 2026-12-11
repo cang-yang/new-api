@@ -17,6 +17,7 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import * as replayApi from '@/features/usage-logs/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import ChatHistory from '..'
@@ -45,12 +46,12 @@ function record(id: string, time: number, conversation?: string) {
   }
 }
 
-async function openHistory() {
+async function openHistory(role = 1) {
   vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
   vi.spyOn(historyApi, 'loadCapture').mockImplementation(async (id) =>
     record(id, 1)
   )
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'reader', role: 1 })
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'reader', role })
   const root = createRootRoute()
   const auth = createRoute({
     getParentRoute: () => root,
@@ -80,6 +81,34 @@ async function openHistory() {
 const latest = Array.from({ length: 16 }, (_, i) =>
   transcript(record(`Latest ${i}`, 100 + i, i === 0 ? 'thread' : undefined))
 )
+
+it('opens the sheet from the selected chat turn and closes back to the same reader without executing', async () => {
+  const id = '2026121123595900000000replay'
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [],
+    next: null,
+  })
+  vi.spyOn(historyApi, 'loadThreadContext').mockResolvedValue([])
+  vi.spyOn(replayApi, 'getReplayTargets').mockResolvedValue({
+    channels: [],
+    model: 'demo',
+    original_channel_id: 0,
+  })
+  vi.spyOn(replayApi, 'getReplayHistory').mockResolvedValue([])
+  const execute = vi.spyOn(replayApi, 'executeBodyAuditReplay')
+  await openHistory(10)
+  await userEvent.type(screen.getByRole('searchbox'), `${id}{Enter}`)
+  const action = await screen.findByRole('button', { name: 'Replay test' })
+  await userEvent.click(action)
+  const sheet = await screen.findByRole('dialog')
+  expect(
+    within(sheet).getByRole('link', { name: 'Open in new tab' })
+  ).toHaveAttribute('href', expect.stringContaining(`request=${id}`))
+  await userEvent.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(await screen.findByText(id, { selector: 'strong' })).toBeVisible()
+  expect(execute).not.toHaveBeenCalled()
+})
 
 it('opens a precise request ID even from an empty continuous conversation filter', async () => {
   vi.spyOn(historyApi, 'loadThreadContext').mockRejectedValue(

@@ -1,6 +1,7 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { render as rtlRender, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createElement } from 'react'
+import { createElement, type ReactElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 
@@ -20,14 +21,58 @@ const { executeReplay, previewReplay, readHistory, readRun } = vi.hoisted(
 )
 
 vi.mock('../../api', () => ({
+  getReplayTargets: async () => ({
+    channels: [
+      { id: 47, name: 'New B', accepts_original: true, models: ['demo'] },
+    ],
+    original_channel_id: 47,
+    model: 'demo',
+  }),
   executeBodyAuditReplay: executeReplay,
   getReplayHistory: readHistory,
   getReplayResult: readRun,
   getReplayCapture: async () => null,
   previewBodyAuditReplay: previewReplay,
 }))
+function render(element: ReactElement) {
+  return rtlRender(
+    <QueryClientProvider client={new QueryClient()}>
+      {element}
+    </QueryClientProvider>
+  )
+}
 
 describe('audit replay preview', () => {
+  test('a chat shortcut selects an explicit client target and never executes on open', async () => {
+    const before = executeReplay.mock.calls.length
+    previewReplay.mockResolvedValueOnce({
+      mode: 'client_pinned',
+      available: true,
+      confirmation_token: 'B',
+      expires_at: Date.now() + 60_000,
+    })
+    render(
+      <AuditReplayDialog
+        open
+        clientTest
+        requestId='turn-eight'
+        attemptId={0}
+        onOpenChange={() => {}}
+      />
+    )
+    await waitFor(() =>
+      expect(previewReplay).toHaveBeenCalledWith(
+        'turn-eight',
+        0,
+        'client_pinned',
+        { target_channel_id: 47, model_override: '' }
+      )
+    )
+    expect(
+      screen.queryByText('Resend captured upstream input')
+    ).not.toBeInTheDocument()
+    expect(executeReplay.mock.calls.length).toBe(before)
+  })
   test('reads a previous result without issuing an execution', async () => {
     readHistory.mockResolvedValueOnce([
       {

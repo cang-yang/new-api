@@ -71,6 +71,7 @@ it('keeps supplied context collapsed and shows a failed delivery as an error rat
     output: '{"error":{"message":"Request declined"}}',
   })
   const open = vi.fn()
+  const replay = vi.fn()
   render(
     <HistoryReader
       turns={[turn]}
@@ -78,10 +79,14 @@ it('keeps supplied context collapsed and shows a failed delivery as an error rat
       query=''
       parents={new Map()}
       onDetails={open}
+      onReplay={replay}
       onPick={() => {}}
     />
   )
   expect(screen.getByText('show the last receipt')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Replay test' }))
+  expect(replay).toHaveBeenCalledWith(turn)
+  expect(open).not.toHaveBeenCalled()
   expect(screen.getByText('Request declined')).toBeVisible()
   const prior = screen
     .getByText(/Context supplied by the client/)

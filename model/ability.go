@@ -30,6 +30,25 @@ type AbilityWithChannel struct {
 	ChannelType int `json:"channel_type"`
 }
 
+type ReplayTargetAbility struct {
+	Model     string
+	ChannelId int
+	Name      string
+}
+
+// Never load credentials or serialized presets for the target picker.
+func ReplayTargetAbilities(groups []string, channelID int) ([]ReplayTargetAbility, error) {
+	var rows []ReplayTargetAbility
+	q := DB.Table(DB.NamingStrategy.TableName("Ability") + " AS abilities").Select("abilities.model, abilities.channel_id, channels.name").
+		Joins("JOIN " + DB.NamingStrategy.TableName("Channel") + " AS channels ON channels.id = abilities.channel_id").
+		Where(map[string]any{"abilities.group": groups, "abilities.enabled": true, "channels.status": common.ChannelStatusEnabled})
+	if channelID > 0 {
+		q = q.Where("abilities.channel_id = ?", channelID)
+	}
+	err := q.Distinct().Order("abilities.channel_id, abilities.model").Find(&rows).Error
+	return rows, err
+}
+
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 	var abilities []AbilityWithChannel
 	err := DB.Table("abilities").

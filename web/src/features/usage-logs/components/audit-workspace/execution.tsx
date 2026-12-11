@@ -45,6 +45,7 @@ export function AuditExecution(props: { audit: BodyAudit }) {
   const [selectedId, setSelectedId] = useState(props.audit.attempts?.at(-1)?.id)
   const [part, setPart] = useState('overview')
   const [replayOpen, setReplayOpen] = useState(false)
+  const [testOpen, setTestOpen] = useState(false)
   const multiple = (props.audit.attempts?.length ?? 0) > 1
   const query = useQuery({
     queryKey: ['body-audit', props.audit.request_id, 'attempt-bodies'],
@@ -179,7 +180,10 @@ export function AuditExecution(props: { audit: BodyAudit }) {
           </SelectContent>
         </Select>
         <Button size='sm' variant='outline' onClick={() => setReplayOpen(true)}>
-          {t('Replay and compare')}
+          {t('Resend captured upstream input')}
+        </Button>
+        <Button size='sm' variant='outline' onClick={() => setTestOpen(true)}>
+          {t('Replay this client request')}
         </Button>
         <Select
           value={part}
@@ -247,6 +251,16 @@ export function AuditExecution(props: { audit: BodyAudit }) {
           requestId={props.audit.request_id}
           attemptId={selected.id}
           channelLabel={`${selected.channel_name} #${selected.channel_id} · ${selected.request_model} → ${selected.upstream_model}`}
+        />
+      )}
+      {testOpen && (
+        <AuditReplayDialog
+          clientTest
+          open
+          onOpenChange={setTestOpen}
+          requestId={props.audit.request_id}
+          attemptId={0}
+          preferredChannel={selected.channel_id}
         />
       )}
     </div>

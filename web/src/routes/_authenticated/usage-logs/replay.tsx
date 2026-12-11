@@ -13,6 +13,9 @@ export const Route = createFileRoute('/_authenticated/usage-logs/replay')({
   },
   validateSearch: z.object({
     request: z.string().min(1).max(128),
+    view: z.literal('client').optional(),
+    origin: z.enum(['chats', 'common']).optional(),
+    channel: z.coerce.number().int().positive().optional(),
     attempt: z.coerce.number().int().nonnegative().default(0),
     mode: z
       .enum(['client_level', 'client_pinned', 'exact_upstream'])
@@ -26,14 +29,25 @@ function ReplayPage() {
   const navigate = useNavigate()
   return (
     <AuditReplayDialog
-      key={`${search.request}:${search.attempt}:${search.mode}`}
+      key={`${search.request}:${search.attempt}:${search.mode}:${search.view}:${search.channel}`}
       standalone
+      clientTest={search.view === 'client'}
+      preferredChannel={search.channel}
       open
       requestId={search.request}
       attemptId={search.attempt}
       initialMode={search.mode}
       onOpenChange={(open) => {
-        if (!open) void navigate({ to: '/usage-logs' })
+        if (open) return
+        if (search.view === 'client') {
+          void navigate({
+            to: '/usage-logs/$section',
+            params: { section: search.origin ?? 'common' },
+            search: { requestId: search.request },
+          })
+        } else {
+          void navigate({ to: '/usage-logs' })
+        }
       }}
     />
   )

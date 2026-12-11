@@ -19,7 +19,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { AuditReplayDialog } from '@/features/usage-logs/components/dialogs/audit-replay-dialog'
 import { useMediaQuery } from '@/hooks'
+import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -53,6 +55,8 @@ const kinds = [
 export default function ChatHistory() {
   const { t } = useTranslation()
   const user = useAuthStore((s) => s.auth.user?.id)
+  const canReplay = useAuthStore((s) => (s.auth.user?.role ?? 0) >= ROLE.ADMIN)
+  const [replayTurn, setReplayTurn] = useState<Turn>()
   const cache = useQueryClient()
   const wide = useMediaQuery('(min-width: 768px)')
   const initial = route.useSearch().requestId ?? ''
@@ -746,6 +750,7 @@ export default function ChatHistory() {
                       active={active.id}
                       query={words}
                       onPick={pick}
+                      onReplay={canReplay ? setReplayTurn : undefined}
                       onDetails={(id) => {
                         setSelected(id)
                         setDetails(id)
@@ -758,6 +763,21 @@ export default function ChatHistory() {
             </section>
           </div>
         </div>
+        {canReplay && replayTurn && (
+          <AuditReplayDialog
+            key={replayTurn.id}
+            clientTest
+            origin='chats'
+            open
+            requestId={replayTurn.id}
+            attemptId={0}
+            channelLabel={replayTurn.model}
+            summary={prompt(replayTurn)}
+            onOpenChange={(open) => {
+              if (!open) setReplayTurn(undefined)
+            }}
+          />
+        )}
       </SectionPageLayout.Content>
     </SectionPageLayout>
   )
