@@ -23,7 +23,7 @@ vi.mock('../../api', () => ({
   executeBodyAuditReplay: executeReplay,
   getReplayHistory: readHistory,
   getReplayResult: readRun,
-  getBodyAudit: async () => null,
+  getReplayCapture: async () => null,
   previewBodyAuditReplay: previewReplay,
 }))
 

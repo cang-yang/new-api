@@ -23,6 +23,7 @@ import {
 } from '@/lib/server-error-message'
 
 import type { UsageLog } from './data/schema'
+import type { AuditCapture } from './lib/audit-workspace'
 import { buildQueryParams } from './lib/query-params'
 import { parseTaskArtifactsResponse } from './lib/task-artifacts'
 import type {
@@ -151,6 +152,19 @@ export async function getReplayHistory(
   )
   requireServerSuccess(res.data)
   return res.data.data.runs
+}
+
+export async function getReplayCapture(
+  id: string,
+  stage: string,
+  attempt?: number
+): Promise<AuditCapture | null> {
+  const res = await api.get(
+    `/api/log/body-audit/${encodeURIComponent(id)}/replay/capture`,
+    { params: { stage, attempt: attempt || undefined } }
+  )
+  requireServerSuccess(res.data)
+  return res.data.data ?? null
 }
 
 export async function getReplayResult(

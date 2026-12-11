@@ -756,7 +756,11 @@ var upgrader = websocket.Upgrader{
 }
 
 func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service.RetryParam) (*model.Channel, *types.NewAPIError) {
-	if info.ChannelMeta == nil {
+	diagnosticChannel := service.AuditReplayChannel(c)
+	if diagnosticChannel != 0 && (retryParam.GetRetry() != 0 || c.GetInt("channel_id") != diagnosticChannel) {
+		return nil, types.NewError(errors.New("selected replay channel changed"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+	}
+	if info.ChannelMeta == nil || diagnosticChannel != 0 {
 		autoBan := c.GetBool("auto_ban")
 		autoBanInt := 1
 		if !autoBan {

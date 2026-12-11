@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func replayChannelRevision(channel *model.Channel) string {
@@ -161,4 +163,62 @@ func AuditReplayHistory(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{"runs": rows})
+}
+
+// Fetch one stage instead of loading every prompt and reply for every attempt.
+// An attempt must belong to the named trace; never accept an arbitrary blob ID.
+func ReadAuditReplayCapture(c *gin.Context) {
+	trace, err := model.GetAuditTraceByRequestId(c.Param("request_id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	var blobID int64
+	stage := c.Query("stage")
+	switch stage {
+	case "original_request":
+		blobID = trace.OriginalRequestBlobId
+	case "client_response_body":
+		if trace.Source != "replay_exact_upstream" {
+			blobID = trace.ClientResponseBlobId
+		}
+	case "request_body", "response_body":
+		attemptID := trace.FinalAttemptId
+		if raw := c.Query("attempt"); raw != "" {
+			attemptID, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || attemptID <= 0 {
+				common.ApiErrorMsg(c, "Invalid replay ID")
+				return
+			}
+		}
+		if attemptID != 0 {
+			attempt, err := model.GetAuditAttemptById(attemptID)
+			if err != nil || attempt.TraceId != trace.Id {
+				common.ApiErrorMsg(c, "attempt_not_in_trace")
+				return
+			}
+			blobID = attempt.ResponseBlobId
+			if stage == "request_body" {
+				blobID = attempt.RequestBlobId
+			}
+		}
+	default:
+		common.ApiErrorMsg(c, "Invalid capture stage")
+		return
+	}
+	if blobID == 0 {
+		common.ApiSuccess(c, nil)
+		return
+	}
+	blob, err := model.GetAuditBlob(blobID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiSuccess(c, nil)
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	body, encoding := bodyAuditPayload(blob.Body)
+	common.ApiSuccess(c, gin.H{"body": body, "encoding": encoding, "size": blob.OriginalSize, "incomplete": !blob.Complete, "truncated": blob.Truncated, "contentType": blob.MediaType, "request": stage == "request_body" || stage == "original_request"})
 }

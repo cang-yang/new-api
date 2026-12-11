@@ -342,6 +342,7 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/body-audit/:request_id", middleware.AdminAuth(), controller.GetBodyAudit)
 		logRoute.POST("/body-audit/:request_id/replay/preview", middleware.AdminAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.PreviewAuditReplay)
 		logRoute.GET("/body-audit/:request_id/replay/history", middleware.AdminAuth(), middleware.DisableCache(), controller.AuditReplayHistory)
+		logRoute.GET("/body-audit/:request_id/replay/capture", middleware.AdminAuth(), middleware.DisableCache(), controller.ReadAuditReplayCapture)
 		logRoute.POST("/body-audit/:request_id/replay/execute", middleware.AdminAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), func(c *gin.Context) {
 			c.Set("audit_replay_engine", router)
 			controller.ExecuteAuditReplay(c)

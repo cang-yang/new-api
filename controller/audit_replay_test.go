@@ -509,6 +509,39 @@ func TestAuditReplaySeriesAndStreamBoundaries(t *testing.T) {
 	assert.True(t, replayStreamTerminal("text/event-stream", []byte("data: [DONE]\r\n\r\n")))
 }
 
+func TestAuditReplayReadOneStageWithoutLegacyLog(t *testing.T) {
+	setupAuditReplayControllerTest(t)
+	blob, err := model.CreateAuditBlob(&model.AuditBlob{CaptureStage: "client_request", MediaType: "application/json", Body: []byte(`{"input":"original"}`), Complete: true})
+	require.NoError(t, err)
+	trace := &model.AuditTrace{RequestId: "source", Source: "relay", Status: "succeeded", OriginalRequestBlobId: blob.Id}
+	require.NoError(t, model.CreateAuditTrace(trace))
+	other := &model.AuditAttempt{TraceId: trace.Id + 1, RequestBlobId: blob.Id}
+	require.NoError(t, model.CreateAuditAttempt(other))
+	get := func(url string) (bool, map[string]any) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, url, nil)
+		c.Params = gin.Params{{Key: "request_id", Value: trace.RequestId}}
+		ReadAuditReplayCapture(c)
+		var env struct {
+			Success bool
+			Data    map[string]any
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &env))
+		return env.Success, env.Data
+	}
+	ok, capture := get("/?stage=original_request")
+	require.True(t, ok)
+	assert.Equal(t, `{"input":"original"}`, capture["body"])
+	assert.Equal(t, true, capture["request"])
+	ok, capture = get("/?stage=client_response_body")
+	assert.True(t, ok)
+	assert.Nil(t, capture)
+	ok, capture = get("/?stage=request_body&attempt=" + strconv.FormatInt(other.Id, 10))
+	assert.False(t, ok)
+	assert.Empty(t, capture)
+}
+
 func TestAuditReplayHistoryDatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
