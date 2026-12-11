@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "Fichier de préréglage importé",
+    "Checking preset locally…": "Vérification locale du préréglage…",
+    "Preset check did not finish successfully.": "La vérification du préréglage n’a pas abouti.",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}} : script de {{actual}} octets, limite de {{limit}} octets.",
+    "Reply source needs confirmation before saving.": "Confirmez la source de réponse avant d’enregistrer.",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "L’approbation enregistrée diffère de ce fichier. Confirmez {{name}} pour conserver le format de réponse.",
+    "Confirm reply source": "Confirmer la source de réponse",
+    "Review the reply sources in the preset editor.": "Vérifiez les sources de réponse dans l’éditeur de préréglage.",
+    "Not used in this mode": "Non utilisé dans ce mode",
     "Yesterday": "Hier",
     "Client model used for rule matching": "Modèle demandé par le client (utilisé par la règle)",
     "Cannot verify model scope: this log does not identify the client model.": "Portée invérifiable : le modèle demandé par le client ne figure pas dans ce journal.",

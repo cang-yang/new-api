@@ -33,16 +33,16 @@ import type {
 import type { PriorityMove, PriorityOrder } from './lib/channel-priority-order'
 import type { InferenceStatus } from './lib/inference-status'
 import type { ParamOverrideSimulationResponse } from './lib/param-override-simulator'
-import {
-  worldbookBookSchema,
-  type WorldbookConfig,
-  type WorldbookPreviewResult,
-} from './lib/worldbook'
 import type {
   PluginCredentialSummary,
   PluginLoginInput,
   PluginLoginStep,
 } from './lib/plugin-login'
+import {
+  worldbookBookSchema,
+  type WorldbookConfig,
+  type WorldbookPreviewResult,
+} from './lib/worldbook'
 import type {
   AddChannelRequest,
   BatchDeleteParams,
@@ -166,6 +166,7 @@ export type PresetCapabilityReport = {
   reply_sources?: import('./lib/reply-adapter').ReplyContainer[]
   history_tools?: string[]
   probe_status?: string
+  reply_source_issue?: string
   capabilities: string[]
   warnings: string[]
   notices?: PresetCapabilityNotice[]
@@ -176,12 +177,17 @@ export type PresetCapabilityReport = {
 // actually execute for the current draft instead of guessing from the file.
 export async function inspectPresetCapability(
   sillyTavernPreset: unknown,
-  request?: unknown
+  request?: unknown,
+  signal?: AbortSignal
 ): Promise<PresetCapabilityReport> {
-  const response = await api.post('/api/channel/sillytavern/inspect', {
-    sillytavern_preset: sillyTavernPreset,
-    request,
-  })
+  const response = await api.post(
+    '/api/channel/sillytavern/inspect',
+    {
+      sillytavern_preset: sillyTavernPreset,
+      request,
+    },
+    { signal }
+  )
   return requireServerSuccess(response.data).data
 }
 

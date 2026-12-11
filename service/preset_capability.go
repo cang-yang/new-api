@@ -41,6 +41,7 @@ type PresetCapabilityReport struct {
 	Notices          []PresetCapabilityNotice `json:"notices"`
 	Entries          []PresetCapabilityEntry  `json:"entries"`
 	ProbeStatus      string                   `json:"probe_status"`
+	ReplySourceIssue string                   `json:"reply_source_issue,omitempty"`
 	ReplySources     []dto.ReplyContainer     `json:"reply_sources,omitempty"`
 	HistoryTools     []string                 `json:"history_tools,omitempty"`
 }
@@ -271,6 +272,13 @@ func ValidatePresetReplySources(config *dto.SillyTavernPresetConfig) error {
 	if err != nil {
 		return err
 	}
+	return report.validateConfiguredSources(config)
+}
+
+func (report *PresetCapabilityReport) validateConfiguredSources(config *dto.SillyTavernPresetConfig) error {
+	if config.ScriptRuntime == "" || config.ReplyAdapter == nil {
+		return nil
+	}
 	current := make([]string, 0, len(report.ToolNames))
 	for _, name := range report.ToolNames {
 		if !slices.Contains(report.HistoryTools, name) {
@@ -435,6 +443,11 @@ func buildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *d
 			Status:     status,
 			Detail:     detail,
 		})
+	}
+	if applicable {
+		if err := report.validateConfiguredSources(config); err != nil {
+			report.ReplySourceIssue = err.Error()
+		}
 	}
 	return report, nil
 }

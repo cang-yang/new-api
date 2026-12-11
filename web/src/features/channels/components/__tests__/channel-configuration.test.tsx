@@ -354,7 +354,10 @@ test.each([
     if (savedUrl) await user.type(address, savedUrl)
     await user.click(screen.getByRole('button', { name: 'Update Channel' }))
     await waitFor(() => expect(put).toHaveBeenCalled())
-    expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42, base_url: savedUrl })
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      id: 42,
+      base_url: savedUrl,
+    })
   }
 )
 
@@ -742,7 +745,9 @@ test('creating a migrated provider uses its plugin binding instead of the legacy
     .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness />)
-  const plugin = await screen.findByRole('option', { name: 'Sora Plugin sora' })
+  const plugin = await screen.findByRole('option', {
+    name: 'Sora Plugin sora',
+  })
   expect(
     screen.queryByRole('option', { name: 'Sora Built-in #55' })
   ).not.toBeInTheDocument()
@@ -980,7 +985,9 @@ test('plugin model shortcuts truncate long names and omit plugins without model 
   const row = screen.getByRole('group', { name: 'Plugin extensions' })
   expect(row).toHaveClass('flex-wrap')
   expect(screen.getByText(name)).toHaveClass('truncate', 'max-w-36')
-  const trigger = screen.getByRole('button', { name: `${name} Selected 0 / 1` })
+  const trigger = screen.getByRole('button', {
+    name: `${name} Selected 0 / 1`,
+  })
   expect(trigger).toHaveAttribute('title', name)
   expect(trigger).toHaveClass('min-w-0', 'max-w-full')
   expect(screen.getAllByRole('button')).toHaveLength(1)
@@ -1438,7 +1445,7 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
   await user.click(
     await screen.findByRole('button', { name: 'Only import preset' })
   )
-  await screen.findByText(/Preset ready/)
+  await screen.findByText(/Preset file imported/)
   await user.type(
     screen.getByRole('textbox', { name: 'Preset user name' }),
     '苍阳'
@@ -1452,10 +1459,14 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
     'test-model'
   )
   await user.click(
-    screen.getByRole('combobox', { name: 'SillyTavern prompt post-processing' })
+    screen.getByRole('combobox', {
+      name: 'SillyTavern prompt post-processing',
+    })
   )
   expect(
-    screen.getByRole('option', { name: 'Merge consecutive same-role messages' })
+    screen.getByRole('option', {
+      name: 'Merge consecutive same-role messages',
+    })
   ).toBeInTheDocument()
   expect(
     screen.getByRole('option', {
@@ -1474,7 +1485,9 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
     screen.getByRole('combobox', { name: 'SillyTavern reference source' })
   )
   await user.click(
-    screen.getByRole('option', { name: 'SillyTavern Custom OpenAI-compatible' })
+    screen.getByRole('option', {
+      name: 'SillyTavern Custom OpenAI-compatible',
+    })
   )
   await user.click(screen.getByRole('button', { name: 'Edit preset' }))
   expect(screen.getByRole('textbox', { name: 'Prompt content' })).toHaveValue(
@@ -1632,7 +1645,9 @@ test.each(['wrong extension', 'oversized JSON'])(
     if (invalidKind === 'oversized JSON') {
       Object.defineProperty(invalidFile, 'name', { value: 'large.json' })
       Object.defineProperty(invalidFile, 'type', { value: 'application/json' })
-      Object.defineProperty(invalidFile, 'size', { value: 6 * 1024 * 1024 + 1 })
+      Object.defineProperty(invalidFile, 'size', {
+        value: 6 * 1024 * 1024 + 1,
+      })
     }
     fireEvent.drop(
       screen.getByRole('button', { name: 'Replace preset JSON' }),
@@ -2021,7 +2036,10 @@ test.each(['stacked', 'inline'])(
     const put = vi
       .spyOn(api, 'put')
       .mockImplementation(async (_url, payload) => {
-        editingChannel = { ...editingChannel, ...(payload as Partial<Channel>) }
+        editingChannel = {
+          ...editingChannel,
+          ...(payload as Partial<Channel>),
+        }
         return { data: { success: true } }
       })
     const user = userEvent.setup()
@@ -4396,7 +4414,9 @@ test('a plugin channel edits the settings its plugin declares, shows its key for
     .mockResolvedValue({ data: { success: true } })
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
-  const settings = await screen.findByRole('group', { name: 'Plugin settings' })
+  const settings = await screen.findByRole('group', {
+    name: 'Plugin settings',
+  })
   const address = within(settings).getByRole('textbox', {
     name: 'Upload address',
   })

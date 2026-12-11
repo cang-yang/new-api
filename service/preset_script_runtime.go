@@ -19,6 +19,10 @@ import (
 // Only immutable compiled code may eventually be cached, never a loaded realm.
 const maxPresetScriptSource = 128 << 10
 
+// SPreset hooks are already embedded in a bounded preset document. Downloaded
+// Tavern modules have a separate per-file and graph budget.
+const maxPresetHookBytes = 512 << 10
+
 var presetScriptSlots = make(chan struct{}, 2)
 
 // Only these host-defined fields may leave the isolated VM. Exception messages,
@@ -27,11 +31,18 @@ type presetScriptFailure struct {
 	Kind         string `json:"kind"`
 	Hook         string `json:"hook,omitempty"`
 	Reason       string `json:"reason,omitempty"`
+	SourceBytes  int    `json:"source_bytes,omitempty"`
 	ModuleLine   int    `json:"module_line,omitempty"`
 	ModuleColumn int    `json:"module_column,omitempty"`
 }
 
 func (e *presetScriptFailure) Error() string {
+	switch e.Reason {
+	case "source_size":
+		return fmt.Sprintf("preset hook source is %d bytes; maximum is %d bytes", e.SourceBytes, maxPresetHookBytes)
+	case "empty_source":
+		return "enabled preset hook has no script"
+	}
 	if e.Reason == "metadata_limit" {
 		return "preset request metadata exceeded its request-scoped limit"
 	}
@@ -73,10 +84,18 @@ func runPresetScript(source string, input any, target any, deadline time.Time) e
 }
 
 func runPresetScriptWithHost(source string, input any, target any, deadline time.Time, host *presetDataHost) error {
-	source = strings.TrimRight(strings.TrimSpace(source), "; \r\n\t")
-	if source == "" || len(source) > maxPresetScriptSource {
-		return fmt.Errorf("preset script requires 1 to %d bytes of source", maxPresetScriptSource)
+	return runWrappedPresetHook(source, "", "", input, target, deadline, host)
+}
+
+func runWrappedPresetHook(source, prefix, suffix string, input any, target any, deadline time.Time, host *presetDataHost) error {
+	if len(source) > maxPresetHookBytes {
+		return &presetScriptFailure{Kind: "SourceLimit", Reason: "source_size", SourceBytes: len(source)}
 	}
+	source = strings.TrimRight(strings.TrimSpace(source), "; \r\n\t")
+	if source == "" {
+		return &presetScriptFailure{Kind: "EmptyScript", Reason: "empty_source"}
+	}
+	source = prefix + source + suffix
 	budget := 300 * time.Millisecond
 	if !deadline.IsZero() {
 		budget = min(budget, time.Until(deadline))

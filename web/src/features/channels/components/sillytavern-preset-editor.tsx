@@ -28,6 +28,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 
+import { hasSPreset, presetRecord } from '../lib/preset-script-preparation'
 import { validReplyAdapter } from '../lib/reply-adapter'
 import {
   editPresetConfigEntry,
@@ -37,6 +38,7 @@ import {
 } from '../lib/sillytavern-editor'
 import { PresetEntryFields } from './preset-entry-fields'
 import { PresetEntryList } from './preset-entry-list'
+import { PresetImportCheck } from './preset-import-check'
 import { PresetRegexSettings } from './preset-regex-settings'
 import { PresetScriptSettings } from './preset-script-settings'
 import { SillyTavernMacroEditor } from './sillytavern-macro-editor'
@@ -114,7 +116,7 @@ export function SillyTavernPresetEditor(props: Props) {
             {displayName}
           </p>
           <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
-            <span>{t('Preset ready')}</span>
+            <span>{t('Preset file imported')}</span>
             <span aria-hidden='true'>·</span>
             <span>
               {t('{{enabled}} of {{total}} entries enabled', {
@@ -162,6 +164,41 @@ export function SillyTavernPresetEditor(props: Props) {
           {t('Edit preset')}
         </Button>
       </div>
+      {parsed?.config.script_runtime ? (
+        <PresetImportCheck
+          key={props.value}
+          config={parsed.config}
+          disabled={props.disabled}
+          onChange={props.onChange}
+        />
+      ) : parsed &&
+        !Object.hasOwn(parsed.config, 'script_runtime') &&
+        hasSPreset(parsed.config) &&
+        !presetRecord(parsed.config.tool_text).enabled ? (
+        <div className='space-y-2 rounded-lg border p-3 text-sm'>
+          <p>
+            {t(
+              'Choose how this preset handles messages and replies. Only run extras from authors you trust.'
+            )}
+          </p>
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            disabled={props.disabled}
+            onClick={() =>
+              props.onChange(
+                JSON.stringify({
+                  ...parsed.config,
+                  script_runtime: 'spreset-v1',
+                })
+              )
+            }
+          >
+            {t('Use preset settings (SPreset)')}
+          </Button>
+        </div>
+      ) : null}
       <Dialog
         open={open}
         onOpenChange={(next, details) => {

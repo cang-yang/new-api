@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "プリセットファイルを読み込みました",
+    "Checking preset locally…": "プリセットをローカルで確認しています…",
+    "Preset check did not finish successfully.": "プリセットの確認が正常に完了しませんでした。",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}}：スクリプトは {{actual}} バイト、上限は {{limit}} バイトです。",
+    "Reply source needs confirmation before saving.": "保存前に応答元を確認してください。",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "保存済みの承認はこのファイルと一致しません。応答形式を維持するには {{name}} を確認してください。",
+    "Confirm reply source": "応答元を確認",
+    "Review the reply sources in the preset editor.": "プリセットエディターで応答元を確認してください。",
+    "Not used in this mode": "このモードでは使用しません",
     "Yesterday": "昨日",
     "Client model used for rule matching": "ルールの照合に使うクライアントモデル",
     "Cannot verify model scope: this log does not identify the client model.": "クライアントモデルが記録されていないため、ルールの対象か確認できません。",

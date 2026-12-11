@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "Файл пресета загружен",
+    "Checking preset locally…": "Локальная проверка пресета…",
+    "Preset check did not finish successfully.": "Не удалось завершить проверку пресета.",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}}: размер скрипта {{actual}} байт, предел {{limit}} байт.",
+    "Reply source needs confirmation before saving.": "Перед сохранением подтвердите источник ответа.",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "Сохранённое подтверждение не соответствует файлу. Подтвердите {{name}}, чтобы сохранить формат ответа.",
+    "Confirm reply source": "Подтвердить источник ответа",
+    "Review the reply sources in the preset editor.": "Проверьте источники ответа в редакторе пресета.",
+    "Not used in this mode": "Не используется в этом режиме",
     "Yesterday": "Вчера",
     "Client model used for rule matching": "Модель клиента для проверки правила",
     "Cannot verify model scope: this log does not identify the client model.": "Нельзя проверить область правила: в журнале нет имени модели клиента.",

@@ -75,7 +75,7 @@ func applyPresetChatSquash(settings presetChatSquash, request *dto.GeneralOpenAI
 		}
 		if settings.PostScriptEnabled {
 			if err := runPresetScript(settings.PostScript, value, &value, deadline); err != nil {
-				return fmt.Errorf("ChatSquash post-script: %w", err)
+				return presetScriptHookError("ChatSquash post-script", err)
 			}
 		}
 		output = append(output, dto.Message{Role: role, Content: value})

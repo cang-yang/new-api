@@ -449,13 +449,18 @@ export function PresetScriptSettings(props: Props) {
                 </span>
                 <Badge
                   variant={
-                    script.status === 'failed' ? 'destructive' : 'secondary'
+                    tavernEnabled && script.status === 'failed'
+                      ? 'destructive'
+                      : 'secondary'
                   }
                 >
                   {script.status === 'prepared' && t('Files checked')}
                   {script.status === 'disabled' && t('Disabled by author')}
                   {script.status === 'manual' && t('Not checked')}
-                  {script.status === 'failed' && t('Check failed')}
+                  {script.status === 'failed' &&
+                    (tavernEnabled
+                      ? t('Check failed')
+                      : t('Not used in this mode'))}
                 </Badge>
                 {script.issues.map((issue) => (
                   <p

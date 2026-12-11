@@ -2,10 +2,16 @@ package service
 
 import (
 	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -110,6 +116,7 @@ func TestPresetCapabilityDiscoveryDoesNotApproveOrRejectStaleReplySource(t *test
 	report, err := BuildPresetCapabilityReport(config, request)
 	require.NoError(t, err)
 	require.Len(t, report.ReplySources, 1)
+	require.Contains(t, report.ReplySourceIssue, "reply source has changed")
 	assert.Equal(t, "new_reply", report.ReplySources[0].Name)
 	assert.NotEmpty(t, report.ReplySources[0].SourceFingerprint)
 	assert.Equal(t, "old_reply", config.ReplyAdapter.Containers[0].Name)
@@ -145,6 +152,9 @@ func TestPresetCapabilitySourceApprovalTracksCodeNotRequestGeneratedSchema(t *te
 	require.Equal(t, source.SourceFingerprint, other.ReplySources[0].SourceFingerprint)
 	require.NotEqual(t, source.LegacySourceFingerprint, other.ReplySources[0].LegacySourceFingerprint)
 	config.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{source}}
+	config.ScriptModules = map[string]string{}
+	config.EntryOverrides = map[string]bool{}
+	config.MacroValues = map[string]string{}
 	_, _, err = CompileSillyTavernPreset(config, second, SillyTavernContext{})
 	require.NoError(t, err, "changing dynamic descriptions must not revoke approval")
 
@@ -165,6 +175,67 @@ func TestPresetCapabilitySourceApprovalTracksCodeNotRequestGeneratedSchema(t *te
 	changed.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{source}}
 	_, _, err = CompileSillyTavernPreset(changed, first, SillyTavernContext{})
 	require.ErrorContains(t, err, "reply source has changed")
+}
+
+func TestPresetCapabilityHookSourceBudget(t *testing.T) {
+	var out string
+	code := `return "ok";`
+	source := strings.Repeat(" ", maxPresetHookBytes-len(code)) + code
+	require.NoError(t, runWrappedPresetHook(source, "()=>{", "}", nil, &out, time.Time{}, nil))
+	require.Equal(t, "ok", out)
+	err := runWrappedPresetHook(source+"界", "()=>{", "}", nil, &out, time.Time{}, nil)
+	err = newResponseStageError(FailureStageScript, presetScriptHookError("ToolBindings", err))
+	require.ErrorContains(t, err, "ToolBindings: preset hook source is 524291 bytes; maximum is 524288 bytes")
+}
+
+// Optional operator fixture: exercise an actual export without checking private
+// preset content into the repository or sending it to any model.
+func TestPresetCapabilityExportRoundTrip(t *testing.T) {
+	file := os.Getenv("NEW_API_TEST_EXPORTED_PRESET")
+	if file == "" {
+		t.Skip("set NEW_API_TEST_EXPORTED_PRESET to test a single-source SPreset export")
+	}
+	raw, err := os.ReadFile(file)
+	require.NoError(t, err)
+	var cfg dto.SillyTavernPresetConfig
+	require.NoError(t, common.Unmarshal(raw, &cfg))
+	report, err := BuildPresetCapabilityReport(&cfg, nil)
+	require.NoError(t, err)
+	require.Len(t, report.ReplySources, 1)
+	require.NotNil(t, cfg.ReplyAdapter)
+	require.Len(t, cfg.ReplyAdapter.Containers, 1)
+	old, current := &cfg.ReplyAdapter.Containers[0], report.ReplySources[0]
+	require.Equal(t, old.Name, current.Name)
+	require.Equal(t, old.SourcePromptID, current.SourcePromptID)
+	require.Equal(t, old.Formatter, current.Formatter)
+	require.Equal(t, old.OutputKind, current.OutputKind)
+	old.SourceFingerprint, old.SourceFingerprintVersion = current.SourceFingerprint, current.SourceFingerprintVersion
+	require.NoError(t, ValidatePresetReplySources(&cfg))
+	saved, err := common.DeepCopy(&cfg)
+	require.NoError(t, err)
+	request := &dto.GeneralOpenAIRequest{Model: "test-model", Messages: []dto.Message{{Role: "user", Content: "Reply with the word library."}}}
+	compiled, trace, err := CompileSillyTavernPreset(saved, request, SillyTavernContext{})
+	require.NoError(t, err)
+	require.NotNil(t, trace.ScriptResponse)
+	require.True(t, trace.ScriptResponse.requestHookExecuted)
+	_, exists := findToolByName(compiled.Tools, current.Name)
+	require.True(t, exists)
+	requirements, err := SnapshotClientRequirements(request)
+	require.NoError(t, err)
+	require.NoError(t, SealClientRequirements(requirements, compiled, nil, trace.ScriptResponse))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Set(ClientRequirementsKey, requirements)
+	AttachPresetScriptResponse(ctx, trace)
+	writer := BeginResponseTextFilterWithPreset(ctx, nil, saved, request.Model)
+	require.NotNil(t, writer)
+	body, err := common.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "finish_reason": "tool_calls", "message": map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{"type": "function", "id": "fixture_call", "function": map[string]string{"name": current.Name, "arguments": `{"content":"library","game_content":"library"}`}}}}}}})
+	require.NoError(t, err)
+	result, err := writer.processResponse(body, false)
+	require.NoError(t, err)
+	choices, err := responseChoices(result, false)
+	require.NoError(t, err)
+	require.Contains(t, choices["0"].text.String(), "library")
+	require.Empty(t, choices["0"].tools)
 }
 
 func TestBuildPresetCapabilityReportCacheReturnsIndependentCopies(t *testing.T) {

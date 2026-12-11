@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "Preset file imported",
+    "Checking preset locally…": "Checking preset locally…",
+    "Preset check did not finish successfully.": "Preset check did not finish successfully.",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.",
+    "Reply source needs confirmation before saving.": "Reply source needs confirmation before saving.",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.",
+    "Confirm reply source": "Confirm reply source",
+    "Review the reply sources in the preset editor.": "Review the reply sources in the preset editor.",
+    "Not used in this mode": "Not used in this mode",
     "Yesterday": "Yesterday",
     "Client model used for rule matching": "Client model used for rule matching",
     "Cannot verify model scope: this log does not identify the client model.": "Cannot verify model scope: this log does not identify the client model.",

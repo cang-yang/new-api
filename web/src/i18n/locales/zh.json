@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "已读入预设文件",
+    "Checking preset locally…": "正在网关本地检查预设，不会调用模型…",
+    "Preset check did not finish successfully.": "预设检查未通过或未完成，请查看原因。",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}}：脚本为 {{actual}} 字节，上限为 {{limit}} 字节。",
+    "Reply source needs confirmation before saving.": "保存前需要确认回复来源。",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "原先确认的版本与当前文件不一致。确认继续使用 {{name}}，不会改变回复格式。",
+    "Confirm reply source": "确认使用此回复来源",
+    "Review the reply sources in the preset editor.": "请打开预设编辑器，在「脚本兼容」中核对回复来源。",
+    "Not used in this mode": "当前模式不使用此文件",
     "Yesterday": "昨天",
     "Client model used for rule matching": "客户端模型（用于规则匹配）",
     "Cannot verify model scope: this log does not identify the client model.": "无法验证模型范围：这条日志没有记录客户端请求的模型名。上游模型名不能代替客户端模型名。",

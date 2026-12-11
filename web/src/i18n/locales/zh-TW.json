@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "已讀入預設檔案",
+    "Checking preset locally…": "正在閘道本機檢查預設，不會呼叫模型…",
+    "Preset check did not finish successfully.": "預設檢查未通過或未完成，請查看原因。",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}}：指令碼為 {{actual}} 位元組，上限為 {{limit}} 位元組。",
+    "Reply source needs confirmation before saving.": "儲存前需確認回覆來源。",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "原先確認的版本與目前檔案不一致。確認繼續使用 {{name}}，不會改變回覆格式。",
+    "Confirm reply source": "確認使用此回覆來源",
+    "Review the reply sources in the preset editor.": "請在預設編輯器中核對回覆來源。",
+    "Not used in this mode": "此模式不使用此檔案",
     "Yesterday": "昨天",
     "Client model used for rule matching": "用戶端模型（用於規則比對）",
     "Cannot verify model scope: this log does not identify the client model.": "無法驗證模型範圍：這筆記錄沒有用戶端請求的模型名稱。",

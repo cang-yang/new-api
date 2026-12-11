@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Preset file imported": "Đã nhập tệp cấu hình",
+    "Checking preset locally…": "Đang kiểm tra cấu hình cục bộ…",
+    "Preset check did not finish successfully.": "Chưa hoàn tất kiểm tra cấu hình.",
+    "{{hook}}: script size {{actual}} bytes, limit {{limit}} bytes.": "{{hook}}: tập lệnh có {{actual}} byte, giới hạn {{limit}} byte.",
+    "Reply source needs confirmation before saving.": "Hãy xác nhận nguồn phản hồi trước khi lưu.",
+    "The saved approval differs from this file. Confirm {{name}} to keep the same reply format.": "Xác nhận đã lưu khác với tệp này. Xác nhận {{name}} để giữ nguyên định dạng phản hồi.",
+    "Confirm reply source": "Xác nhận nguồn phản hồi",
+    "Review the reply sources in the preset editor.": "Kiểm tra nguồn phản hồi trong trình chỉnh sửa cấu hình.",
+    "Not used in this mode": "Không dùng trong chế độ này",
     "Yesterday": "Hôm qua",
     "Client model used for rule matching": "Mô hình máy khách dùng để đối chiếu quy tắc",
     "Cannot verify model scope: this log does not identify the client model.": "Không thể kiểm tra phạm vi: nhật ký không có tên mô hình do máy khách yêu cầu.",

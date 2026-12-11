@@ -32,6 +32,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { api } from '@/lib/api'
 
 import { applyScriptPreparation } from '../../lib/preset-script-preparation'
+import { PresetImportCheck } from '../preset-import-check'
 import { PresetScriptSettings } from '../preset-script-settings'
 import { SillyTavernPresetEditor } from '../sillytavern-preset-editor'
 
@@ -47,6 +48,45 @@ async function chooseSelectOption(
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+})
+
+test('import check explicitly renews only the stale approval, preserving the original delivery settings', async () => {
+  const old = {
+    name: 'reply',
+    output_kind: 'text',
+    formatter: true,
+    source_prompt_id: 'source',
+    source_fingerprint_version: 2,
+    source_fingerprint: 'a'.repeat(64),
+  }
+  const config = {
+    reply_adapter: { version: 2, require_container: true, containers: [old] },
+    entry_overrides: { menu: false },
+  }
+  const newHash = 'b'.repeat(64)
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        reply_source_issue: 'changed',
+        reply_sources: [{ ...old, source_fingerprint: newHash }],
+      },
+    },
+  })
+  const change = vi.fn()
+  render(<PresetImportCheck config={config} onChange={change} />)
+  const confirm = await screen.findByRole('button', {
+    name: 'Confirm reply source',
+  })
+  expect(change).not.toHaveBeenCalled()
+  await userEvent.click(confirm)
+  expect(JSON.parse(change.mock.calls[0][0])).toEqual({
+    ...config,
+    reply_adapter: {
+      ...config.reply_adapter,
+      containers: [{ ...old, source_fingerprint: newHash }],
+    },
+  })
 })
 
 test('preparation issues display readable explanations and safely handle unknown codes', () => {
@@ -445,13 +485,17 @@ test('module imports validate input and cannot overwrite a newer channel draft',
   const input = screen.getByLabelText('Import module bundle', {
     selector: 'input',
   })
-  const invalid = new File(['[]'], 'invalid.json', { type: 'application/json' })
+  const invalid = new File(['[]'], 'invalid.json', {
+    type: 'application/json',
+  })
   Object.defineProperty(invalid, 'text', { value: async () => '[]' })
   await user.upload(input, invalid)
   expect(await screen.findByText(/^Invalid module bundle/)).toBeVisible()
   expect(onChange).not.toHaveBeenCalled()
   let resolveRead!: (value: string) => void
-  const pending = new File(['{}'], 'modules.json', { type: 'application/json' })
+  const pending = new File(['{}'], 'modules.json', {
+    type: 'application/json',
+  })
   Object.defineProperty(pending, 'text', {
     value: () =>
       new Promise<string>((resolve) => {
@@ -704,7 +748,9 @@ test('entry switches override the selected order without altering imported prese
     screen.getByRole('button', { name: 'Restore entry switches' })
   )
   expect(
-    screen.getByRole('switch', { name: 'Enable preset entry Main instruction' })
+    screen.getByRole('switch', {
+      name: 'Enable preset entry Main instruction',
+    })
   ).toHaveAttribute('aria-checked', 'true')
 })
 
@@ -795,7 +841,9 @@ test('editing entries preserves saved regex opt-out and unknown configuration', 
   )
   await user.click(screen.getByRole('button', { name: 'Edit preset' }))
   await user.click(
-    screen.getByRole('switch', { name: 'Enable preset entry Main instruction' })
+    screen.getByRole('switch', {
+      name: 'Enable preset entry Main instruction',
+    })
   )
   await user.click(screen.getByRole('button', { name: 'Apply to channel' }))
   const saved = JSON.parse(

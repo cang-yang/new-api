@@ -174,7 +174,7 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 			continue
 		}
 		var definition dto.FunctionRequest
-		if err := runPresetScriptWithHost("() => {\n"+binding.Code+"\n}", nil, &definition, deadline, host); err != nil {
+		if err := runWrappedPresetHook(binding.Code, "() => {\n", "\n}", nil, &definition, deadline, host); err != nil {
 			return nil, nil, presetScriptHookError("ToolBindings", err)
 		}
 		for _, tool := range request.Tools {
@@ -247,8 +247,20 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		source.LegacySourceFingerprint = hex.EncodeToString(sum[:])
 		// Approve the implementation and pinned dependencies, not the generated
 		// schema: its descriptions/enums may legitimately depend on this request.
+		// The configuration exporter omits empty maps. An import, a cache hit
+		// and a reload after saving must identify the same implementation.
+		modules, overrides, macros := config.ScriptModules, config.EntryOverrides, config.MacroValues
+		if len(modules) == 0 {
+			modules = nil
+		}
+		if len(overrides) == 0 {
+			overrides = nil
+		}
+		if len(macros) == 0 {
+			macros = nil
+		}
 		data, err = common.Marshal([]any{"reply-source-v2", source.SourcePromptID, source.Name,
-			source.OutputKind, settings, config.ScriptModules, config.EntryOverrides, config.MacroValues, config.DefaultOutput})
+			source.OutputKind, settings, modules, overrides, macros, config.DefaultOutput})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -576,14 +588,14 @@ func applyPresetRequestScriptWithHost(script string, request *dto.GeneralOpenAIR
 		return err
 	}
 	var after map[string]json.RawMessage
-	source := strings.TrimRight(strings.TrimSpace(script), "; \r\n\t")
-	source = "input => { if (input.client) freezePresetDataView(input.client); if (input.preset) freezePresetDataView(input.preset); const result = (" + source + ")(input); const requestResult = value => value === undefined ? input.request : value; return result && typeof result.then === 'function' ? Promise.resolve(result).then(requestResult) : requestResult(result); }"
+	const prefix = "input => { if (input.client) freezePresetDataView(input.client); if (input.preset) freezePresetDataView(input.preset); const result = ("
+	const suffix = ")(input); const requestResult = value => value === undefined ? input.request : value; return result && typeof result.then === 'function' ? Promise.resolve(result).then(requestResult) : requestResult(result); }"
 	var client, preset json.RawMessage
 	if host != nil {
 		client = host.Client
 		preset = host.Settings
 	}
-	err = runPresetScriptWithHost(source, map[string]any{
+	err = runWrappedPresetHook(script, prefix, suffix, map[string]any{
 		"request": json.RawMessage(encoded), "model": request.Model,
 		"client": client,
 		"preset": preset,

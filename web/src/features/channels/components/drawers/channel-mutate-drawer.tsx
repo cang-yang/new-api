@@ -206,6 +206,7 @@ import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
   applyScriptPreparation,
   discoverPresetScripts,
+  hasSPreset,
   preparePresetScripts,
 } from '../../lib/preset-script-preparation'
 import {
@@ -713,7 +714,11 @@ export function ChannelMutateDrawer({
         previousValue || '',
         file.name
       )
-      if (discoverPresetScripts(config).some((script) => script.enabled)) {
+      if (
+        (config.script_runtime === 'tavern-v1' ||
+          (!Object.hasOwn(config, 'script_runtime') && !hasSPreset(config))) &&
+        discoverPresetScripts(config).some((script) => script.enabled)
+      ) {
         setPreparingPreset(true)
         const controller = new AbortController()
         presetPreparationAbort.current = controller
