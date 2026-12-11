@@ -17,7 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { api, getFreshAuthHeaders, type ApiRequestConfig } from '@/lib/api'
-import { createServerError, requireServerSuccess } from '@/lib/server-error-message'
+import {
+  createServerError,
+  requireServerSuccess,
+} from '@/lib/server-error-message'
 
 import type { UsageLog } from './data/schema'
 import { buildQueryParams } from './lib/query-params'
@@ -25,6 +28,7 @@ import { parseTaskArtifactsResponse } from './lib/task-artifacts'
 import type {
   AuditReplayMode,
   AuditReplayPreview,
+  AuditReplayReceipt,
   AuditReplayResult,
   BodyAudit,
   GetLogsParams,
@@ -130,12 +134,35 @@ export async function executeBodyAuditReplay(
 ): Promise<AuditReplayResult> {
   const res = await api.post(
     `/api/log/body-audit/${encodeURIComponent(requestId)}/replay/execute`,
-    { confirmation_token: confirmationToken }
+    { confirmation_token: confirmationToken },
+    { timeout: 135000 }
   )
   if (!res.data?.success || !res.data?.data) {
     throw new Error(res.data?.message || 'Failed to execute replay')
   }
   return res.data.data as AuditReplayResult
+}
+
+export async function getReplayHistory(
+  requestId: string
+): Promise<AuditReplayReceipt[]> {
+  const res = await api.get(
+    `/api/log/body-audit/${encodeURIComponent(requestId)}/replay/history`
+  )
+  requireServerSuccess(res.data)
+  return res.data.data.runs
+}
+
+export async function getReplayResult(
+  requestId: string,
+  run: number
+): Promise<AuditReplayResult> {
+  const res = await api.get(
+    `/api/log/body-audit/${encodeURIComponent(requestId)}/replay/history`,
+    { params: { run } }
+  )
+  requireServerSuccess(res.data)
+  return res.data.data
 }
 
 /**

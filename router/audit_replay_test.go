@@ -14,6 +14,11 @@ func TestAuditReplayRoutesRequireAdminAuthentication(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
 	SetApiRouter(engine)
+	for _, path := range []string{"/api/log/body-audit/req-1/replay/history", "/api/log/body-audit/req-1/replay/history?run=1"} {
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	}
 
 	for _, requestPath := range []string{
 		"/api/log/body-audit/req-1/replay/preview",

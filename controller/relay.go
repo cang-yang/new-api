@@ -230,7 +230,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}
 	contentRetry := false
-	retryParam.ContentCircuit = service.NewContentCircuit(contentRules, relayInfo.OriginModelName, relayInfo.RequestId)
+	if service.AuditReplayChannel(c) == 0 {
+		retryParam.ContentCircuit = service.NewContentCircuit(contentRules, relayInfo.OriginModelName, relayInfo.RequestId)
+	}
 	defer retryParam.ContentCircuit.Release(c)
 	var activeAttempt *service.ContentAttempt
 	defer func() { activeAttempt.Close() }()

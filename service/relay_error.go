@@ -83,6 +83,10 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if err == nil {
 		return
 	}
+	if AuditReplayChannel(c) != 0 {
+		RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
+		return
+	}
 	upstreamURLs := common.UpstreamAddresses(c)
 	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
 	clientGone := isClientGoneChannelError(c, err)

@@ -7,7 +7,7 @@ the Free Software Foundation, either version 3 of the License, or
 (at your option) any later version.
 */
 import { AlertTriangle, Loader2, RotateCcw } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -24,13 +24,20 @@ import {
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 
-import { executeBodyAuditReplay, previewBodyAuditReplay } from '../../api'
+import {
+  executeBodyAuditReplay,
+  previewBodyAuditReplay,
+  getReplayHistory,
+  getReplayResult,
+} from '../../api'
 import { summarizeReplayBody } from '../../lib/audit-replay'
 import type {
   AuditReplayMode,
   AuditReplayPreview,
+  AuditReplayReceipt,
   AuditReplayResult,
 } from '../../types'
+import { ReplayComparison } from './replay-comparison'
 
 function readableReason(reason?: string): string {
   return reason || 'unknown_reason'
@@ -73,10 +80,13 @@ export function ReplayPreviewDetails(props: { preview: AuditReplayPreview }) {
     <div className='min-w-0 space-y-3 text-xs'>
       <div className='grid min-w-0 gap-1 rounded-md border p-3 font-mono'>
         <span>{props.preview.method || 'POST'}</span>
-        <span className='text-muted-foreground break-all'>
-          {props.preview.historical_target || '—'}
-        </span>
-        <span className='break-all'>→ {props.preview.target || '—'}</span>
+        {props.preview.historical_target &&
+          props.preview.historical_target !== props.preview.target && (
+            <span className='text-muted-foreground break-all'>
+              {props.preview.historical_target}
+            </span>
+          )}
+        <span className='break-all'>{props.preview.target || '—'}</span>
       </div>
       {(props.preview.differences?.length ?? 0) > 0 && (
         <div>
@@ -122,7 +132,8 @@ function ResultPanel(props: { result: AuditReplayResult }) {
     <div className='space-y-2 rounded-md border p-3 text-xs'>
       <div className='flex flex-wrap gap-x-4 gap-y-1 font-mono'>
         <span>
-          {t('State')}: {props.result.state}
+          {t('State')}: {t(props.result.state)}{' '}
+          {props.result.id && `· #${props.result.id}`}
         </span>
         <span>HTTP {props.result.response_status || '—'}</span>
       </div>
@@ -140,19 +151,8 @@ function ResultPanel(props: { result: AuditReplayResult }) {
         </div>
       )}
       {props.result.error && (
-        <div className='text-destructive break-words'>{props.result.error}</div>
-      )}
-      {props.result.response_body && (
-        <div>
-          <div className='mb-1 font-medium'>{t('Replay response summary')}</div>
-          <pre className='bg-muted/35 max-h-40 max-w-full overflow-auto rounded-md border p-2 font-mono text-[11px] break-words whitespace-pre-wrap'>
-            {summarizeReplayBody(props.result.response_body)}
-          </pre>
-          {props.result.response_truncated && (
-            <div className='mt-1 text-amber-700 dark:text-amber-300'>
-              {t('Replay response was truncated during capture')}
-            </div>
-          )}
+        <div className='text-destructive break-words'>
+          {t(props.result.error)}
         </div>
       )}
     </div>
@@ -164,13 +164,26 @@ export function AuditReplayDialog(props: {
   onOpenChange: (open: boolean) => void
   requestId: string
   attemptId: number
+  initialMode?: AuditReplayMode
+  channelLabel?: string
+  standalone?: boolean
 }) {
   const { t } = useTranslation()
-  const [previews, setPreviews] = useState<
-    Partial<Record<AuditReplayMode, AuditReplayPreview>>
-  >({})
-  const [selectedMode, setSelectedMode] =
-    useState<AuditReplayMode>('exact_upstream')
+  const [selected, setSelected] = useState<AuditReplayPreview>()
+  const [selectedMode, setSelectedMode] = useState<AuditReplayMode>(
+    props.initialMode ?? 'exact_upstream'
+  )
+  const [revision, setRevision] = useState(0)
+  const [historyRevision, setHistoryRevision] = useState(0)
+  const [history, setHistory] = useState<AuditReplayReceipt[]>([])
+  const [historyError, setHistoryError] = useState('')
+  const [baseline, setBaseline] = useState<AuditReplayResult>()
+  const [count, setCount] = useState(1)
+  const [progress, setProgress] = useState(0)
+  const locked = useRef(false)
+  const stop = useRef(false)
+  const generation = useRef(0)
+  const readGeneration = useRef(0)
   const [loading, setLoading] = useState(false)
   const [executing, setExecuting] = useState(false)
   const [error, setError] = useState('')
@@ -179,40 +192,69 @@ export function AuditReplayDialog(props: {
 
   useEffect(() => {
     if (!props.open) return
-    let active = true
+    const epoch = ++generation.current
     setLoading(true)
     setError('')
-    setResult(null)
-    setPreviews({})
+    setSelected(undefined)
+    void previewBodyAuditReplay(props.requestId, props.attemptId, selectedMode)
+      .then((p) => {
+        if (generation.current === epoch) setSelected(p)
+      })
+      .catch((e) => {
+        if (generation.current === epoch) setError(requestErrorMessage(e))
+      })
+      .finally(() => {
+        if (generation.current === epoch) setLoading(false)
+      })
+    return () => {
+      generation.current = epoch + 1
+      readGeneration.current = -epoch
+      stop.current = true
+    }
+  }, [props.attemptId, props.open, props.requestId, selectedMode, revision])
+  useEffect(() => {
+    if (!props.open) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
     const load = async () => {
       try {
-        const entries = await Promise.all(
-          (['exact_upstream', 'client_level'] as const).map(
-            async (mode) =>
-              [
-                mode,
-                await previewBodyAuditReplay(
-                  props.requestId,
-                  props.attemptId,
-                  mode
-                ),
-              ] as const
-          )
-        )
-        if (active) setPreviews(Object.fromEntries(entries))
-      } catch (reason) {
+        const rows = await getReplayHistory(props.requestId)
         if (active) {
-          setError(requestErrorMessage(reason))
+          setHistory(rows)
+          setHistoryError('')
+          if (
+            rows.some(
+              (r) =>
+                r.state === 'executing' && Date.now() - r.consumed_at < 150000
+            )
+          ) {
+            timer = setTimeout(load, 3000)
+          }
         }
-      } finally {
-        if (active) setLoading(false)
+      } catch (e) {
+        if (active) setHistoryError(requestErrorMessage(e))
       }
     }
     void load()
     return () => {
       active = false
+      clearTimeout(timer)
     }
-  }, [props.attemptId, props.open, props.requestId])
+  }, [props.open, props.requestId, historyRevision])
+  const read = async (id: number, asBaseline = false) => {
+    const version = ++readGeneration.current
+    try {
+      const item = await getReplayResult(props.requestId, id)
+      if (readGeneration.current !== version) return
+      if (asBaseline) setBaseline(item)
+      else {
+        setResult(item)
+        setBaseline(undefined)
+      }
+    } catch (e) {
+      if (readGeneration.current === version) setError(requestErrorMessage(e))
+    }
+  }
 
   useEffect(() => {
     if (!props.open) return
@@ -221,27 +263,77 @@ export function AuditReplayDialog(props: {
     return () => window.clearInterval(timer)
   }, [props.open])
 
-  const selected = previews[selectedMode]
   const expiresInSeconds = selected?.expires_at
     ? Math.max(0, Math.floor((selected.expires_at - now) / 1000))
     : null
   const expired = expiresInSeconds === 0
 
   const execute = async () => {
-    if (!selected?.confirmation_token || expired) return
+    if (locked.current || !selected?.confirmation_token || expired) return
+    locked.current = true
+    stop.current = false
+    const epoch = generation.current
+    const times = selected.repeatable ? count : 1
     setExecuting(true)
     setError('')
+    setBaseline(undefined)
     try {
-      setResult(
-        await executeBodyAuditReplay(
+      for (let i = 0; i < times; i++) {
+        if (stop.current || epoch !== generation.current) break
+        setProgress(i + 1)
+        const preview =
+          i === 0
+            ? selected
+            : await previewBodyAuditReplay(
+                props.requestId,
+                props.attemptId,
+                selectedMode
+              )
+        if (stop.current || epoch !== generation.current) break
+        if (
+          !preview.confirmation_token ||
+          !preview.available ||
+          (i > 0 &&
+            (!preview.repeatable ||
+              preview.body_digest !== selected.body_digest ||
+              preview.channel_revision !== selected.channel_revision ||
+              preview.target !== selected.target))
+        ) {
+          throw new Error(
+            t(
+              'Replay configuration changed. Refresh the preview before continuing.'
+            )
+          )
+        }
+        const item = await executeBodyAuditReplay(
           props.requestId,
-          selected.confirmation_token
+          preview.confirmation_token
         )
-      )
+        if (epoch !== generation.current) break
+        setResult({
+          ...item,
+          mode: item.mode ?? selectedMode,
+          attempt_id: item.attempt_id ?? props.attemptId,
+        })
+        setHistoryRevision((n) => n + 1)
+        if (
+          item.state !== 'completed' ||
+          item.response_complete === false ||
+          item.response_truncated
+        ) {
+          break
+        }
+      }
     } catch (reason) {
-      setError(requestErrorMessage(reason))
+      if (epoch === generation.current) {
+        setError(
+          `${requestErrorMessage(reason)} · ${t('Check run history before sending again.')}`
+        )
+      }
     } finally {
+      locked.current = false
       setExecuting(false)
+      setHistoryRevision((n) => n + 1)
     }
   }
 
@@ -259,16 +351,26 @@ export function AuditReplayDialog(props: {
 
   return (
     <AlertDialog open={props.open} onOpenChange={props.onOpenChange}>
-      <AlertDialogContent className='flex max-h-[min(88dvh,760px)] w-[calc(100vw-1.5rem)] !max-w-[56rem] grid-rows-none flex-col gap-0 overflow-hidden !p-0 sm:w-[min(56rem,calc(100vw-3rem))]'>
+      <AlertDialogContent className='flex max-h-[94dvh] w-[calc(100vw-1.5rem)] !max-w-[88rem] grid-rows-none flex-col gap-0 overflow-hidden !p-0'>
         <AlertDialogHeader className='shrink-0 grid-cols-[2.5rem_minmax(0,1fr)] place-items-start px-4 pt-4 pb-3 text-left sm:px-6 sm:pt-6'>
           <AlertDialogMedia className='row-span-2 mb-0'>
             <RotateCcw aria-hidden='true' />
           </AlertDialogMedia>
           <AlertDialogTitle className='col-start-2'>
-            {t('Replay upstream attempt')}
+            {t('Replay and compare')}
           </AlertDialogTitle>
           <AlertDialogDescription className='col-start-2'>
-            {t('Preview the exact operation before sending a real request')}
+            {props.requestId} {props.channelLabel && ` · ${props.channelLabel}`}
+            {!props.standalone && (
+              <a
+                className='ml-2 underline'
+                target='_blank'
+                rel='noreferrer'
+                href={`/usage-logs/replay?${new URLSearchParams({ request: props.requestId, attempt: String(props.attemptId), mode: selectedMode })}`}
+              >
+                {t('Open in new tab')}
+              </a>
+            )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <div
@@ -276,21 +378,71 @@ export function AuditReplayDialog(props: {
           className='min-h-0 min-w-0 flex-1 space-y-4 overflow-x-hidden overflow-y-auto px-4 pb-4 sm:px-6'
         >
           <div className='flex flex-wrap gap-2'>
-            {(['exact_upstream', 'client_level'] as const).map((mode) => (
-              <Button
-                key={mode}
-                type='button'
-                size='sm'
-                variant={selectedMode === mode ? 'default' : 'outline'}
-                onClick={() => setSelectedMode(mode)}
-              >
-                {t(
-                  mode === 'exact_upstream' ? 'Exact upstream' : 'Client level'
-                )}
-              </Button>
-            ))}
+            {(['exact_upstream', 'client_pinned', 'client_level'] as const).map(
+              (mode) => (
+                <Button
+                  key={mode}
+                  type='button'
+                  size='sm'
+                  variant={
+                    (result?.mode ?? selectedMode) === mode
+                      ? 'default'
+                      : 'outline'
+                  }
+                  aria-pressed={(result?.mode ?? selectedMode) === mode}
+                  disabled={executing}
+                  onClick={() => {
+                    setSelectedMode(mode)
+                    setSelected(undefined)
+                    setResult(null)
+                    setBaseline(undefined)
+                    setCount(1)
+                    setRevision((n) => n + 1)
+                  }}
+                >
+                  {
+                    {
+                      exact_upstream: t('Resend captured upstream input'),
+                      client_pinned: t('Test current preset on this channel'),
+                      client_level: t('Replay using live routing'),
+                    }[mode]
+                  }
+                </Button>
+              )
+            )}
           </div>
-          {previewContent}
+          <p className='text-muted-foreground text-sm'>
+            {
+              {
+                exact_upstream: t(
+                  'Same upstream body; no preset processing. Provider charges may apply.'
+                ),
+                client_pinned: t(
+                  'Original client input, current preset, selected channel only. Normal token charges apply.'
+                ),
+                client_level: t(
+                  'Original client input and current routing. May switch channels, affect cooldowns and incur charges.'
+                ),
+              }[result?.mode ?? selectedMode]
+            }
+          </p>
+          {!result && previewContent}
+          {selected?.repeatable && !result && (
+            <div className='flex gap-2'>
+              {[1, 3].map((n) => (
+                <Button
+                  size='sm'
+                  key={n}
+                  disabled={executing}
+                  aria-pressed={n === count}
+                  variant={n === count ? 'secondary' : 'outline'}
+                  onClick={() => setCount(n)}
+                >
+                  {t('Run {{count}} time(s)', { count: n })}
+                </Button>
+              ))}
+            </div>
+          )}
           {selected?.available && expiresInSeconds != null && !result && (
             <div
               className={cn(
@@ -299,17 +451,127 @@ export function AuditReplayDialog(props: {
               )}
             >
               {expired
-                ? t('Confirmation expired; close and preview again')
+                ? t('Confirmation expired')
                 : t('One-time confirmation expires in {{seconds}} seconds', {
                     seconds: expiresInSeconds,
                   })}
             </div>
           )}
-          {result && <ResultPanel result={result} />}
+          {result && (
+            <>
+              <ResultPanel result={result} />
+              <ReplayComparison
+                key={result.id ?? result.replay_request_id}
+                requestId={props.requestId}
+                result={result}
+                baseline={baseline}
+              />
+            </>
+          )}
+          <details
+            className='rounded-lg border p-3'
+            open={result ? undefined : true}
+          >
+            <summary className='cursor-pointer text-sm font-medium'>
+              {t('Recent replay runs')} · {history.length}
+            </summary>
+            <Button
+              size='sm'
+              variant='link'
+              onClick={() => setHistoryRevision((n) => n + 1)}
+            >
+              {t('Refresh history')}
+            </Button>
+            {historyError && <p role='alert'>{historyError}</p>}
+            {history.map((r) => (
+              <div
+                key={r.id}
+                className='flex flex-wrap items-center gap-2 border-t py-1 text-xs'
+              >
+                <Button
+                  size='sm'
+                  variant='ghost'
+                  disabled={executing}
+                  onClick={() => void read(r.id)}
+                >
+                  #{r.id} ·{' '}
+                  {
+                    {
+                      exact_upstream: t('Resend captured upstream input'),
+                      client_pinned: t('Test current preset on this channel'),
+                      client_level: t('Replay using live routing'),
+                    }[r.mode]
+                  }
+                </Button>
+                <span>
+                  {r.state === 'executing' &&
+                  Date.now() - r.consumed_at > 150000
+                    ? t('Outcome unknown')
+                    : t(r.state)}{' '}
+                  · HTTP {r.response_status || '—'}
+                </span>
+                {result &&
+                  result.id !== r.id &&
+                  (r.mode === 'exact_upstream') ===
+                    (result.mode === 'exact_upstream') &&
+                  r.state !== 'executing' && (
+                    <Button
+                      disabled={executing}
+                      size='sm'
+                      variant='link'
+                      onClick={() => void read(r.id, true)}
+                    >
+                      {t('Use as baseline')}
+                    </Button>
+                  )}
+              </div>
+            ))}
+            {baseline && (
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => setBaseline(undefined)}
+              >
+                {t('Compare with original record')}
+              </Button>
+            )}
+          </details>
+          {executing && (
+            <p role='status'>
+              {t('Running {{current}} of {{total}}', {
+                current: progress,
+                total: selected?.repeatable ? count : 1,
+              })}
+            </p>
+          )}
           {error && <div className='text-destructive text-xs'>{error}</div>}
         </div>
         <AlertDialogFooter className='mx-0 mb-0 shrink-0 flex-wrap rounded-b-xl border-t p-3 sm:p-4'>
           <AlertDialogCancel>{t('Close')}</AlertDialogCancel>
+          {executing && count > 1 && (
+            <Button
+              onClick={() => {
+                stop.current = true
+              }}
+              variant='outline'
+            >
+              {t('Stop remaining runs')}
+            </Button>
+          )}
+          {!executing && (result || expired || error) && (
+            <Button
+              variant='outline'
+              onClick={() => {
+                if (result?.mode) setSelectedMode(result.mode)
+                setResult(null)
+                setBaseline(undefined)
+                setSelected(undefined)
+                setRevision((n) => n + 1)
+              }}
+            >
+              {t('Prepare another replay')}
+            </Button>
+          )}
           {!result && (
             <AlertDialogAction
               variant='destructive'
@@ -322,7 +584,9 @@ export function AuditReplayDialog(props: {
               onClick={execute}
             >
               {executing && <Loader2 className='size-4 animate-spin' />}
-              {t('Confirm and send real upstream request')}
+              {count === 3 && selected?.repeatable
+                ? t('Confirm and send up to 3 paid requests')
+                : t('Confirm and send real upstream request')}
             </AlertDialogAction>
           )}
         </AlertDialogFooter>

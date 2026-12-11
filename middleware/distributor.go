@@ -99,6 +99,30 @@ func Distribute() func(c *gin.Context) {
 		}
 		if pinned || shouldSelectChannel {
 			usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+			if id := service.AuditReplayChannel(c); id > 0 {
+				// Never reuse privileged token-pin semantics to skip the model or
+				// group access checks. Scope the already authenticated request.
+				groups := []string{usingGroup}
+				if usingGroup == "auto" {
+					groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+				}
+				allowed := false
+				for _, group := range groups {
+					if model.IsChannelEnabledForGroupModel(group, modelRequest.Model, id) {
+						allowed = true
+						if usingGroup == "auto" {
+							common.SetContextKey(c, constant.ContextKeyAutoGroup, group)
+						}
+						break
+					}
+				}
+				if original, exists, _ := constraints.ResolvedPin(); !allowed || exists && original.ChannelId != id {
+					abortWithOpenAiMessage(c, http.StatusForbidden, "Selected replay channel is unavailable for this model and group")
+					return
+				}
+				constraints.AddPin(taskdto.ChannelPin{ChannelId: id, Source: "audit_replay", RetryMode: taskdto.PinRetrySingleAttempt})
+				pinned = true
+			}
 			var selectErr *service.ChannelSelectError
 			if value, exists := c.Get(contextKeyTaskPluginEndpointSelection); exists && !pinned {
 				if selected, ok := value.(taskPluginEndpointSelection); ok && selected.Model == modelRequest.Model && selected.Channel != nil && selected.Channel.Status == common.ChannelStatusEnabled {
@@ -131,9 +155,12 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); setupErr != nil && service.AuditReplayChannel(c) > 0 {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "Selected replay channel configuration could not be loaded")
+			return
+		}
 		c.Next()
-		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
+		if service.AuditReplayChannel(c) == 0 && channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
 		}
 	}

@@ -179,7 +179,7 @@ export function AuditExecution(props: { audit: BodyAudit }) {
           </SelectContent>
         </Select>
         <Button size='sm' variant='outline' onClick={() => setReplayOpen(true)}>
-          {t('Replay selected attempt')}
+          {t('Replay and compare')}
         </Button>
         <Select
           value={part}
@@ -240,12 +240,15 @@ export function AuditExecution(props: { audit: BodyAudit }) {
             emptyMessage={emptyMessage}
           />
         )}
-      <AuditReplayDialog
-        open={replayOpen}
-        onOpenChange={setReplayOpen}
-        requestId={props.audit.request_id}
-        attemptId={selected.id}
-      />
+      {replayOpen && (
+        <AuditReplayDialog
+          open={replayOpen}
+          onOpenChange={setReplayOpen}
+          requestId={props.audit.request_id}
+          attemptId={selected.id}
+          channelLabel={`${selected.channel_name} #${selected.channel_id} · ${selected.request_model} → ${selected.upstream_model}`}
+        />
+      )}
     </div>
   )
 }

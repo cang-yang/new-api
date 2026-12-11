@@ -630,7 +630,19 @@ export interface AuditConfigSnapshot {
   canonical_json: Record<string, unknown>
 }
 
-export type AuditReplayMode = 'client_level' | 'exact_upstream'
+export type AuditReplayMode =
+  | 'client_level'
+  | 'client_pinned'
+  | 'exact_upstream'
+
+export interface AuditReplayReceipt {
+  id: number
+  attempt_id: number
+  mode: AuditReplayMode
+  state: string
+  consumed_at: number
+  response_status: number
+}
 
 export interface AuditReplayDifference {
   path: string
@@ -653,9 +665,14 @@ export interface AuditReplayPreview {
   risks?: string[]
   confirmation_token?: string
   expires_at?: number
+  repeatable?: boolean
+  channel_revision?: string
 }
 
 export interface AuditReplayResult {
+  id?: number
+  mode?: AuditReplayMode
+  attempt_id?: number
   state: string
   replay_trace_id: number
   replay_request_id?: string
@@ -663,6 +680,8 @@ export interface AuditReplayResult {
   response_body?: string
   response_body_encoding?: 'utf-8' | 'base64'
   response_truncated?: boolean
+  response_complete?: boolean
+  response_content_type?: string
   idempotent_replay: boolean
   error?: string
 }

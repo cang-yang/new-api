@@ -341,7 +341,11 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.PATCH("/error-incidents/:fingerprint/resolved", middleware.AdminAuth(), controller.SetErrorIncidentResolved)
 		logRoute.GET("/body-audit/:request_id", middleware.AdminAuth(), controller.GetBodyAudit)
 		logRoute.POST("/body-audit/:request_id/replay/preview", middleware.AdminAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.PreviewAuditReplay)
-		logRoute.POST("/body-audit/:request_id/replay/execute", middleware.AdminAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), controller.ExecuteAuditReplay)
+		logRoute.GET("/body-audit/:request_id/replay/history", middleware.AdminAuth(), middleware.DisableCache(), controller.AuditReplayHistory)
+		logRoute.POST("/body-audit/:request_id/replay/execute", middleware.AdminAuth(), middleware.CriticalRateLimit(), middleware.DisableCache(), func(c *gin.Context) {
+			c.Set("audit_replay_engine", router)
+			controller.ExecuteAuditReplay(c)
+		})
 		logRoute.GET("/self/stat", middleware.UserAuth(), controller.GetLogsSelfStat)
 		logRoute.GET("/channel_affinity_usage_cache", middleware.AdminAuth(), controller.GetChannelAffinityUsageCacheStats)
 		logRoute.GET("/search", middleware.AdminAuth(), controller.SearchAllLogs)

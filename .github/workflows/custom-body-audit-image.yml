@@ -91,6 +91,7 @@ jobs:
         run: |
           go test ./model -run '^TestChannelAdaptationLifecycle$' -count=1 -v
           go test ./controller -run '^TestRelayFailureBodyAudit$' -count=1 -v
+          go test ./controller -run '^TestAuditReplayHistoryDatabases$' -count=1 -v
           docker exec "${{ job.services.mysql.id }}" mysql -uroot -padaptation-test-only -e 'CREATE DATABASE history_acceptance'
           docker exec "${{ job.services.postgres.id }}" createdb -U postgres history_acceptance
           HISTORY_TEST_MYSQL_DSN="${TEST_MYSQL_DSN/\/adaptation_test/\/history_acceptance}" HISTORY_TEST_POSTGRES_DSN="${TEST_POSTGRES_DSN/dbname=adaptation_test/dbname=history_acceptance}" go test ./controller -run '^TestHistoryCatalogDatabases$' -count=1 -v

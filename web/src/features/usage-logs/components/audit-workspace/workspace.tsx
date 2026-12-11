@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
 import {
   Select,
   SelectContent,
@@ -34,6 +35,7 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import type { AuditCapture } from '../../lib/audit-workspace'
 import type { BodyAudit } from '../../types'
+import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
 import { AuditExecution } from './execution'
 import { AuditPayload } from './payload'
 import { AuditResponse } from './response'
@@ -44,6 +46,7 @@ export function AuditWorkspace(props: {
 }) {
   const { t } = useTranslation()
   const [source, setSource] = useState('result')
+  const [replay, setReplay] = useState(false)
   const audit = props.audit
   const canEditRules = useAuthStore(
     (s) => s.auth.user?.role === ROLE.SUPER_ADMIN
@@ -147,6 +150,11 @@ export function AuditWorkspace(props: {
           </SelectContent>
         </Select>
         <div className='ml-auto shrink-0'>
+          {source !== 'execution' && (
+            <Button variant='outline' size='sm' onClick={() => setReplay(true)}>
+              {t('Replay and compare')}
+            </Button>
+          )}
           {canEditRules && source === 'result' && (
             <a
               className='mr-2 text-sm underline'
@@ -169,6 +177,21 @@ export function AuditWorkspace(props: {
             )}
         </div>
       </div>
+      {replay && (
+        <AuditReplayDialog
+          open
+          onOpenChange={setReplay}
+          requestId={audit.request_id}
+          attemptId={audit.trace?.final_attempt_id ?? 0}
+          initialMode={
+            audit.trace?.final_attempt_id ? 'client_pinned' : 'client_level'
+          }
+          channelLabel={
+            audit.attempts?.find((a) => a.id === audit.trace?.final_attempt_id)
+              ?.channel_name
+          }
+        />
+      )}
       <TabsContent
         value={source}
         className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'

@@ -9,6 +9,7 @@ const { previewReplay } = vi.hoisted(() => ({
 
 vi.mock('../../api', () => ({
   executeBodyAuditReplay: vi.fn(),
+  getReplayHistory: async () => [],
   previewBodyAuditReplay: previewReplay,
 }))
 
@@ -32,7 +33,7 @@ describe('audit replay dialog layout', () => {
     )
 
     const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveClass('!max-w-[56rem]')
+    expect(dialog).toHaveClass('!max-w-[88rem]')
     expect(dialog).toHaveClass('overflow-hidden')
     expect(dialog).not.toHaveClass('overflow-y-auto')
     expect(

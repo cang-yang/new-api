@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 
@@ -18,7 +21,10 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func setupAuditReplayControllerTest(t *testing.T) {
@@ -112,7 +118,7 @@ func TestClientLevelReplayReentersLoopbackWithCurrentTokenAndIsIdempotent(t *tes
 	generated, err := model.GetAuditTraceByRequestId("req-client-generated")
 	require.NoError(t, err)
 	assert.Equal(t, sourceTrace.Id, generated.ReplayOfTraceId)
-	assert.Equal(t, "replay_client_level", generated.Source)
+	assert.Equal(t, "audit_replay_client_level", generated.Source)
 }
 
 func TestReplayableAIPathAllowsProviderPrefixesWithoutBroadeningToLookalikes(t *testing.T) {
@@ -458,4 +464,100 @@ func TestReadAuditReplayResponsePreservesObservedSizeWhenTruncated(t *testing.T)
 	assert.Equal(t, "1234", string(stored))
 	assert.Equal(t, int64(5), observedSize)
 	assert.True(t, truncated)
+}
+
+func TestAuditReplayDiagnosticRunsDistributorWithoutFallback(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	setupAuditReplayControllerTest(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.Ability{}, &model.ChannelAdaptationVersion{}))
+	old := common.MemoryCacheEnabled
+	common.MemoryCacheEnabled = true
+	t.Cleanup(func() { common.MemoryCacheEnabled = old })
+	base := "https://upstream.invalid"
+	ch := model.Channel{Type: constant.ChannelTypeOpenAI, Name: "pinned", Key: "test", BaseURL: &base, Group: "default", Models: "demo"}
+	require.NoError(t, model.DB.Create(&ch).Error)
+	require.NoError(t, model.DB.Create(&model.Ability{Group: "default", Model: "demo", ChannelId: ch.Id, Enabled: true}).Error)
+	model.InitChannelCache()
+	for _, tc := range []struct {
+		group, model string
+		limit        bool
+		status       int
+	}{{"default", "demo", false, 200}, {"other", "demo", false, 403}, {"default", "not-available", false, 403}, {"default", "demo", true, 403}} {
+		engine := gin.New()
+		engine.POST("/v1/chat/completions", func(c *gin.Context) {
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.limit)
+			middleware.Distribute()(c)
+		}, func(c *gin.Context) {
+			assert.Equal(t, ch.Id, c.GetInt("channel_id"))
+			assert.True(t, service.GetChannelConstraints(c).SuppressesRetry())
+			c.String(200, "pinned")
+		})
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"`+tc.model+`","messages":[]}`))
+		req.Header.Set("Content-Type", "application/json")
+		res := dispatchPinnedAuditReplay(engine, req, ch.Id)
+		assert.Equal(t, tc.status, res.StatusCode)
+		res.Body.Close()
+	}
+}
+
+func TestAuditReplaySeriesAndStreamBoundaries(t *testing.T) {
+	assert.True(t, replayAllowsSeries("/v1/chat/completions", []byte(`{"model":"m","tools":[{"type":"function"}]}`)))
+	assert.False(t, replayAllowsSeries("/v1/chat/completions", []byte(`{"tools":[{"type":"computer_use"}]}`)))
+	assert.False(t, replayAllowsSeries("/v1/responses", []byte(`{"model":"m"}`)))
+	assert.False(t, replayStreamTerminal("text/event-stream", []byte(": ping\n\ndata: {\"text\":\"[DONE]\"}\n\n")))
+	assert.True(t, replayStreamTerminal("text/event-stream", []byte("data: [DONE]\r\n\r\n")))
+}
+
+func TestAuditReplayHistoryDatabases(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var d gorm.Dialector = sqlite.Open(":memory:")
+			if dialect != "sqlite" {
+				dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+				if dsn == "" {
+					t.Skip("dedicated CI database not configured")
+				}
+				if dialect == "mysql" {
+					d = mysql.Open(dsn)
+				} else {
+					d = postgres.Open(dsn)
+				}
+			}
+			db, e := gorm.Open(d, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "replay_history_test_"}})
+			require.NoError(t, e)
+			pool, e := db.DB()
+			require.NoError(t, e)
+			pool.SetMaxOpenConns(1)
+			defer pool.Close()
+			old := model.DB
+			model.DB = db
+			defer func() { model.DB = old }()
+			for _, v := range []any{&model.AuditTrace{}, &model.AuditReplayGrant{}} {
+				require.False(t, db.Migrator().HasTable(v))
+				require.NoError(t, db.AutoMigrate(v))
+				defer db.Migrator().DropTable(v)
+			}
+			versionQuery := "select version()"
+			if dialect == "sqlite" {
+				versionQuery = "select sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
+			t.Log(dialect, version)
+			trace := &model.AuditTrace{RequestId: "history", Source: "relay", Status: "succeeded"}
+			require.NoError(t, model.CreateAuditTrace(trace))
+			for i, state := range []string{"prepared", "executing", "completed", "failed"} {
+				traceID := trace.Id
+				if state == "failed" {
+					traceID++
+				}
+				require.NoError(t, model.CreateAuditReplayGrant(&model.AuditReplayGrant{TraceId: traceID, Mode: "exact_upstream", TokenDigest: "hidden" + strconv.Itoa(i), State: state}))
+			}
+			rows := callAuditReplayHandler(t, AuditReplayHistory, trace.RequestId, "")["runs"].([]any)
+			require.Len(t, rows, 2)
+			assert.Equal(t, "completed", rows[0].(map[string]any)["state"])
+			assert.NotContains(t, rows[0], "TokenDigest")
+		})
+	}
 }
