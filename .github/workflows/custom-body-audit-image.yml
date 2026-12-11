@@ -72,6 +72,7 @@ jobs:
           git diff --exit-code -- go.mod go.sum
           go test ./pkg/contentpolicy -count=1
           go test ./controller -run '^TestPersonalChatHistory' -count=1
+          go test ./controller -run '^TestHistory(Evidence|Graph|Catalog)' -count=1
           go test ./controller -run 'BodyAudit|ChannelTestStoresBodyAudit|AuditTrace|RequestLab|SimulateParamOverride|ShouldRetry|AuditReplay|FingerprintChannelError|ErrorIncident|ChannelRegexPreview|Worldbook|AdaptationRetry|SelectedChannelResponseRegex|ChannelRejectsUnavailableReplySourceBeforeSaving' -count=1
           go test ./model -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AuditReplay|ErrorIncident' -count=1
           go test ./service -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AppendStreamStatus|ValidateRequestSpendLimit|PreConsumeBillingRejects|AttemptConfigSnapshot|ResponseTextFilter|PreviewTextRegex|TextRegex|PresetRegex|SendTextRegex|SillyTavern|TavernRuntime|Worldbook|PresetCapability|CapabilityModel|Adaptation|Relay|PresetAudit|PresetDataHost|PresetGeneratedHistory' -count=1
@@ -90,6 +91,9 @@ jobs:
         run: |
           go test ./model -run '^TestChannelAdaptationLifecycle$' -count=1 -v
           go test ./controller -run '^TestRelayFailureBodyAudit$' -count=1 -v
+          docker exec "${{ job.services.mysql.id }}" mysql -uroot -padaptation-test-only -e 'CREATE DATABASE history_acceptance'
+          docker exec "${{ job.services.postgres.id }}" createdb -U postgres history_acceptance
+          HISTORY_TEST_MYSQL_DSN="${TEST_MYSQL_DSN/\/adaptation_test/\/history_acceptance}" HISTORY_TEST_POSTGRES_DSN="${TEST_POSTGRES_DSN/dbname=adaptation_test/dbname=history_acceptance}" go test ./controller -run '^TestHistoryCatalogDatabases$' -count=1 -v
 
       - name: Set up Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

@@ -16,6 +16,7 @@ type Props = {
   more: boolean
   canScan: boolean
   pending: boolean
+  indexing?: boolean
   fetching: boolean
   failed: boolean
   load: () => void
@@ -87,7 +88,7 @@ export function HistoryList(props: Props) {
         }
       />
     )
-  } else if (props.count === 0) {
+  } else if (props.count === 0 && !props.indexing) {
     footer = (
       <EmptyState
         title={

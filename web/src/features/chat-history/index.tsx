@@ -1,5 +1,6 @@
 import {
   useInfiniteQuery,
+  useMutation,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
@@ -21,13 +22,14 @@ import {
 import { useMediaQuery } from '@/hooks'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { loadCapture, loadHistory } from './api'
+import { loadCapture, loadHistory, setHistoryParent } from './api'
 import { bounds, emptyFilters, matchesTurn } from './filter-values'
 import { HistoryFilterBar } from './filters'
 import { HistoryList } from './history-list'
 import { HistoryReader } from './reader'
 import {
   groupTurns,
+  hasPriorContext,
   turnKind,
   prompt,
   transcript,
@@ -64,17 +66,59 @@ export default function ChatHistory() {
   // Large selections still work without exceeding the query-string budget.
   const keys = filters.keys.length <= 200 ? filters.keys.join(',') : ''
   const [revision, refresh] = useState(0)
+  let view: 'requests' | 'threads' | 'grouped' = 'grouped'
+  if (mode === 'requests') view = 'requests'
+  else if (
+    kind === 'Continuous chats' &&
+    !submitted &&
+    filters.keys.length <= 200 &&
+    filters.models.length <= 200 &&
+    filters.groups.length <= 200 &&
+    encodeURIComponent(JSON.stringify([filters.models, filters.groups]))
+      .length < 3500
+  ) {
+    view = 'threads'
+  }
   const history = useInfiniteQuery({
-    queryKey: ['own-chat-history', user, submitted, keys, start, end, revision],
+    queryKey: [
+      'own-chat-history',
+      user,
+      submitted,
+      keys,
+      start,
+      end,
+      revision,
+      view,
+      view === 'threads' ? [filters.models, filters.groups] : null,
+    ],
     enabled: !!user,
-    initialPageParam: { page: 0, until: end },
+    initialPageParam: { page: 0, until: end } as {
+      page: number
+      until: number
+      cursor?: string
+    },
     queryFn: ({ pageParam, signal }) =>
-      loadHistory(pageParam.page, pageParam.until, signal, submitted, {
-        start,
-        keys,
-      }),
+      loadHistory(
+        pageParam.page,
+        pageParam.until,
+        signal,
+        submitted,
+        {
+          start,
+          keys,
+          view,
+          end,
+          models: filters.models,
+          groups: filters.groups,
+        },
+        pageParam.cursor
+      ),
     getNextPageParam: (p) => p.next,
     refetchOnWindowFocus: false,
+    refetchInterval: (q) =>
+      q.state.data?.pages[0]?.pending && q.state.data.pages.length === 1
+        ? 30000
+        : false,
     staleTime: Infinity,
     gcTime: 0,
   })
@@ -94,22 +138,26 @@ export default function ChatHistory() {
     gcTime: 0,
   })
   const turns = useMemo(() => {
-    const all = new Map(
-      (history.data?.pages.flatMap((p) => p.turns) ?? []).map((v) => [v.id, v])
-    )
-    if (capture.data && !all.has(capture.data.id)) {
-      all.set(capture.data.id, transcript(capture.data))
+    const all = new Map<string, Turn>()
+    for (const p of history.data?.pages ?? []) {
+      for (const v of p.turns) {
+        if (!v.context_only || !all.has(v.id)) all.set(v.id, v)
+      }
+    }
+    if (capture.data) {
+      const previous = all.get(capture.data.id)
+      all.set(capture.data.id, {
+        ...transcript(capture.data),
+        thread: previous?.thread ?? capture.data.id,
+        parent: previous?.parent,
+      })
     }
     return [...all.values()].sort(
       (a, b) => b.time - a.time || b.id.localeCompare(a.id)
     )
   }, [history.data, capture.data])
-  const [overrides, setOverrides] = useState(new Map<string, string | null>())
   const [attach, setAttach] = useState('')
-  const { groups, parent } = useMemo(
-    () => groupTurns(turns, overrides),
-    [turns, overrides]
-  )
+  const { groups, parent } = useMemo(() => groupTurns(turns), [turns])
   const edited = turns.find((v) => v.id === details)
   const eligible = turns.filter(
     (v) =>
@@ -121,23 +169,41 @@ export default function ChatHistory() {
         (v.time === edited.time && v.id.localeCompare(edited.id) < 0))
   )
   const attachable = eligible.some((v) => v.id === attach)
-  function correct(value: string | null | undefined) {
-    const next = new Map(overrides)
-    if (value === undefined) next.delete(details)
-    else next.set(details, value)
-    setOverrides(next)
-    setSelected(details)
-    setDetails('')
-    setAttach('')
-  }
+  const correction = useMutation({
+    mutationFn: ({ id, value }: { id: string; value: string | null }) =>
+      setHistoryParent(id, value),
+    onSuccess: (_, variables) => {
+      void cache.invalidateQueries({
+        queryKey: ['own-chat-capture', user, variables.id],
+      })
+      refresh((v) => v + 1)
+      setSelected(variables.id)
+      setDetails('')
+      setAttach('')
+    },
+  })
+  const correct = (value: string | null) =>
+    correction.mutate({ id: details, value })
   const words = query.trim().toLowerCase()
   const visible = useMemo(() => {
     const collection = mode === 'chat' ? groups : turns.map((v) => [v])
     return collection.flatMap((group) => {
-      if (kind !== 'All' && kind !== 'Failed' && turnKind(group) !== kind) {
+      if (exact) {
+        if (!capture.data) return []
+        const hits = group.filter((v) => v.id === exact)
+        return hits.length ? [{ group, hits }] : []
+      }
+      if (
+        kind !== 'All' &&
+        kind !== 'Failed' &&
+        kind !== 'With prior context' &&
+        turnKind(group) !== kind
+      ) {
         return []
       }
       const hits = group
+        .filter((v) => !v.context_only)
+        .filter((v) => kind !== 'With prior context' || hasPriorContext(v))
         .filter((v) => matchesTurn(v, filters, start, end))
         .filter((v) => kind !== 'Failed' || v.failed)
         .filter(
@@ -154,7 +220,18 @@ export default function ChatHistory() {
         )
       return hits.length ? [{ group, hits }] : []
     })
-  }, [groups, turns, kind, words, mode, filters, start, end])
+  }, [
+    groups,
+    turns,
+    kind,
+    words,
+    mode,
+    filters,
+    start,
+    end,
+    exact,
+    capture.data,
+  ])
   const fetchNextPage = history.fetchNextPage
   const loadNext = useCallback(() => {
     void fetchNextPage({ cancelRefetch: false })
@@ -320,6 +397,13 @@ export default function ChatHistory() {
               hidden={focus}
               className={`${reading ? 'hidden md:flex' : 'flex'} ${focus ? 'hidden!' : ''} min-h-0 w-full flex-col md:w-80 md:shrink-0 md:border-e`}
             >
+              {history.data?.pages[0]?.pending && (
+                <p role='status' className='text-muted-foreground p-2 text-sm'>
+                  {t(
+                    'Older conversations are being linked. Individual requests are already available.'
+                  )}
+                </p>
+              )}
               <HistoryList
                 key={JSON.stringify([
                   user,
@@ -341,6 +425,7 @@ export default function ChatHistory() {
                   query.trim() === submitted
                 }
                 pending={history.isPending}
+                indexing={history.data?.pages[0]?.pending}
                 fetching={history.isFetching}
                 failed={history.isError || capture.isError}
                 load={loadNext}
@@ -429,6 +514,15 @@ export default function ChatHistory() {
               )}
               {active && chosen && (
                 <>
+                  {exact &&
+                    (kind !== 'All' ||
+                      !matchesTurn(active, filters, start, end)) && (
+                      <p className='text-muted-foreground px-3 py-1 text-xs'>
+                        {t(
+                          'Opened by request ID; list filters do not apply here.'
+                        )}
+                      </p>
+                    )}
                   <div className='flex items-center justify-between gap-2 border-b px-3 py-2'>
                     <Button
                       className='md:hidden'
@@ -494,21 +588,25 @@ export default function ChatHistory() {
                       )}
                       <details className='my-3'>
                         <summary className='cursor-pointer'>
-                          {t('Adjust grouping for this visit')}
+                          {t('Adjust chat grouping')}
                         </summary>
                         <div className='mt-2 flex flex-wrap gap-2'>
                           <Button
                             size='sm'
                             variant='outline'
-                            onClick={() => correct(null)}
+                            disabled={correction.isPending}
+                            onClick={() => correct('')}
                           >
                             {t('Start a separate chat here')}
                           </Button>
                           <Button
                             size='sm'
                             variant='ghost'
-                            disabled={!overrides.has(details)}
-                            onClick={() => correct(undefined)}
+                            disabled={
+                              correction.isPending ||
+                              !(edited?.corrected || raw.data?.corrected)
+                            }
+                            onClick={() => correct(null)}
                           >
                             {t('Undo')}
                           </Button>
@@ -544,7 +642,10 @@ export default function ChatHistory() {
                               </SelectGroup>
                             </SelectContent>
                           </Select>
-                          <Button type='submit' disabled={!attachable}>
+                          <Button
+                            type='submit'
+                            disabled={!attachable || correction.isPending}
+                          >
                             {t('Apply')}
                           </Button>
                         </form>

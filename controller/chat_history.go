@@ -2,6 +2,7 @@ package controller
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -40,6 +41,12 @@ type historyRecord struct {
 	AnswerExcerpt   bool     `json:"answer_excerpt,omitempty"`
 	PromptExcerpt   bool     `json:"prompt_excerpt,omitempty"`
 	HistoryCount    int      `json:"history_count,omitempty"`
+	Thread          string   `json:"thread,omitempty"`
+	Parent          string   `json:"parent,omitempty"`
+	ContextOnly     bool     `json:"context_only,omitempty"`
+	Corrected       bool     `json:"corrected,omitempty"`
+	NotSent         bool     `json:"not_sent,omitempty"`
+	ResponseID      string   `json:"response_id,omitempty"`
 }
 
 // Each preview may parse a long client history. Limit simultaneous scans on
@@ -192,12 +199,18 @@ func compactHistoryRecord(r *historyRecord, q string) {
 	}
 	var output map[string]any
 	if common.UnmarshalJsonStr(r.Output, &output) == nil {
+		for _, key := range []string{"id", "responseId"} {
+			if s, ok := output[key].(string); ok && s != "" && len(s) <= 512 {
+				r.ResponseID = s
+				break
+			}
+		}
 		choices, _ := output["choices"].([]any)
 		if len(choices) == 1 {
 			c, _ := choices[0].(map[string]any)
 			m, _ := c["message"].(map[string]any)
 			if s, ok := m["content"].(string); ok && m["tool_calls"] == nil && m["function_call"] == nil && c["finish_reason"] == "stop" {
-				r.AnswerSignature = "assistant:" + historyTextSignature(s)
+				r.AnswerSignature = "assistant:" + historyTextSignature(strings.ReplaceAll(s, "\r\n", "\n"))
 				body, _ := common.Marshal(map[string]any{"id": output["id"], "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 				r.Output = string(body)
 			}
@@ -248,7 +261,7 @@ func compactHistoryRecord(r *historyRecord, q string) {
 		}
 		if plain && done && stop && text.Len() > 0 {
 			s := text.String()
-			r.AnswerSignature = "assistant:" + historyTextSignature(s)
+			r.AnswerSignature = "assistant:" + historyTextSignature(strings.ReplaceAll(s, "\r\n", "\n"))
 			b, _ := common.Marshal(map[string]any{"id": id, "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 			r.Output = string(b)
 		}
@@ -256,6 +269,43 @@ func compactHistoryRecord(r *historyRecord, q string) {
 	if len(r.Output) > 32768 {
 		r.Output = ""
 		r.AnswerExcerpt = true // transport preview limit, not a failed capture
+		// Keep searchable *visible* native text even when a large structured
+		// envelope cannot fit in a preview. Never index thoughts/tool arguments.
+		parts, _ := output["content"].([]any)
+		if choices, ok := output["candidates"].([]any); ok && len(choices) > 0 {
+			c, _ := choices[0].(map[string]any)
+			m, _ := c["content"].(map[string]any)
+			parts, _ = m["parts"].([]any)
+		}
+		if items, ok := output["output"].([]any); ok {
+			for _, item := range items {
+				m, _ := item.(map[string]any)
+				if m["type"] == "message" && m["role"] == "assistant" {
+					p, _ := m["content"].([]any)
+					parts = append(parts, p...)
+				}
+			}
+		}
+		first := ""
+		for _, item := range parts {
+			m, _ := item.(map[string]any)
+			kind, _ := m["type"].(string)
+			text, _ := m["text"].(string)
+			if text == "" || m["thought"] == true || (kind != "" && kind != "text" && kind != "output_text") {
+				continue
+			}
+			if first == "" {
+				first = text
+			}
+			if q != "" && strings.Contains(strings.ToLower(text), q) {
+				first = text
+				break
+			}
+		}
+		if first != "" {
+			b, _ := common.Marshal(map[string]any{"id": r.ResponseID, "content": historyExcerpt(first, q)})
+			r.Output = string(b)
+		}
 	}
 }
 
@@ -281,10 +331,16 @@ func readHistoryRecord(user int, log *model.Log) (historyRecord, error) {
 	if user <= 0 || trace.UserId != user {
 		return r, nil
 	}
+	return historyWithClientBodies(r, trace)
+}
+
+func historyWithClientBodies(r historyRecord, trace *model.AuditTrace) (historyRecord, error) {
 	if trace.RequestModel != "" {
 		r.Model = trace.RequestModel
 	}
-	r.Failed = trace.ClientStatus >= 400 || (r.Failed && trace.ClientStatus == 0)
+	r.Corrected = trace.HistoryParentOverride != nil
+	r.NotSent = trace.ClientTerminalKind == "not_sent"
+	r.Failed = trace.ClientStatus >= 400 || (trace.ClientStatus == 0 && (trace.Status == "failed" || r.Failed))
 	for _, side := range []struct {
 		id       int64
 		stage    string
@@ -315,6 +371,10 @@ func readHistoryRecord(user int, log *model.Log) (historyRecord, error) {
 
 func historyMetadata(l *model.Log) historyRecord {
 	return historyRecord{ID: l.RequestId, Time: l.CreatedAt, Model: l.ModelName, Scope: l.TokenId, Group: l.Group, Failed: l.Type == model.LogTypeError, Background: l.TokenId == 0 && l.TokenName == "Model test"}
+}
+
+func traceHistoryMetadata(t *model.AuditTrace) historyRecord {
+	return historyRecord{ID: t.RequestId, Time: t.CreatedAt / 1000, Model: t.RequestModel, Scope: t.TokenId}
 }
 
 func GetOwnChatOptions(c *gin.Context) {
@@ -361,24 +421,26 @@ func GetOwnChatRecord(c *gin.Context) {
 	if c.GetInt("role") < common.RoleAdminUser {
 		filter.StartTimestamp, _ = limitLogTimeRange(0, 0)
 	}
-	logs, _, err := model.GetUserLogs(user, filter, 0, 2)
+	l, err := model.PersonalHistoryLog(c.Request.Context(), user, filter, id)
+	var row historyRecord
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		var traces []model.AuditTrace
+		traces, err = model.PersonalHistoryTraces(c.Request.Context(), user, filter, model.HistoryPosition{}, []string{id}, 1)
+		if err == nil && len(traces) == 0 {
+			c.Status(http.StatusNotFound)
+			return
+		}
+		if err == nil {
+			row, err = historyWithClientBodies(traceHistoryMetadata(&traces[0]), &traces[0])
+		}
+	} else if err == nil {
+		row, err = readHistoryRecord(user, l)
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	for _, l := range logs {
-		if l.Type != model.LogTypeConsume && l.Type != model.LogTypeError {
-			continue
-		}
-		row, err := readHistoryRecord(user, l)
-		if err != nil {
-			common.ApiError(c, err)
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"success": true, "data": row})
-		return
-	}
-	c.Status(http.StatusNotFound)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": row})
 }
 
 // Page-sized previews only; full bodies are requested on demand by the reader.
@@ -399,8 +461,17 @@ func GetOwnChatRecordList(c *gin.Context) {
 		return
 	}
 	const size = 16
-	page, _ := strconv.Atoi(c.Query("page"))
-	if page < 0 || page > 1000000 {
+	var cursor struct {
+		Logs, Traces model.HistoryPosition
+		Snapshot     int64
+	}
+	if raw := c.Query("cursor"); raw != "" {
+		data, err := base64.RawURLEncoding.DecodeString(raw)
+		if err != nil || len(raw) > 512 || common.Unmarshal(data, &cursor) != nil || cursor.Logs.Time < 0 || cursor.Traces.Time < 0 {
+			c.Status(http.StatusBadRequest)
+			return
+		}
+	} else if p := c.Query("page"); p != "" && p != "0" {
 		c.Status(http.StatusBadRequest)
 		return
 	}
@@ -437,33 +508,106 @@ func GetOwnChatRecordList(c *gin.Context) {
 		minimum, _ := limitLogTimeRange(0, 0)
 		filter.StartTimestamp = max(filter.StartTimestamp, minimum)
 	}
-	logs, _, err := model.GetUserLogs(user, filter, page*size, size+1)
+	ctx := c.Request.Context()
+	if cursor.Snapshot == 0 {
+		cursor.Snapshot = time.Now().UnixMilli()
+	}
+	logs, err := model.PersonalHistoryLogs(ctx, user, filter, cursor.Logs, nil, size+1)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	more := len(logs) > size
-	logs = logs[:min(size, len(logs))]
+	traces, err := model.PersonalHistoryTraces(ctx, user, filter, cursor.Traces, nil, size+1)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	rows := make([]historyRecord, 0, len(logs))
-	seen := map[string]bool{}
+	ids := make([]string, 0, len(logs)+len(traces))
 	for _, l := range logs {
-		if c.Request.Context().Err() != nil {
+		ids = append(ids, l.RequestId)
+	}
+	for _, t := range traces {
+		ids = append(ids, t.RequestId)
+	}
+	canonical := map[string]model.Log{}
+	auditByID := map[string]*model.AuditTrace{}
+	if len(ids) > 0 {
+		var owned []model.AuditTrace
+		if e := model.DB.WithContext(ctx).Where("user_id = ? AND request_id IN ?", user, ids).Find(&owned).Error; e != nil {
+			common.ApiError(c, e)
 			return
 		}
-		if l.RequestId == "" || (l.Type != model.LogTypeConsume && l.Type != model.LogTypeError) {
-			continue
+		for i := range owned {
+			auditByID[owned[i].RequestId] = &owned[i]
 		}
-		if seen[l.RequestId] {
-			continue
-		}
-		seen[l.RequestId] = true
-		row, e := readHistoryRecord(user, l)
+		matching, e := model.PersonalHistoryLogs(ctx, user, filter, model.HistoryPosition{}, ids, -1)
 		if e != nil {
 			common.ApiError(c, e)
+			return
+		}
+		for _, l := range matching {
+			if _, ok := canonical[l.RequestId]; !ok {
+				canonical[l.RequestId] = l
+			}
+		}
+	}
+	seen := map[string]bool{}
+	i, j := 0, 0
+	for consumed := 0; consumed < size && (i < len(logs) || j < len(traces)); consumed++ {
+		if ctx.Err() != nil {
+			return
+		}
+		var row historyRecord
+		if i < len(logs) && (j == len(traces) || logs[i].CreatedAt*1000 >= traces[j].CreatedAt) {
+			l := &logs[i]
+			i++
+			cursor.Logs = model.HistoryPosition{Time: l.CreatedAt, ID: int64(l.Id), Request: l.RequestId}
+			latest, ok := canonical[l.RequestId]
+			if !ok || latest.Id != l.Id || latest.CreatedAt != l.CreatedAt || seen[l.RequestId] {
+				continue
+			}
+			seen[l.RequestId] = true
+			row = historyMetadata(l)
+			if t := auditByID[l.RequestId]; t != nil {
+				row, err = historyWithClientBodies(row, t)
+			}
+		} else {
+			t := &traces[j]
+			j++
+			cursor.Traces = model.HistoryPosition{Time: t.CreatedAt, ID: t.Id}
+			if _, ok := canonical[t.RequestId]; ok {
+				continue // the log owns the row, even on a different page
+			}
+			row, err = historyWithClientBodies(traceHistoryMetadata(t), t)
+		}
+		if err != nil {
+			common.ApiError(c, err)
 			return
 		}
 		compactHistoryRecord(&row, query)
 		rows = append(rows, row)
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": rows, "until": until, "more": more}})
+	if c.Query("grouped") == "1" && historyReadIndex() && len(rows) > 0 {
+		groups, e := ownedComponents(c, cursor.Snapshot)
+		if e != nil {
+			common.ApiError(c, e)
+			return
+		}
+		positions := map[string]int{}
+		for i := range rows {
+			positions[rows[i].ID] = i
+			rows[i].Thread = rows[i].ID
+		}
+		for _, g := range groups {
+			for _, n := range g {
+				if _, ok := positions[n.ID]; ok {
+					rows = addHistoryThread(rows, positions, g)
+					break
+				}
+			}
+		}
+	}
+	next, _ := common.Marshal(cursor)
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"items": rows, "until": until, "more": i < len(logs) || j < len(traces), "cursor": base64.RawURLEncoding.EncodeToString(next)}})
 }

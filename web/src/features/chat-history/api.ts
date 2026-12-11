@@ -5,6 +5,12 @@ import { transcript, type Capture } from './transcript'
 
 type Envelope<T> = { success: boolean; data: T }
 const base = '/api/log/self/chats'
+export async function setHistoryParent(id: string, parent: string | null) {
+  const { data } = await api.put(`${base}/${encodeURIComponent(id)}/parent`, {
+    parent,
+  })
+  requireServerSuccess(data)
+}
 export type HistoryOptions = {
   tokens: { id: number; name: string }[]
   models: string[]
@@ -29,12 +35,46 @@ export async function loadHistory(
   until: number,
   signal: AbortSignal,
   q: string,
-  filters: { start: number; keys: string }
-) {
+  filters: {
+    start: number
+    keys: string
+    view?: 'threads' | 'grouped' | 'requests'
+    end?: number
+    models?: string[]
+    groups?: string[]
+  },
+  cursor?: string
+): Promise<{
+  turns: ReturnType<typeof transcript>[]
+  pending?: boolean
+  next: { page: number; until: number; cursor?: string } | null
+}> {
   const { data } = await api.get<
-    Envelope<{ items: Capture[]; more: boolean; until: number }>
-  >(base, {
-    params: { page, until, ...filters },
+    Envelope<{
+      items: Capture[]
+      more: boolean
+      until: number
+      cursor: string
+      pending?: boolean
+    }>
+  >(filters.view === 'threads' ? `${base}/threads` : base, {
+    params: {
+      page,
+      until,
+      cursor,
+      start: filters.start,
+      keys: filters.keys,
+      end: filters.view === 'threads' ? filters.end : undefined,
+      models:
+        filters.view === 'threads' && filters.models?.length
+          ? JSON.stringify(filters.models)
+          : undefined,
+      groups:
+        filters.view === 'threads' && filters.groups?.length
+          ? JSON.stringify(filters.groups)
+          : undefined,
+      grouped: filters.view === 'grouped' ? 1 : undefined,
+    },
     headers: q ? { 'X-History-Query': encodeURIComponent(q) } : undefined,
     signal,
     disableDuplicate: true,
@@ -43,6 +83,9 @@ export async function loadHistory(
   const turns = result.items.map(transcript)
   return {
     turns,
-    next: result.more ? { page: page + 1, until: result.until } : null,
+    pending: result.pending,
+    next: result.more
+      ? { page: page + 1, until: result.until, cursor: result.cursor }
+      : null,
   }
 }

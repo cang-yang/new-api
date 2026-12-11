@@ -52,7 +52,10 @@ async function openHistory() {
   )
   useAuthStore.getState().auth.setUser({ id: 1, username: 'reader', role: 1 })
   const root = createRootRoute()
-  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const auth = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
   const chats = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
@@ -77,6 +80,20 @@ async function openHistory() {
 const latest = Array.from({ length: 16 }, (_, i) =>
   transcript(record(`Latest ${i}`, 100 + i, i === 0 ? 'thread' : undefined))
 )
+
+it('opens a precise request ID even from an empty continuous conversation filter', async () => {
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [],
+    next: null,
+  })
+  await openHistory()
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Continuous chats' })
+  )
+  const id = '2026121123595900000000test'
+  await userEvent.type(screen.getByRole('searchbox'), `${id}{Enter}`)
+  expect(await screen.findByText(id, { selector: 'strong' })).toBeVisible()
+})
 
 it('applies model and group to the same turn without breaking continuous chats', async () => {
   vi.spyOn(historyApi, 'loadHistoryOptions').mockResolvedValue({
@@ -145,7 +162,7 @@ it('pauses an empty sparse scan and continues from its cursor on a downward gest
       'No matches in this batch. Older records are still available.'
     )
   ).toBeVisible()
-  const before = pages.length
+  const before = pages.at(-1) ?? -1
   older = true
   fireEvent.wheel(screen.getByRole('region', { name: 'Chat history' }), {
     deltaY: 90,
@@ -155,7 +172,7 @@ it('pauses an empty sparse scan and continues from its cursor on a downward gest
       name: /Archived exchange.*Continuous chats/,
     })
   ).toBeVisible()
-  expect(pages.at(-1)).toBe(before)
+  expect(pages.at(-1)).toBe(before + 1)
 })
 
 it('opens Continuous chats directly and joins a turn found beyond the first raw log page', async () => {

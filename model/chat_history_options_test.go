@@ -54,10 +54,10 @@ func TestPersonalHistoryFilterDatabaseMatrix(t *testing.T) {
 			for _, stmt := range []string{
 				"CREATE TEMPORARY TABLE tokens (id int, user_id int, name varchar(40), deleted_at timestamp NULL)",
 				"CREATE TEMPORARY TABLE logs (id int, user_id int, created_at bigint, type int, request_id varchar(60), token_id int, token_name varchar(40), model_name varchar(40), " + logGroupCol + " varchar(40))",
-				"CREATE TEMPORARY TABLE audit_traces (user_id int, created_at bigint, request_model varchar(40))",
+				"CREATE TEMPORARY TABLE audit_traces (user_id int, created_at bigint, request_model varchar(40), source varchar(40))",
 				"INSERT INTO tokens VALUES (1,7,'work',NULL),(2,7,'work',NULL),(3,8,'private',NULL)",
 				"INSERT INTO logs VALUES (1,7,100,2,'first',1,'old name','model_1','blue'),(2,7,101,5,'gone',4,'archived','model_2','green'),(3,8,102,2,'foreign',3,'private','foreign','secret'),(4,7,10,2,'expired',5,'expired','expired','expired')",
-				"INSERT INTO audit_traces VALUES (7,100,'my/alias'),(8,102,'other/alias')",
+				"INSERT INTO audit_traces VALUES (7,100000,'my/alias','relay'),(8,102000,'other/alias','relay'),(7,101,'expired/alias','relay')",
 			} {
 				require.NoError(t, db.Exec(stmt).Error)
 			}

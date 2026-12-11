@@ -34,6 +34,7 @@ func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
 	r.Use(func(c *gin.Context) { c.Set("id", 1) })
 	r.GET("/list", GetOwnChatRecordList)
 	r.GET("/detail/:request_id", GetOwnChatRecord)
+	require.NoError(t, db.Create(&model.AuditTrace{RequestId: "trace-only", Source: "relay", UserId: 1, TokenId: 7, CreatedAt: now * 1000, Status: "failed"}).Error)
 	get := func(path string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest("GET", path, nil)
@@ -42,6 +43,7 @@ func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
 		return w
 	}
 	assert.Equal(t, 404, get("/detail/foreign").Code)
+	assert.Contains(t, get("/detail/trace-only").Body.String(), `"failed":true`)
 	assert.Equal(t, 400, get("/list?keys=1,bad").Code)
 	assert.NotContains(t, get("/list?keys=1,2").Body.String(), `"mine"`)
 	result := get("/list")
@@ -49,6 +51,7 @@ func TestPersonalChatHistoryOwnershipAndClientStages(t *testing.T) {
 	assert.Contains(t, result.Body.String(), `"model":"client/alias"`)
 	assert.Contains(t, result.Body.String(), "protected-tail")
 	assert.Contains(t, result.Body.String(), "no-body")
+	assert.Contains(t, result.Body.String(), "trace-only")
 	assert.NotContains(t, result.Body.String(), "foreign")
 	assert.NotContains(t, result.Body.String(), "upstream-private")
 	assert.NotContains(t, result.Body.String(), strings.Repeat("x", 500))
@@ -63,6 +66,12 @@ func TestPersonalChatHistoryNativePreview(t *testing.T) {
 	assert.Contains(t, row.Input, "chat")
 	assert.Less(t, len(row.Input), 1024)
 	assert.Empty(t, row.Signatures)
+	row = historyRecord{Output: `{"responseId":"native-id","candidates":[{"content":{"parts":[{"thought":true,"text":"private"},{"text":"` + strings.Repeat("x", 35000) + `visible-tail"}]}}]}`}
+	compactHistoryRecord(&row, "visible-tail")
+	require.Equal(t, "native-id", row.ResponseID)
+	require.Contains(t, row.Output, "visible-tail")
+	require.NotContains(t, row.Output, "private")
+	require.True(t, row.AnswerExcerpt)
 }
 
 func TestPersonalChatHistoryReadableReply(t *testing.T) {

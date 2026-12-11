@@ -103,6 +103,23 @@ it('keeps explicit conversation membership when its first parent had no identifi
   ).toHaveLength(2)
 })
 
+it('keeps server membership when only metadata is loaded and never infers a link across server groups', () => {
+  const first = { ...sample('p', 1, [u]), thread: 'p' }
+  const archived = {
+    ...sample('old', 2, []),
+    thread: 'p',
+    context_only: true,
+    parent: 'p',
+  }
+  const separate = { ...sample('separate', 3, [u, a, u]), thread: 'separate' }
+  const grouped = groupTurns([first, archived, separate])
+  expect(grouped.groups.map((g) => g.map((v) => v.id))).toEqual([
+    ['separate'],
+    ['p', 'old'],
+  ])
+  expect([...grouped.parent]).toEqual([['old', 'p']])
+})
+
 it('an upstream error followed by DONE is not a completed reply', () => {
   const turn = transcript({
     id: 's',

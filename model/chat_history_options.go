@@ -55,7 +55,7 @@ func GetHistoryOptions(ctx context.Context, user int, since int64) (HistoryOptio
 		return out, err
 	}
 	var aliases []string
-	err := DB.WithContext(ctx).Model(&AuditTrace{}).Where("user_id = ? AND created_at >= ? AND request_model <> ''", user, since).Distinct().Pluck("request_model", &aliases).Error
+	err := DB.WithContext(ctx).Model(&AuditTrace{}).Where("user_id = ? AND created_at >= ? AND request_model <> '' AND source IN ?", user, since*1000, []string{"relay", "replay_client_level"}).Distinct().Pluck("request_model", &aliases).Error
 	out.Models = append(out.Models, aliases...)
 	return out, err
 }

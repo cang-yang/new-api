@@ -202,7 +202,11 @@ export function HistoryReader(props: {
                   )}
                   {turn.failed && (
                     <p className='text-destructive font-medium'>
-                      {t('Request failed')}
+                      {t(
+                        turn.not_sent
+                          ? 'Failed before sending upstream'
+                          : 'Request failed'
+                      )}
                     </p>
                   )}
                   {turn.answer && (
@@ -248,7 +252,11 @@ export function HistoryReader(props: {
                     !turn.complete ||
                     (!turn.answer && !turn.failed && !turn.answerExcerpt)) && (
                     <p className='text-muted-foreground text-sm'>
-                      {t('Capture incomplete or unavailable')}
+                      {t(
+                        turn.unavailable
+                          ? 'Metadata only'
+                          : 'Capture incomplete or unavailable'
+                      )}
                     </p>
                   )}
                 </>

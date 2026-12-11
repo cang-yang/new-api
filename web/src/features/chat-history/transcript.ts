@@ -6,6 +6,12 @@ export type RecordMeta = {
   group?: string
   failed: boolean
   background?: boolean
+  not_sent?: boolean
+  response_id?: string
+  thread?: string
+  parent?: string
+  context_only?: boolean
+  corrected?: boolean
 }
 export type Capture = RecordMeta & {
   input?: string
@@ -232,6 +238,11 @@ export function transcript(c: Capture): Turn {
     model: c.model,
     failed: c.failed || !!s?.interrupted,
     background: c.background,
+    not_sent: c.not_sent,
+    thread: c.thread,
+    parent: c.parent,
+    context_only: c.context_only,
+    corrected: c.corrected,
     plainInput: plainMessages,
     messages: messages.map((m, i) => ({ ...m, key: `${c.id}:${i}` })),
     answer,
@@ -239,7 +250,8 @@ export function transcript(c: Capture): Turn {
     inputComplete: c.input_complete,
     conversation: str(input.conversation) || str(obj(input.conversation).id),
     previous: str(input.previous_response_id),
-    responseId: s?.id ?? (str(output.id) || str(output.responseId)),
+    responseId:
+      c.response_id || s?.id || str(output.id) || str(output.responseId),
     proof,
     unavailable: !c.input && !c.output,
     signatures: c.signatures,
@@ -258,10 +270,9 @@ export function dialogue(t: Turn) {
 export function turnKind(group: Turn[]) {
   if (group.length > 1) return 'Continuous chats'
   if (group[0].background) return 'Channel test'
-  return dialogue(group[0]).length > 1
-    ? 'With prior context'
-    : 'Single requests'
+  return 'Single requests'
 }
+export const hasPriorContext = (t: Turn) => dialogue(t).length > 1
 export function prompt(t: Turn) {
   return (
     [...t.messages]
@@ -280,6 +291,26 @@ export function groupTurns(
   turns: Turn[],
   overrides: ReadonlyMap<string, string | null> = new Map()
 ) {
+  if (turns.some((v) => v.thread !== undefined)) {
+    const groups = new Map<string, Turn[]>()
+    const parent = new Map<string, string>()
+    for (const v of turns) {
+      const key = JSON.stringify([v.scope, v.thread ?? v.id])
+      const group = groups.get(key) ?? []
+      group.push(v)
+      groups.set(key, group)
+      if (v.parent) parent.set(v.id, v.parent)
+    }
+    const ordered = [...groups.values()].map((g) =>
+      g.sort((a, b) => a.time - b.time || a.id.localeCompare(b.id))
+    )
+    return {
+      groups: ordered.sort(
+        (a, b) => (b.at(-1)?.time ?? 0) - (a.at(-1)?.time ?? 0)
+      ),
+      parent,
+    }
+  }
   const parent = new Map<string, string>(),
     groups = new Map<string, Turn[]>()
   const endings = new Map<string, Turn[]>(),
