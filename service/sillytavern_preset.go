@@ -26,10 +26,10 @@ import (
 // A plain OpenAI client can omit it: incoming system messages remain generic
 // chat history and are never guessed to be a particular SillyTavern marker.
 type SillyTavernContext struct {
-	ReviewMaterial     *dto.Message `json:"-"` // workflow-owned; appended only after scripts have assembled history
-	SinglePrivateReply bool         `json:"-"` // OpenAI wire adapter supports the single-call control
-	internalReplyOnly  bool         // compiler-owned; never decoded from client context
-	discoverSources    bool         // inspection only; never grants runtime approval
+	ReviewMaterial     string `json:"-"` // workflow-owned; never a user turn or script input
+	SinglePrivateReply bool   `json:"-"` // OpenAI wire adapter supports the single-call control
+	internalReplyOnly  bool   // compiler-owned; never decoded from client context
+	discoverSources    bool   // inspection only; never grants runtime approval
 	scriptClient       *dto.GeneralOpenAIRequest
 	worldbookConfig    *dto.WorldbookConfig
 	worldbookPreview   *WorldbookPreview
@@ -56,16 +56,17 @@ type PresetMessageSource struct {
 }
 
 type PresetCompileTrace struct {
-	Worldbook      *WorldbookPreview       `json:"worldbook,omitempty"`
-	Protocol       *PresetProtocolAudit    `json:"protocol,omitempty"`
-	Plan           *AdaptationResolvedPlan `json:"-"`
-	Summary        *AdaptationSummary      `json:"plan,omitempty"`
-	Diagnostics    *AdaptationDiagnostic   `json:"diagnostics,omitempty"`
-	Name           string                  `json:"name"`
-	Mode           string                  `json:"mode"`
-	Messages       []PresetMessageSource   `json:"messages"`
-	Warnings       []string                `json:"warnings,omitempty"`
-	ScriptResponse *PresetScriptResponse   `json:"-"`
+	ReviewPlacement string                  `json:"review_placement,omitempty"`
+	Worldbook       *WorldbookPreview       `json:"worldbook,omitempty"`
+	Protocol        *PresetProtocolAudit    `json:"protocol,omitempty"`
+	Plan            *AdaptationResolvedPlan `json:"-"`
+	Summary         *AdaptationSummary      `json:"plan,omitempty"`
+	Diagnostics     *AdaptationDiagnostic   `json:"diagnostics,omitempty"`
+	Name            string                  `json:"name"`
+	Mode            string                  `json:"mode"`
+	Messages        []PresetMessageSource   `json:"messages"`
+	Warnings        []string                `json:"warnings,omitempty"`
+	ScriptResponse  *PresetScriptResponse   `json:"-"`
 }
 
 // MarshalJSON keeps execution evidence separate from audited request bodies.
@@ -464,6 +465,15 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 			final, macro, trace.Worldbook = assembled, checkpoint, preview
 		}
 	}
+	// Text-only processing can collapse the entire history into one message.
+	// Place the draft while the original chat boundaries still exist.
+	if context.ReviewMaterial != "" && config.ScriptRuntime == "" {
+		if len(final) >= 4096 {
+			return nil, trace, fmt.Errorf("review material exceeded the message limit")
+		}
+		final = insertPresetReviewHistory(final, context.ReviewMaterial, config.PostProcessing)
+		trace.ReviewPlacement = "chat_history"
+	}
 	if preset.SquashSystemMessages {
 		var squashed []presetMessage
 		for _, item := range final {
@@ -664,12 +674,10 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 	if trace.Mode == "exact" && len(macro.warnings) > 0 {
 		return nil, trace, fmt.Errorf("exact SillyTavern mode cannot resolve every preset macro: %s", strings.Join(trace.Warnings, "; "))
 	}
-	if material := context.ReviewMaterial; material != nil {
-		if len(compiled.Messages) >= 4096 {
-			return nil, trace, fmt.Errorf("review material exceeded the message limit")
+	if context.ReviewMaterial != "" && trace.ReviewPlacement == "" {
+		if err := InsertReviewHistory(compiled, &trace, context.ReviewMaterial); err != nil {
+			return nil, trace, err
 		}
-		compiled.Messages = append(compiled.Messages, *material)
-		trace.Messages = append(trace.Messages, PresetMessageSource{Index: len(compiled.Messages) - 1, Role: "user", Source: "workflow_review_material"})
 	}
 	delivered = true
 	return compiled, trace, nil

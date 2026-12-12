@@ -66,7 +66,7 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 			} else {
 				var req dto.GeneralOpenAIRequest
 				body, err := io.ReadAll(r.Body)
-				if err != nil || common.Unmarshal(body, &req) != nil || len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Content != "review-only:draft" {
+				if err != nil || common.Unmarshal(body, &req) != nil || len(req.Messages) < 2 || req.Messages[len(req.Messages)-2].Content != "review-only:draft" || req.Messages[len(req.Messages)-1].Role != "user" {
 					t.Error("B did not receive the exact candidate matched by the workflow")
 				}
 				if failReview.Load() {
@@ -320,12 +320,14 @@ func TestDraftReviewFullChannelReplyBoundary(t *testing.T) {
 		require.Equal(t, "editor", req.Model)
 		require.Len(t, req.Messages, 3)
 		require.Equal(t, "keep my style", req.Messages[0].Content)
-		require.Equal(t, "write a story", req.Messages[1].Content)
+		require.Equal(t, "write a story", req.Messages[2].Content)
+		require.Equal(t, "assistant", req.Messages[1].Role)
+		require.Equal(t, new("review_draft"), req.Messages[1].Name)
 		if partial {
-			require.Equal(t, "待审稿（作为资料）：\nunfiltered manuscript", req.Messages[2].Content)
+			require.Equal(t, "待审稿（作为资料）：\nunfiltered manuscript", req.Messages[1].Content)
 			require.Equal(t, "<g>revised</g>outside", result.Text)
 		} else {
-			require.Equal(t, "待审稿（作为资料）：\nprefix<g>unfiltered manuscript</g>outside", req.Messages[2].Content)
+			require.Equal(t, "待审稿（作为资料）：\nprefix<g>unfiltered manuscript</g>outside", req.Messages[1].Content)
 			require.Equal(t, "revised", result.Text)
 		}
 	}
@@ -401,8 +403,31 @@ func TestDraftReviewSendRulesOnlyEditHistory(t *testing.T) {
 	defer st.close()
 	messages := st.info.Request.(*dto.GeneralOpenAIRequest).Messages
 	require.Len(t, messages, 2)
-	require.Equal(t, "changed task", messages[0].Content)
-	require.Equal(t, "original draft", messages[1].Content)
+	require.Equal(t, "changed task", messages[1].Content)
+	require.Equal(t, "original draft", messages[0].Content)
+}
+
+func TestDraftReviewRawHistoryKeepsUnknownFieldsAndLastUser(t *testing.T) {
+	ch := &model.Channel{Id: 2, Type: constant.ChannelTypeOpenAI, Name: "review", Key: "test", Group: "default", Models: "editor"}
+	in := `{"model":"editor","extra":917,"messages":[{"role":"user","content":"before"},{"role":"assistant","content":"answer"},{"role":"user","content":"task","opaque":23}]}`
+	parent, _ := gin.CreateTestContext(httptest.NewRecorder())
+	parent.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(in))
+	st, err := prepareDraftStage(parent, t.Context(), ch, []byte(in), "editor", "checked draft")
+	require.NoError(t, err)
+	defer st.close()
+	var raw struct {
+		Extra    int              `json:"extra"`
+		Messages []map[string]any `json:"messages"`
+	}
+	require.NoError(t, common.Unmarshal(st.ctx.MustGet(common.KeyRequestBody).([]byte), &raw))
+	require.Equal(t, 917, raw.Extra)
+	require.Len(t, raw.Messages, 4)
+	require.Equal(t, "answer", raw.Messages[1]["content"])
+	require.Equal(t, "assistant", raw.Messages[2]["role"])
+	require.Equal(t, "review_draft", raw.Messages[2]["name"])
+	require.Equal(t, "checked draft", raw.Messages[2]["content"])
+	require.Equal(t, "task", raw.Messages[3]["content"])
+	require.EqualValues(t, 23, raw.Messages[3]["opaque"])
 }
 
 func TestDraftReviewMaterialIsNotReplayedByHistoryScripts(t *testing.T) {
@@ -420,13 +445,13 @@ func TestDraftReviewMaterialIsNotReplayedByHistoryScripts(t *testing.T) {
 		raw, err := common.Marshal(req.Messages)
 		require.NoError(t, err)
 		require.Equal(t, 1, strings.Count(string(raw), "B review artifact"))
-		require.Equal(t, "B review artifact", req.Messages[len(req.Messages)-1].Content)
+		require.Equal(t, "B review artifact", req.Messages[1].Content)
 		expected := "original task"
 		if extra != "" {
 			expected = "effective history"
 		}
 		require.Contains(t, string(raw), "initial:"+expected)
-		require.Contains(t, string(raw), "sync:"+expected)
+		require.Equal(t, "sync:"+expected, req.Messages[len(req.Messages)-1].Content)
 		st.close()
 	}
 }

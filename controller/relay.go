@@ -565,6 +565,15 @@ func prepareChannelAdaptation(c *gin.Context, info *relaycommon.RelayInfo, reque
 		delete(c.Keys, service.ClientRequirementsKey)
 	}
 	if chat, ok := compiled.(*kitdto.GeneralOpenAIRequest); ok {
+		if material := c.GetString(draftReviewMaterialKey); material != "" && trace.ReviewPlacement == "" {
+			// No matching preset, worldbook only, or adaptation cancelled.
+			copy := *chat
+			copy.Messages = slices.Clone(chat.Messages)
+			if err := service.InsertReviewHistory(&copy, &trace, material); err != nil {
+				return state, err
+			}
+			compiled, chat = &copy, &copy
+		}
 		if requirements != nil {
 			if err := service.SealClientRequirements(requirements, chat, state.settings.ResponseTextFilter, trace.ScriptResponse); err != nil {
 				return state, err
@@ -604,32 +613,10 @@ func applySelectedRequestTextRegex(c *gin.Context, request kitdto.Request, model
 				return nil, err
 			}
 			copied.Messages = context.ChatHistory
-			if c.GetBool("draft_review_has_material") {
-				// Explicit history replaces client messages, not our stage-local
-				// review task. Retain it separately from the filtered history.
-				copied.Messages = append(copied.Messages, chat.Messages[len(chat.Messages)-1])
-			}
 			request = copied
 		}
 	}
-	// The review message was already rewritten and checked by the composite.
-	// Apply B's send rules to history only, preserving the exact tested message.
-	var material *kitdto.Message
-	if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok && c.GetBool("draft_review_has_material") {
-		n := len(chat.Messages)
-		if n == 0 || chat.Messages[n-1].Role != "user" {
-			return nil, fmt.Errorf("missing review input")
-		}
-		material = &chat.Messages[n-1]
-		history := *chat
-		history.Messages = chat.Messages[: n-1 : n-1]
-		request = &history
-	}
 	compiled, err := service.ApplyRequestTextRegex(settings.ResponseTextFilter, settings.SillyTavernPreset, request, modelName)
-	if err == nil && material != nil {
-		chat := compiled.(*kitdto.GeneralOpenAIRequest)
-		chat.Messages = append(chat.Messages, *material)
-	}
 	if err != nil || compiled == request {
 		return compiled, err
 	}
@@ -719,22 +706,7 @@ func compileSelectedSillyTavernPreset(c *gin.Context, request kitdto.Request, wo
 		}
 	}
 	context.SinglePrivateReply = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeOpenAI
-	if c.GetBool("draft_review_has_material") && preset != nil {
-		// Scripts can duplicate their latest user input into generated history.
-		// Compile the real conversation, then deliver the review task once as a
-		// fresh user message. Cancellation still returns the complete stage input.
-		n := len(chatRequest.Messages)
-		if n == 0 || chatRequest.Messages[n-1].Role != "user" {
-			return nil, zero, fmt.Errorf("review material is missing from the stage request")
-		}
-		context.ReviewMaterial = &chatRequest.Messages[n-1]
-		base := *chatRequest
-		base.Messages = base.Messages[: n-1 : n-1]
-		chatRequest = &base
-		if context.ChatHistory != nil {
-			context.ChatHistory = base.Messages
-		}
-	}
+	context.ReviewMaterial = c.GetString(draftReviewMaterialKey)
 	scanRequest := chatRequest
 	if preset == nil && settings.Worldbook != nil && service.CanSkipWorldbook(settings.Worldbook, settings.SillyTavernPreset) {
 		if err := settings.Worldbook.Validate(); err != nil {

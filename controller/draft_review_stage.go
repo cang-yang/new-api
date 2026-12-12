@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -26,6 +27,7 @@ import (
 type jsonRaw = json.RawMessage
 
 const draftReviewSourceSink = "draft_review_source_sink"
+const draftReviewMaterialKey = "draft_review_material"
 
 // A stage sink never wraps the real HTTP writer, including its flush and
 // hijack paths. The size limit applies before buffering, not after encoding.
@@ -93,20 +95,6 @@ func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Chann
 	obj["model"], _ = common.Marshal(modelName)
 	obj["stream"] = jsonRaw("false")
 	delete(obj, "stream_options")
-	if material != "" {
-		var msgs []jsonRaw
-		if err := common.Unmarshal(obj["messages"], &msgs); err != nil {
-			return nil, err
-		}
-		msg, e := common.Marshal(dto.Message{Role: "user", Content: material})
-		if e != nil {
-			return nil, e
-		}
-		obj["messages"], e = common.Marshal(append(msgs, msg))
-		if e != nil {
-			return nil, e
-		}
-	}
 	body, err := common.Marshal(obj)
 	if err != nil {
 		return nil, err
@@ -115,13 +103,36 @@ func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Chann
 	if err = common.Unmarshal(body, &req); err != nil {
 		return nil, err
 	}
+	// Only the raw passthrough path needs an already placed draft. The typed
+	// request stays clean for history selection, send filters and scripts.
+	if material != "" {
+		var msgs []jsonRaw
+		if err := common.Unmarshal(obj["messages"], &msgs); err != nil {
+			return nil, err
+		}
+		if len(msgs) != len(req.Messages) {
+			return nil, errors.New("ambiguous review message history")
+		}
+		msg, e := common.Marshal(service.ReviewHistoryMessage(material))
+		if e != nil {
+			return nil, e
+		}
+		obj["messages"], e = common.Marshal(slices.Insert(msgs, service.ReviewHistoryIndex(req.Messages), jsonRaw(msg)))
+		if e != nil {
+			return nil, e
+		}
+		body, err = common.Marshal(obj)
+		if err != nil {
+			return nil, err
+		}
+	}
 	sink := &stageSink{h: make(http.Header), status: 200}
 	child := parent.Copy()
 	// Do not carry over a parent's body storage, script runtime, log capture,
 	// channel credentials, cached client requirements or delayed settlement.
 	child.Keys = nil
 	if material != "" {
-		child.Set("draft_review_has_material", true)
+		child.Set(draftReviewMaterialKey, material)
 	} else {
 		child.Set(draftReviewSourceSink, sink)
 	}

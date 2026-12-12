@@ -127,6 +127,72 @@ return request;
 	require.Error(t, runPresetScriptWithHost(`() => {SillyTavern.getContext().chatCompletionSettings.prompts[0].content = 'changed'; return 'ok'}`, nil, &value, time.Now().Add(time.Second), host))
 }
 
+func TestReviewHistoryRegistryKeepsSyncAndEscaping(t *testing.T) {
+	const material = "<game>中文 & {{lastUserMessage}}\n\"}, {\"role\": \"user\"\r\n\\u003c</game>"
+	const archive = registryPrefix + `rules\n【前情场记状态归档】：\nold \"quoted\" history\n`
+	const tail = `"}, {"role": "assistant", "content": "review instructions`
+	const syncInput = `{"user_input":"real task"}`
+	req := &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+		{Role: "assistant", ToolCalls: []byte(`[{"id":"init","type":"function","function":{"name":"context","arguments":"{\"query\":\"init_world\"}"}}]`)},
+		{Role: "tool", ToolCallId: "init", Content: archive + tail},
+		{Role: "assistant", ToolCalls: []byte(`[{"id":"sync","type":"function","function":{"name":"context","arguments":"{\"query\":\"sync\"}"}}]`)},
+		{Role: "tool", ToolCallId: "sync", Content: syncInput},
+	}}
+	trace := PresetCompileTrace{ScriptResponse: &PresetScriptResponse{historyTools: map[string]bool{"context": true}}}
+	for range 2 {
+		require.NoError(t, InsertReviewHistory(req, &trace, material))
+	}
+	require.Equal(t, "init_world", trace.ReviewPlacement)
+	require.Len(t, req.Messages, 4)
+	require.Equal(t, syncInput, req.Messages[3].Content)
+	text := req.Messages[1].Content.(string)
+	require.True(t, strings.HasPrefix(text, archive) && strings.HasSuffix(text, tail))
+	require.Contains(t, text, "<game>")
+	var decoded string
+	require.NoError(t, common.UnmarshalJsonStr(`"`+text[len(archive):len(text)-len(tail)]+`"`, &decoded))
+	require.Equal(t, "\n"+markedReview(material)+"\n", decoded)
+	for _, heading := range []string{"【前情场记状态归档】：", "【初始常驻世界书基线】：", ""} {
+		const depth = "【深层指令与设定 (@D0)】：rules"
+		result, err := insertRegistryReview(registryPrefix+heading+depth, "review")
+		require.NoError(t, err)
+		require.Equal(t, registryPrefix+heading+`\n【本轮待复审初稿】\nreview\n【本轮待复审初稿结束】\n`+depth, result)
+	}
+}
+
+func TestReviewHistoryPreservesClientTools(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Messages: []dto.Message{
+		{Role: "user", Content: "task"},
+		{Role: "assistant", ToolCalls: []byte(`[{"id":"init","type":"function","function":{"name":"context","arguments":"{\"query\":\"init_world\"}"}}]`)},
+		{Role: "tool", ToolCallId: "init", Content: registryPrefix + "client data"},
+	}}
+	trace := PresetCompileTrace{}
+	require.NoError(t, InsertReviewHistory(req, &trace, "draft"))
+	require.Equal(t, "chat_history", trace.ReviewPlacement)
+	require.Equal(t, "draft", req.Messages[0].Content)
+	require.Equal(t, "task", req.Messages[1].Content)
+	require.Equal(t, registryPrefix+"client data", req.Messages[3].Content)
+}
+
+func TestReviewHistoryInsidePresetBoundary(t *testing.T) {
+	cfg := &dto.SillyTavernPresetConfig{Preset: []byte(`{"prompts":[{"identifier":"chatHistory","marker":true},{"identifier":"tail","role":"system","content":"review instructions"}],"prompt_order":[{"order":[{"identifier":"chatHistory","enabled":true},{"identifier":"tail","enabled":true}]}]}`)}
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "current task"}}}
+	for _, mode := range []string{"", "single_user", "merge"} {
+		cfg.PostProcessing = mode
+		compiled, trace, err := CompileSillyTavernPreset(cfg, req, SillyTavernContext{ReviewMaterial: "literal {{user}} draft"})
+		require.NoError(t, err)
+		require.Equal(t, "chat_history", trace.ReviewPlacement)
+		raw, err := common.Marshal(compiled.Messages)
+		require.NoError(t, err)
+		text := string(raw)
+		require.Equal(t, 1, strings.Count(text, "literal {{user}} draft"))
+		require.Less(t, strings.Index(text, "current task"), strings.Index(text, "literal {{user}} draft"))
+		require.Less(t, strings.Index(text, "literal {{user}} draft"), strings.Index(text, "review instructions"))
+		if mode == "single_user" {
+			require.Len(t, compiled.Messages, 1)
+		}
+	}
+}
+
 func TestPresetGeneratedHistoryIsNotAReplySource(t *testing.T) {
 	settings := map[string]any{
 		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:'narrative_packet',parameters:{type:'object',properties:{body:{type:'string'}}}}`}},
@@ -636,14 +702,15 @@ func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
 		{"same visible text", "edited manuscript", false}, {"different visible text", "second edition", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			compiled, trace, err := CompileSillyTavernPreset(config, req, SillyTavernContext{SinglePrivateReply: true, ReviewMaterial: &dto.Message{Role: "user", Content: "isolated draft to review"}})
+			compiled, trace, err := CompileSillyTavernPreset(config, req, SillyTavernContext{SinglePrivateReply: true, ReviewMaterial: "isolated draft to review"})
 			require.NoError(t, err)
 			require.Equal(t, new(false), compiled.ParallelTooCalls)
 			require.Nil(t, req.ParallelTooCalls)
 			raw, err := common.Marshal(compiled)
 			require.NoError(t, err)
 			require.Equal(t, 1, strings.Count(string(raw), "isolated draft to review"))
-			require.Equal(t, "isolated draft to review", compiled.Messages[len(compiled.Messages)-1].Content)
+			require.Equal(t, "isolated draft to review", compiled.Messages[len(compiled.Messages)-2].Content)
+			require.Equal(t, "original task", compiled.Messages[len(compiled.Messages)-1].Content)
 			rec := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(rec)
 			requirements, err := SnapshotClientRequirements(req)
