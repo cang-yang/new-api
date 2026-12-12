@@ -27,27 +27,26 @@ import (
 // A plain OpenAI client can omit it: incoming system messages remain generic
 // chat history and are never guessed to be a particular SillyTavern marker.
 type SillyTavernContext struct {
-	RequestContext     context.Context `json:"-"`
-	ReviewMaterial     string          `json:"-"` // workflow-owned; never a user turn or script input
-	SinglePrivateReply bool            `json:"-"` // OpenAI wire adapter supports the single-call control
-	internalReplyOnly  bool            // compiler-owned; never decoded from client context
-	discoverSources    bool            // inspection only; never grants runtime approval
-	scriptClient       *dto.GeneralOpenAIRequest
-	worldbookConfig    *dto.WorldbookConfig
-	worldbookPreview   *WorldbookPreview
-	worldbookSource    *dto.GeneralOpenAIRequest
-	User               string            `json:"user,omitempty"`
-	Char               string            `json:"char,omitempty"`
-	LastUserMessage    string            `json:"last_user_message,omitempty"`
-	Markers            map[string]string `json:"markers,omitempty"`
-	ChatHistory        []dto.Message     `json:"chat_history,omitempty"`
-	DialogueExamples   [][]dto.Message   `json:"dialogue_examples,omitempty"`
-	Variables          map[string]string `json:"variables,omitempty"`
-	GlobalVariables    map[string]string `json:"global_variables,omitempty"`
-	MacroValues        map[string]string `json:"macro_values,omitempty"`
-	ChatID             string            `json:"chat_id,omitempty"`
-	Input              *string           `json:"input,omitempty"`
-	Now                time.Time         `json:"-"`
+	RequestContext    context.Context `json:"-"`
+	ReviewMaterial    string          `json:"-"` // workflow-owned; never a user turn or script input
+	internalReplyOnly bool            // compiler-owned; never decoded from client context
+	discoverSources   bool            // inspection only; never grants runtime approval
+	scriptClient      *dto.GeneralOpenAIRequest
+	worldbookConfig   *dto.WorldbookConfig
+	worldbookPreview  *WorldbookPreview
+	worldbookSource   *dto.GeneralOpenAIRequest
+	User              string            `json:"user,omitempty"`
+	Char              string            `json:"char,omitempty"`
+	LastUserMessage   string            `json:"last_user_message,omitempty"`
+	Markers           map[string]string `json:"markers,omitempty"`
+	ChatHistory       []dto.Message     `json:"chat_history,omitempty"`
+	DialogueExamples  [][]dto.Message   `json:"dialogue_examples,omitempty"`
+	Variables         map[string]string `json:"variables,omitempty"`
+	GlobalVariables   map[string]string `json:"global_variables,omitempty"`
+	MacroValues       map[string]string `json:"macro_values,omitempty"`
+	ChatID            string            `json:"chat_id,omitempty"`
+	Input             *string           `json:"input,omitempty"`
+	Now               time.Time         `json:"-"`
 }
 
 type PresetMessageSource struct {
@@ -698,10 +697,6 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 		before := len(compiled.Messages)
 		if err := protocolPlan.applyRequest(compiled); err != nil {
 			return nil, trace, err
-		}
-		name := presetToolChoiceName(compiled.ToolChoice)
-		if _, private := protocolPlan.containers[name]; context.SinglePrivateReply && private && len(protocolPlan.visible) == 0 && compiled.ParallelTooCalls == nil {
-			compiled.ParallelTooCalls = new(false)
 		}
 		if len(compiled.Messages) > before {
 			for index := range trace.Messages {

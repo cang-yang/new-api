@@ -46,7 +46,7 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, db.Create(&token).Error)
 	var counts [2]atomic.Int32
 	var revokeAfterDraft atomic.Bool
-	var skipReview, failReview atomic.Bool
+	var skipReview, failReview, embeddedFailure, missingDraftTool, persistentFailure atomic.Bool
 	var refs [2]reviewChannelRef
 	for i, name := range []string{"draft", "review"} {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +59,10 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			msg := name
 			if i == 0 {
+				if missingDraftTool.Swap(false) {
+					_, _ = io.WriteString(w, `{"error":{"message":"Upstream did not return required tool call"}}`)
+					return
+				}
 				msg = "source-draft"
 				if skipReview.Load() {
 					msg = "source-skip"
@@ -68,6 +72,10 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 				body, err := io.ReadAll(r.Body)
 				if err != nil || common.Unmarshal(body, &req) != nil || len(req.Messages) < 2 || req.Messages[len(req.Messages)-2].Content != "review-only:draft" || req.Messages[len(req.Messages)-1].Role != "user" {
 					t.Error("B did not receive the exact candidate matched by the workflow")
+				}
+				if embeddedFailure.Swap(false) || persistentFailure.Load() {
+					_, _ = io.WriteString(w, "\n\n\n\n"+`{"error":{"message":"Internal server error: Upstream violated single tool call constraint","type":"upstream_error"}}`)
+					return
 				}
 				if failReview.Load() {
 					w.WriteHeader(http.StatusServiceUnavailable)
@@ -171,6 +179,8 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 					ID     int64  `json:"audit_id"`
 					Output string `json:"output_id"`
 					Status int    `json:"upstream_status"`
+					Result int    `json:"status"`
+					Stop   string `json:"retry_stop"`
 					Reason string `json:"reason"`
 				} `json:"attempts"`
 			} `json:"draft_review"`
@@ -223,6 +233,66 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	router.ServeHTTP(pinnedReplay, service.WithAuditReplayChannel(request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write again"}]}`), parent.Id))
 	require.Equal(t, http.StatusOK, pinnedReplay.Code, pinnedReplay.Body.String())
 	require.Contains(t, pinnedReplay.Body.String(), `"content":"review"`)
+	beforeA, beforeB := counts[0].Load(), counts[1].Load()
+	embeddedFailure.Store(true)
+	recovered := httptest.NewRecorder()
+	router.ServeHTTP(recovered, request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write again"}]}`))
+	require.Contains(t, recovered.Body.String(), `"content":"review"`)
+	require.Equal(t, beforeA+1, counts[0].Load())
+	require.Equal(t, beforeB+2, counts[1].Load())
+	retryTrace, err := model.GetAuditTraceByRequestId(recovered.Header().Get("X-Test-Trace"))
+	require.NoError(t, err)
+	retried, err := model.ListAuditAttempts(retryTrace.Id)
+	require.NoError(t, err)
+	require.Len(t, retried, 3)
+	require.Equal(t, 200, retried[1].HTTPStatus)
+	require.Equal(t, "failed", retried[1].State)
+	require.True(t, retried[1].Complete)
+	require.Equal(t, "upstream_error", retried[1].TerminalKind)
+	var billed []model.Log
+	require.NoError(t, db.Where("type = ? AND request_id = ?", model.LogTypeConsume, retryTrace.RequestId).Find(&billed).Error)
+	require.Len(t, billed, 1)
+	require.Equal(t, rows[0].Quota, billed[0].Quota)
+	require.NoError(t, common.Unmarshal([]byte(billed[0].Other), &metadata))
+	require.Len(t, metadata.Admin.Workflow.Attempts, 3)
+	rejected := metadata.Admin.Workflow.Attempts[1]
+	require.Equal(t, "upstream_tool_limit", rejected.Reason)
+	require.Equal(t, 502, rejected.Result)
+	require.Equal(t, 200, rejected.Status)
+	require.Empty(t, rejected.Output)
+	for _, tc := range []struct {
+		failA              bool
+		a, b               int32
+		billedTokens       int
+		want, reason, stop string
+	}{
+		{true, 2, 1, 20, "review", "upstream_tool_missing", ""},
+		{false, 1, 2, 10, "draft", "upstream_tool_limit", "attempt_limit"},
+	} {
+		beforeA, beforeB := counts[0].Load(), counts[1].Load()
+		missingDraftTool.Store(tc.failA)
+		persistentFailure.Store(!tc.failA)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"same input"}]}`))
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Contains(t, rec.Body.String(), `"content":"`+tc.want+`"`)
+		require.Equal(t, beforeA+tc.a, counts[0].Load())
+		require.Equal(t, beforeB+tc.b, counts[1].Load())
+		var charges []model.Log
+		require.NoError(t, db.Where("type = ? AND request_id = ?", model.LogTypeConsume, rec.Header().Get("X-Test-Trace")).Find(&charges).Error)
+		require.Len(t, charges, 1)
+		require.Equal(t, tc.billedTokens, charges[0].PromptTokens)
+		metadata.Admin.Workflow.Attempts = nil
+		require.NoError(t, common.Unmarshal([]byte(charges[0].Other), &metadata))
+		require.Len(t, metadata.Admin.Workflow.Attempts, 3)
+		idx := 2
+		if tc.failA {
+			idx = 0
+		}
+		require.Equal(t, tc.reason, metadata.Admin.Workflow.Attempts[idx].Reason)
+		require.Equal(t, tc.stop, metadata.Admin.Workflow.Attempts[idx].Stop)
+	}
+	persistentFailure.Store(false)
 	for _, tc := range []struct {
 		skip bool
 		want string

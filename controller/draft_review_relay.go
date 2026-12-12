@@ -235,9 +235,9 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 			status := apiErr.StatusCode
 			reason := st.ctx.GetString("composite_failure_reason")
 			if reason == "" {
-				reason = "relay_error"
+				reason = service.UpstreamFailureReason(apiErr)
 			}
-			terminal := apiErr.GetErrorCode() == service.ContentMatch || apiErr.GetErrorCode() == service.ContentUnavailable || apiErr.GetErrorCode() == types.ErrorCodePromptBlocked || service.IsViolationFeeCode(apiErr.GetErrorCode()) || status == http.StatusForbidden || status == http.StatusUnauthorized || service.HasCSAMViolationMarker(apiErr)
+			terminal := reason == "upstream_auth" || reason == "upstream_policy" || apiErr.GetErrorCode() == service.ContentMatch || apiErr.GetErrorCode() == service.ContentUnavailable || apiErr.GetErrorCode() == types.ErrorCodePromptBlocked || service.IsViolationFeeCode(apiErr.GetErrorCode()) || status == http.StatusForbidden || status == http.StatusUnauthorized || service.HasCSAMViolationMarker(apiErr)
 			if apiErr.GetErrorCode() == service.ContentMatch {
 				for _, ev := range service.RequestPolicy(st.ctx).Events() {
 					if ev.Decision.Action == "cooldown" && slices.ContainsFunc(publicRules, func(r contentpolicy.Rule) bool { return r.Name == ev.Rule }) {
@@ -246,7 +246,10 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 					}
 				}
 			}
-			return draftreview.Reply{}, &draftreview.Failure{Cause: apiErr, Reason: reason, Status: status, Terminal: terminal, RetryAfter: workflowRetryDelay(st.ctx.GetString("composite_retry_after")), Retryable: !terminal && !types.IsSkipRetryError(apiErr) && !operation_setting.IsAlwaysSkipRetryCode(apiErr.GetErrorCode()) && !operation_setting.IsAlwaysSkipRetryStatusCode(status) && operation_setting.ShouldRetryByStatusCode(status)}
+			retryable := !terminal && reason != "upstream_quota" && reason != "upstream_request" &&
+				!types.IsSkipRetryError(apiErr) && !operation_setting.IsAlwaysSkipRetryCode(apiErr.GetErrorCode()) &&
+				!operation_setting.IsAlwaysSkipRetryStatusCode(status) && operation_setting.ShouldRetryByStatusCode(status)
+			return draftreview.Reply{}, &draftreview.Failure{Cause: apiErr, Reason: reason, Status: status, Terminal: terminal, RetryAfter: workflowRetryDelay(st.ctx.GetString("composite_retry_after")), Retryable: retryable}
 		}
 		reply, e := st.response()
 		if e != nil {

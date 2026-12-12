@@ -56,6 +56,22 @@ func TestOaiResponsesHandlerRejectsCompletedResponseWithoutOutput(t *testing.T) 
 	require.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
 }
 
+func TestOaiStreamHandlerRejectsErrorBeforeDone(t *testing.T) {
+	setEmptyResponseTestStreamingTimeout(t)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader(": ping\n\ndata: " + `{"error":{"message":"Upstream did not return required tool call"}}` + "\n\ndata: [DONE]\n\n"))}
+	info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "test-model"}}
+	usage, err := OaiStreamHandler(c, info, response)
+	require.Nil(t, usage)
+	require.NotNil(t, err)
+	require.Equal(t, 502, err.StatusCode)
+	require.Contains(t, err.Error(), "required tool call")
+	require.Empty(t, recorder.Body.String())
+}
+
 func TestOaiStreamHandlerRejectsDoneWithoutAnyEvents(t *testing.T) {
 	setEmptyResponseTestStreamingTimeout(t)
 	recorder := httptest.NewRecorder()

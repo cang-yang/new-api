@@ -125,8 +125,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	var envelopeErr *types.NewAPIError
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		if strings.Contains(data, `"error"`) {
+			if err := service.OpenAIEnvelopeError(service.ChatErrorFrame([]byte(data)), resp.StatusCode); err != nil {
+				envelopeErr = err
+				stopStream(sr, err)
+				return
+			}
+		}
 		if lastStreamData != "" {
 			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
 				common.SysLog(common.LogText("error handling stream format: %s", err.Error()))
@@ -146,6 +154,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 		}
 	})
+	if envelopeErr != nil {
+		return nil, envelopeErr
+	}
 	streamOutcome := info.StreamStatus.Outcome(info.ReceivedResponseCount)
 	replyStopped := errors.Is(context.Cause(c.Request.Context()), relaycommon.ErrReplyPluginStopped)
 	if streamOutcome != relaycommon.StreamResultComplete && !replyStopped {
@@ -300,8 +311,8 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if err := service.OpenAIEnvelopeError(simpleResponse.GetOpenAIError(), resp.StatusCode); err != nil {
+		return nil, err
 	}
 	if info.RelayMode != relayconstant.RelayModeEmbeddings && len(simpleResponse.Choices) == 0 {
 		return nil, types.NewOpenAIError(fmt.Errorf("upstream returned an empty chat completion"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)

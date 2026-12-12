@@ -91,7 +91,7 @@ func TestHistoryProbeDoesNotApproveOrCacheMultiTurnBehavior(t *testing.T) {
 	cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{if(request.messages.length>4) request.messages[2].content="short";return request}`}})
 	report, err := BuildPresetCapabilityReport(cfg, nil)
 	require.NoError(t, err)
-	report.CheckHistory(cfg, false)
+	report.CheckHistory(cfg)
 	require.NotNil(t, report.HistoryProbe)
 	require.Equal(t, "changed", report.HistoryProbe.Status)
 	require.Equal(t, 3, report.HistoryProbe.ExactInputs)

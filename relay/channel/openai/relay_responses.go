@@ -31,8 +31,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if err := service.OpenAIEnvelopeError(responsesResponse.GetOpenAIError(), resp.StatusCode); err != nil {
+		return nil, err
 	}
 	if len(responsesResponse.Output) == 0 {
 		return nil, types.NewOpenAIError(fmt.Errorf("upstream returned an empty responses result"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)

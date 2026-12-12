@@ -221,6 +221,7 @@ export interface LogOtherData {
         audit_id?: number
         output_id?: string
         reason?: string
+        retry_stop?: string
         upstream_status?: number
         outcome: string
         status?: number

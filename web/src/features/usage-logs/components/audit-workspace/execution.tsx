@@ -33,7 +33,11 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 
 import { getReplayCapture } from '../../api'
-import type { AuditCapture } from '../../lib/audit-workspace'
+import {
+  type AuditCapture,
+  reviewAttemptLabel,
+  reviewAttemptReason,
+} from '../../lib/audit-workspace'
 import { diffJsonText } from '../../lib/json-diff'
 import type { BodyAudit, ReviewHistory } from '../../types'
 import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
@@ -141,7 +145,7 @@ export function AuditExecution(props: {
       HTTP: selected.http_status,
       [t('Status')]: states[selected.state] ?? selected.state,
       [t('Outcome')]: attempt
-        ? t(`review_attempt_${attempt.outcome}`)
+        ? reviewAttemptLabel(t, attempt, props.workflow?.outcome)
         : selected.outcome || undefined,
       [t('Response Time')]:
         duration === undefined ? undefined : `${duration} ms`,
@@ -150,7 +154,14 @@ export function AuditExecution(props: {
       [t('Request Conversion')]:
         `${selected.request_format} → ${selected.upstream_format}`,
       [t('Target')]: selected.target,
-      [t('End Reason')]: selected.terminal_kind,
+      [t('End Reason')]:
+        selected.terminal_kind === 'upstream_error'
+          ? t('audit_reason_upstream_error')
+          : selected.terminal_kind,
+      [t('Stage status')]: attempt?.status,
+      [t('Reason')]: attempt
+        ? reviewAttemptReason(t, attempt) || undefined
+        : undefined,
       [t('Error')]: selected.error_message || selected.error_code || undefined,
     }),
     encoding: 'utf-8',
@@ -237,7 +248,7 @@ export function AuditExecution(props: {
               </span>
               {step && (
                 <span className='text-xs'>
-                  {t(`review_attempt_${step.outcome}`)}
+                  {reviewAttemptLabel(t, step, props.workflow?.outcome)}
                 </span>
               )}
             </Button>
@@ -252,12 +263,12 @@ export function AuditExecution(props: {
           {part !== 'diagnostics' && <AttemptHistoryCheck value={diagnostic} />}
           {attempt && (
             <p className='w-full text-sm'>
-              {t(`review_attempt_${attempt.outcome}`)}
+              {reviewAttemptLabel(t, attempt, props.workflow?.outcome)}
               {attempt.status
                 ? ` · ${t('Stage status')} ${attempt.status}`
                 : ''}
-              {attempt.reason &&
-                ` · ${t(`audit_reason_${attempt.reason}`, { defaultValue: attempt.reason })}`}
+              {(attempt.reason || attempt.retry_stop) &&
+                ` · ${reviewAttemptReason(t, attempt)}`}
             </p>
           )}
           {['response', 'request'].map((id) => (

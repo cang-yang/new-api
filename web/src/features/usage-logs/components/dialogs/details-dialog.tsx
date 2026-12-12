@@ -80,6 +80,10 @@ import { useAuthStore } from '@/stores/auth-store'
 
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
+import {
+  reviewAttemptLabel,
+  reviewAttemptReason,
+} from '../../lib/audit-workspace'
 import { getErrorIncidentSummary } from '../../lib/error-incident'
 import {
   parseLogOther,
@@ -1043,6 +1047,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               value={[
                 t(`review_outcome_${draftReview.outcome}`),
                 draftReview.decision &&
+                  !draftReview.decision.review &&
                   t(`review_reason_${draftReview.decision.reason}`),
               ]
                 .filter(Boolean)
@@ -1061,12 +1066,12 @@ export function DetailsDialog(props: DetailsDialogProps) {
                         ref.model,
                         typeof a.elapsed_ms === 'number' &&
                           `${a.elapsed_ms} ms`,
-                        t(`review_attempt_${a.outcome}`),
+                        reviewAttemptLabel(t, a, draftReview.outcome),
                         a.upstream_status &&
                           `${t('Upstream response')} · HTTP ${a.upstream_status}`,
                         a.status && `${t('Stage status')} ${a.status}`,
-                        a.reason &&
-                          `${t('Reason')}: ${t(`audit_reason_${a.reason}`, { defaultValue: a.reason })}`,
+                        (a.reason || a.retry_stop) &&
+                          `${t('Reason')}: ${reviewAttemptReason(t, a)}`,
                         a.rule,
                       ]
                         .filter(Boolean)

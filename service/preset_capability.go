@@ -50,7 +50,7 @@ type PresetCapabilityReport struct {
 
 // The management UI can exercise real compilation separately from source
 // discovery. A discovery probe must never bless its own unapproved tool.
-func (report *PresetCapabilityReport) CheckHistory(config *dto.SillyTavernPresetConfig, singlePrivate bool) {
+func (report *PresetCapabilityReport) CheckHistory(config *dto.SillyTavernPresetConfig) {
 	if config == nil || report.ProbeStatus != "completed" || report.ReplySourceIssue != "" {
 		return
 	}
@@ -61,7 +61,7 @@ func (report *PresetCapabilityReport) CheckHistory(config *dto.SillyTavernPreset
 		{Role: "assistant", Content: "Second item: B."},
 		{Role: "user", Content: "List both items."},
 	}}
-	got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), sample, SillyTavernContext{SinglePrivateReply: singlePrivate}, false)
+	got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), sample, SillyTavernContext{}, false)
 	if err != nil {
 		report.HistoryProbeFailure = AdaptationErrorStage(err)
 		return

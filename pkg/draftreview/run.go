@@ -22,10 +22,11 @@ const (
 // Text is the client-ready reply used for retries, merging and fallback.
 // BeforeRegex is the review source; nil means Text is unchanged.
 type Reply struct {
-	Text        string
-	BeforeRegex *string `json:"-"`
-	Opaque      bool
-	Refused     bool
+	Text         string
+	BeforeRegex  *string  `json:"-"`
+	Alternatives []string `json:"-"` // distinct sources with the same client delivery
+	Opaque       bool
+	Refused      bool
 }
 type Failure struct {
 	Reason     string // host-defined diagnostic only, never provider text
@@ -42,6 +43,7 @@ type Attempt struct {
 	Number    int    `json:"attempt"`
 	Rule      string `json:"rule,omitempty"`
 	Outcome   string `json:"outcome"`
+	RetryStop string `json:"retry_stop,omitempty"`
 	Status    int    `json:"status,omitempty"`
 	ElapsedMS int64  `json:"elapsed_ms"`
 }
@@ -75,10 +77,30 @@ func (p *Plan) prepareReview(a Reply) (Decision, error) {
 	if a.BeforeRegex != nil {
 		source = *a.BeforeRegex
 	}
+	deadline := time.Now().Add(2 * time.Second)
+	first, err := p.prepareSource(source, deadline)
+	if err != nil {
+		return first, err
+	}
+	for _, other := range a.Alternatives {
+		next, err := p.prepareSource(other, deadline)
+		if err != nil {
+			return next, err
+		}
+		// Compare what B will actually receive. For a partial rewrite the
+		// passage identifying the replacement must agree as well.
+		if first.Review != next.Review || first.Reason != next.Reason || first.Candidate != next.Candidate ||
+			p.partial && first.Review && first.Source[first.Start:first.End] != next.Source[next.Start:next.End] {
+			return Decision{Reason: "review_source_conflict"}, errors.New("multiple distinct review manuscripts")
+		}
+	}
+	return first, nil
+}
+
+func (p *Plan) prepareSource(source string, deadline time.Time) (Decision, error) {
 	if len(source) > TextLimit || !utf8.ValidString(source) || strings.TrimSpace(source) == "" {
 		return Decision{Reason: "review_source_unavailable"}, errors.New("could not read the original draft")
 	}
-	deadline := time.Now().Add(2 * time.Second)
 	d := Decision{}
 	source, err := applyReviewRules(source, p.draftRules, &d, deadline)
 	if err != nil {
@@ -221,17 +243,22 @@ func (p *Plan) runStage(ctx context.Context, s Stage, material string, cfg retry
 			entry.Reason = "request_cancelled"
 		}
 		entry.Outcome = "failed"
-		retry := f.Retryable && !f.Terminal && i < cfg.extra && (len(cfg.codes) == 0 || f.Status == 200 || slices.Contains(cfg.codes, f.Status))
-		if retry && f.RetryAfter > 0 {
-			if end, ok := ctx.Deadline(); ok && time.Until(end) <= f.RetryAfter {
-				retry = false
-			}
-		}
-		if retry {
+		end, bounded := ctx.Deadline()
+		switch {
+		case f.Terminal || !f.Retryable:
+			entry.RetryStop = "not_retryable"
+		case len(cfg.codes) != 0 && f.Status != 200 && !slices.Contains(cfg.codes, f.Status):
+			entry.RetryStop = "status_filter"
+		case i >= cfg.extra:
+			entry.RetryStop = "attempt_limit"
+		case bounded && time.Until(end)-f.RetryAfter <= time.Since(started)+time.Second:
+			// Reserve one observed attempt plus time to deliver a valid fallback.
+			entry.RetryStop = "time_budget"
+		default:
 			entry.Outcome = "retry"
 		}
 		out.Attempts = append(out.Attempts, entry)
-		if !retry {
+		if entry.RetryStop != "" {
 			return Reply{}, f
 		}
 		if f.RetryAfter > 0 {

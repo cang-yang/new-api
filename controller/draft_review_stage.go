@@ -36,6 +36,7 @@ type stageSink struct {
 	body              bytes.Buffer
 	beforeRegex       []byte
 	ambiguousDraft    bool
+	alternatives      [][]byte
 	status            int
 	written, overflow bool
 }
@@ -180,8 +181,18 @@ func (s *preparedDraftStage) response() (draftreview.Reply, error) {
 	}
 	reply, err := decodeStageReply(w.body.Bytes())
 	if err == nil && !reply.Opaque && w.ambiguousDraft {
-		reply.BeforeRegex = new("")
-		return reply, nil
+		if len(w.alternatives) == 0 || len(w.beforeRegex) == 0 {
+			reply.BeforeRegex = new("")
+			return reply, nil
+		}
+		for _, raw := range w.alternatives {
+			other, e := decodeStageReply(raw)
+			if e != nil || other.Opaque {
+				reply.BeforeRegex = new("")
+				return reply, nil
+			}
+			reply.Alternatives = append(reply.Alternatives, other.Text)
+		}
 	}
 	if err != nil || reply.Opaque || w.beforeRegex == nil || bytes.Equal(w.beforeRegex, w.body.Bytes()) {
 		return reply, err

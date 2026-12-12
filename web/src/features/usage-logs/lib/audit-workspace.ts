@@ -18,10 +18,46 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
+import type { ReviewHistory } from '../types'
 import type {
   BodyAuditMediaItem,
   ParsedBodyAuditResponse,
 } from './body-audit-response'
+
+type ReviewAttempt = ReviewHistory['attempts'][number]
+
+export function reviewAttemptLabel(
+  t: TFunction,
+  attempt: ReviewAttempt,
+  outcome?: string
+) {
+  if (attempt.outcome === 'accepted' && outcome && outcome !== 'failed') {
+    if (attempt.stage === 'draft' && outcome === 'reviewed') {
+      return t('review_attempt_source')
+    }
+    if (
+      (attempt.stage === 'draft' &&
+        ['draft_only', 'skipped', 'fallback'].includes(outcome)) ||
+      (attempt.stage === 'review' && outcome === 'reviewed')
+    ) {
+      return t('review_attempt_delivered')
+    }
+  }
+  return t(`review_attempt_${attempt.outcome}`)
+}
+
+export function reviewAttemptReason(t: TFunction, attempt: ReviewAttempt) {
+  return [
+    attempt.reason &&
+      t(`audit_reason_${attempt.reason}`, { defaultValue: attempt.reason }),
+    attempt.retry_stop &&
+      t(`review_stop_${attempt.retry_stop}`, {
+        defaultValue: attempt.retry_stop,
+      }),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
 
 export interface AuditDocument {
   id: string

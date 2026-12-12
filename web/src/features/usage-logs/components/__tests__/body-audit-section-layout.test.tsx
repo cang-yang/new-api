@@ -502,6 +502,7 @@ test('a review transport success does not hide a subsequent stage failure', asyn
         upstream_status: 200,
         status: 500,
         reason: 'response_validation',
+        retry_stop: 'time_budget',
       },
     ],
   })
@@ -511,7 +512,7 @@ test('a review transport success does not hide a subsequent stage failure', asyn
   expect(await screen.findByText('Wire manuscript')).toBeVisible()
   expect(screen.getByRole('button', { name: /2141.*HTTP 200/ })).toBeVisible()
   expect(
-    screen.getByText(/Stage status 500.*response_validation/)
+    screen.getByText(/Stage status 500.*response_validation.*time_budget/)
   ).toBeVisible()
 })
 

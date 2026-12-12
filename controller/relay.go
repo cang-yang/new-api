@@ -442,10 +442,19 @@ func deliverChannelAttempt(c *gin.Context, format types.RelayFormat, info *relay
 			if c.GetBool("composite_stage_log") {
 				c.Set("composite_failure_reason", service.ResponseProcessingFailureStage(err))
 			}
-			apiErr = types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			// Only the workflow holds settlement until after the reply filter.
+			// An ordinary adapter may already have billed a completed response.
+			if apiErr == nil && c.GetBool("composite_stage_log") && filter.RetryPrivateConflict(err) {
+				apiErr = types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+			} else {
+				apiErr = types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+			}
 		} else if sink, ok := common.GetContextKeyType[*stageSink](c, draftReviewSourceSink); ok && apiErr == nil {
 			source, unique := filter.ReviewSource()
 			sink.beforeRegex, sink.ambiguousDraft = source, !unique
+			if !unique {
+				sink.beforeRegex, sink.alternatives = filter.BeforeReceiveRegex(), filter.ReviewAlternatives()
+			}
 		}
 	}
 	return apiErr, true
@@ -601,7 +610,6 @@ func compileSelectedChat(c *gin.Context, request *kitdto.GeneralOpenAIRequest, s
 			return service.ChatAdaptation{}, seekErr
 		}
 	}
-	context.SinglePrivateReply = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeOpenAI
 	context.ReviewMaterial = c.GetString(draftReviewMaterialKey)
 	if c.Request != nil {
 		context.RequestContext = c.Request.Context()

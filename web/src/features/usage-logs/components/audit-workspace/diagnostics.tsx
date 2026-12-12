@@ -110,6 +110,9 @@ const stageSummaryKeys: Record<string, Record<string, string>> = {
 }
 
 function diagnosticSummary(stage: DiagnosticStage, t: (key: string) => string) {
+  if (Number(asRecord(stage.details)?.identical_deliveries) > 1) {
+    return t('Repeated private replies produced one identical result')
+  }
   const key = stageSummaryKeys[stage.stage]?.[stage.status]
   if (key) return t(key)
   if (stage.status === 'failed') return t('Processing stopped at this step')

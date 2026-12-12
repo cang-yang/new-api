@@ -1061,13 +1061,23 @@ func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
 		{"same visible text", "edited manuscript", false}, {"different visible text", "second edition", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			compiled, trace, err := CompileSillyTavernPreset(config, req, SillyTavernContext{SinglePrivateReply: true, ReviewMaterial: "isolated draft to review"})
+			compiled, trace, err := CompileSillyTavernPreset(config, req, SillyTavernContext{ReviewMaterial: "isolated draft to review"})
 			require.NoError(t, err)
-			require.Equal(t, new(false), compiled.ParallelTooCalls)
+			require.Nil(t, compiled.ParallelTooCalls)
 			require.Nil(t, req.ParallelTooCalls)
 			raw, err := common.Marshal(compiled)
 			require.NoError(t, err)
 			require.Equal(t, 1, strings.Count(string(raw), "isolated draft to review"))
+			require.False(t, gjson.GetBytes(raw, "parallel_tool_calls").Exists())
+			for _, flag := range []bool{false, true} {
+				explicit := *req
+				explicit.ParallelTooCalls = &flag
+				got, _, err := CompileSillyTavernPreset(config, &explicit, SillyTavernContext{ReviewMaterial: "isolated draft to review"})
+				require.NoError(t, err)
+				wire, err := common.Marshal(got)
+				require.NoError(t, err)
+				require.Equal(t, flag, gjson.GetBytes(wire, "parallel_tool_calls").Value())
+			}
 			require.Equal(t, "isolated draft to review", compiled.Messages[len(compiled.Messages)-2].Content)
 			require.Equal(t, "original task", compiled.Messages[len(compiled.Messages)-1].Content)
 			rec := httptest.NewRecorder()
@@ -1088,6 +1098,7 @@ func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
 			if tc.conflict {
 				require.ErrorIs(t, err, errConflictingPresetReplies)
 				require.Equal(t, "conflicting_preset_replies", ResponseProcessingFailureStage(err))
+				require.True(t, filter.RetryPrivateConflict(err))
 				require.Empty(t, rec.Body.String())
 				return
 			}
@@ -1096,6 +1107,8 @@ func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
 			assert.Equal(t, "private-one<article>edited manuscript</article>", gjson.GetBytes(filter.BeforeReceiveRegex(), "choices.0.message.content").String())
 			source, unique := filter.ReviewSource()
 			require.False(t, unique, "the two pre-regex drafts are different")
+			require.Len(t, filter.ReviewAlternatives(), 1)
+			require.Contains(t, string(filter.ReviewAlternatives()[0]), "private-two")
 			require.Nil(t, source)
 			assert.Equal(t, "stop", gjson.Get(rec.Body.String(), "choices.0.finish_reason").String())
 			assert.EqualValues(t, 10, gjson.Get(rec.Body.String(), "usage.total_tokens").Int())
@@ -1705,7 +1718,7 @@ func TestLocalPresetHistoryMatrix(t *testing.T) {
 			}
 			report, err := BuildPresetCapabilityReport(cfg, nil)
 			require.NoError(t, err)
-			report.CheckHistory(cfg, true)
+			report.CheckHistory(cfg)
 			require.Empty(t, report.HistoryProbeFailure)
 			require.NotNil(t, report.HistoryProbe)
 			h := report.HistoryProbe

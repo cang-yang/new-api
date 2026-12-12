@@ -653,7 +653,7 @@ func (p *presetProtocolPlan) restoreTerminal(response *PresetScriptResponse, bod
 				return "", errConflictingPresetReplies
 			}
 		}
-		if !stream && len(choices) == 1 && p.containers[calls[0].name.String()].ArgumentPointer == nil && presetProtocolHasResponseFormatter(response) {
+		if !stream && len(choices) == 1 && response.tavern == nil && (p.containers[calls[0].name.String()].ArgumentPointer != nil || presetProtocolHasResponseFormatter(response)) {
 			return "", errCompareDeliveredReplies
 		}
 		if len(calls) > 8 && p.containers[calls[0].name.String()].ArgumentPointer == nil {

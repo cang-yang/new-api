@@ -839,7 +839,9 @@ func (capture *bodyAuditCapture) persistAttemptTrace(requestBody []byte, request
 		}
 		state := "succeeded"
 		terminalKind := "protocol_terminal"
-		if capture.status < http.StatusOK || capture.status >= http.StatusBadRequest || !capture.complete {
+		if !responseTruncated && auditHasUpstreamError(responseBody) {
+			state, terminalKind = "failed", "upstream_error"
+		} else if capture.status < http.StatusOK || capture.status >= http.StatusBadRequest || !capture.complete {
 			state = "failed"
 			terminalKind = "incomplete"
 		}

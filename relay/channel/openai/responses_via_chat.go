@@ -31,8 +31,8 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if err := common.Unmarshal(body, &chatResp); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if oaiError := chatResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if err := service.OpenAIEnvelopeError(chatResp.GetOpenAIError(), resp.StatusCode); err != nil {
+		return nil, err
 	}
 
 	info.ObserveResponseModel(chatResp.Model)
@@ -136,7 +136,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 					sr.Stop(upstreamFailure)
 					return
 				}
-				streamErr = types.WithOpenAIError(*oaiError, resp.StatusCode)
+				streamErr = service.OpenAIEnvelopeError(oaiError, resp.StatusCode)
 				stopStream(sr, streamErr)
 				return
 			}

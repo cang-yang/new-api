@@ -5,7 +5,6 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -46,7 +45,6 @@ func PreviewChannelWorldbook(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Worldbook preview request is invalid or too large"})
 		return
 	}
-	request.Context.SinglePrivateReply = request.ChannelType == constant.ChannelTypeOpenAI
 	request.Context.RequestContext = c.Request.Context()
 	preview, err := service.PreviewWorldbookDraft(request.Config, request.SillyTavernPreset, request.SendRules, request.Request, request.Context, request.DraftRevision, request.FinalRequest, request.AdaptationScope)
 	if err != nil {
@@ -88,7 +86,7 @@ func InspectChannelSillyTavernPreset(c *gin.Context) {
 		return
 	}
 	if request.CheckHistory {
-		report.CheckHistory(request.SillyTavernPreset, request.ChannelType == constant.ChannelTypeOpenAI)
+		report.CheckHistory(request.SillyTavernPreset)
 	}
 	common.ApiSuccess(c, report)
 }

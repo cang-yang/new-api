@@ -51,6 +51,7 @@ type ResponseTextFilterWriter struct {
 	structured       bool
 	checkpoint       []byte
 	ambiguousDraft   bool
+	alternatives     [][]byte
 	onlyOutput       bool
 	outputProcessed  bool
 	skipOutput       bool
@@ -538,11 +539,27 @@ func (w *ResponseTextFilterWriter) ReviewSource() ([]byte, bool) {
 	return w.BeforeReceiveRegex(), true
 }
 
+// Only used by the review workflow. nil on overflow means that agreement
+// cannot be proven; ReviewSource still reports ambiguity in that case.
+func (w *ResponseTextFilterWriter) ReviewAlternatives() [][]byte {
+	return w.alternatives
+}
+
+func (w *ResponseTextFilterWriter) RetryPrivateConflict(err error) bool {
+	if !errors.Is(err, errConflictingPresetReplies) || w.scriptResponse == nil || w.scriptResponse.protocol == nil ||
+		w.ResponseWriter.Written() || strings.Contains(w.Header().Get("Content-Type"), "text/event-stream") {
+		return false
+	}
+	p := w.scriptResponse.protocol
+	return len(p.visible) == 0 && len(p.containers) == 1
+}
+
 // processResponse runs restore, validation and transformation in the fixed
 // order and tags any failure with its pipeline stage.
 func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]byte, error) {
 	w.outputProcessed = false
 	w.ambiguousDraft = false
+	w.alternatives = nil
 	if w.transformErr != nil {
 		return nil, w.transformErr
 	}
@@ -709,6 +726,7 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 		return nil, fail
 	}
 	var accepted, beforeRegex []byte
+	sourceBudget := maxFilteredResponseBytes
 	var metadata presetDataHost
 	for i, call := range calls {
 		if !w.deadline.IsZero() && time.Now().After(w.deadline) {
@@ -733,6 +751,7 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 		if i == 0 {
 			accepted = result
 			beforeRegex = probe.checkpoint
+			sourceBudget -= len(beforeRegex)
 			if script.dataHost != nil {
 				metadata = *script.dataHost
 			}
@@ -740,6 +759,12 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 			return nil, fail
 		} else if !bytes.Equal(beforeRegex, probe.checkpoint) {
 			w.ambiguousDraft = true
+			sourceBudget -= len(probe.checkpoint)
+			if sourceBudget < 0 {
+				w.alternatives = nil
+			} else {
+				w.alternatives = append(w.alternatives, probe.checkpoint)
+			}
 		}
 	}
 	if w.scriptResponse.dataHost != nil {

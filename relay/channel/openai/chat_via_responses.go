@@ -37,8 +37,8 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if err := service.OpenAIEnvelopeError(responsesResp.GetOpenAIError(), resp.StatusCode); err != nil {
+		return nil, err
 	}
 
 	info.ObserveResponseModel(responsesResp.Model)

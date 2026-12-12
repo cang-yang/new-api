@@ -5,10 +5,55 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/require"
 )
+
+func TestReviewRequiresAgreementAfterReviewRules(t *testing.T) {
+	for _, agree := range []bool{false, true} {
+		p, err := Compile(Config{Template: "{{draft}}", DraftRules: []dto.TextRegexRule{{ID: "strip", Stage: "receive", Action: "replace", Pattern: `^note\d+:`, Replacement: ""}}})
+		require.NoError(t, err)
+		second := "note2:other"
+		if agree {
+			second = "note2:article"
+		}
+		result, err := p.Run(t.Context(), func(_ context.Context, s Stage, m string) (Reply, *Failure) {
+			if s == Draft {
+				return Reply{Text: "client", BeforeRegex: new("note1:article"), Alternatives: []string{second}}, nil
+			}
+			require.True(t, agree)
+			require.Equal(t, "article", m)
+			return Reply{Text: "edited"}, nil
+		})
+		require.NoError(t, err)
+		if agree {
+			require.Equal(t, "edited", result.Text)
+		} else {
+			require.Equal(t, "client", result.Text)
+			require.Equal(t, "review_source_conflict", result.Decision.Reason)
+			require.Empty(t, result.Decision.Candidate)
+		}
+	}
+}
+
+func TestReviewRetryPreservesDeliveryTime(t *testing.T) {
+	p, err := Compile(Config{})
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), 800*time.Millisecond)
+	defer cancel()
+	r, err := p.Run(ctx, func(_ context.Context, s Stage, _ string) (Reply, *Failure) {
+		if s == Draft {
+			return Reply{Text: "draft"}, nil
+		}
+		return Reply{}, &Failure{Retryable: true, Status: 502}
+	})
+	require.NoError(t, err)
+	require.Equal(t, "draft", r.Text)
+	require.Len(t, r.Attempts, 2)
+	require.Equal(t, "time_budget", r.Attempts[1].RetryStop)
+}
 
 func TestDraftReviewPreservesOriginalAndRetriesOnlyFailedStage(t *testing.T) {
 	p, e := Compile(Config{Pattern: `(?s)<game>(.*?)</game>`, Group: 1, ReplaceCapture: true, Mode: "all", Conditions: []Match{{Type: "length", Op: "gt", Value: 1}, {Type: "regex", Pattern: `(?<=：\n)原始段落$`}}, DraftRetry: Retry{Rules: []ErrorRule{{Name: "busy", Match: Match{Type: "regex", Pattern: `(?<=服务)繁忙`}, Action: "retry"}}}})

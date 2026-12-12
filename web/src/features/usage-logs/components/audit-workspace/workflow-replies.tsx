@@ -120,6 +120,7 @@ export function WorkflowReplies({
         <p className='text-muted-foreground text-sm'>
           {t(`review_outcome_${workflow.outcome}`)}
           {workflow.decision &&
+            !workflow.decision.review &&
             ` · ${t(`review_reason_${workflow.decision.reason}`)}`}
           {workflow.partial &&
             workflow.decision?.review &&
