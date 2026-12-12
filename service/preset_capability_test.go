@@ -87,6 +87,21 @@ func TestBuildPresetCapabilityReportIncludesStaticAndObservedTools(t *testing.T)
 	assert.Contains(t, report.Capabilities, "script runtime")
 }
 
+func TestHistoryProbeDoesNotApproveOrCacheMultiTurnBehavior(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{if(request.messages.length>4) request.messages[2].content="short";return request}`}})
+	report, err := BuildPresetCapabilityReport(cfg, nil)
+	require.NoError(t, err)
+	report.CheckHistory(cfg, false)
+	require.NotNil(t, report.HistoryProbe)
+	require.Equal(t, "changed", report.HistoryProbe.Status)
+	require.Equal(t, 3, report.HistoryProbe.ExactInputs)
+	require.Equal(t, 1, report.HistoryProbe.Exact)
+	require.Equal(t, "script", report.HistoryProbe.ChangeStage)
+	fresh, err := BuildPresetCapabilityReport(cfg, nil)
+	require.NoError(t, err)
+	require.Nil(t, fresh.HistoryProbe)
+}
+
 func TestBuildPresetCapabilityReportRejectsMalformedPreset(t *testing.T) {
 	_, err := BuildPresetCapabilityReport(&dto.SillyTavernPresetConfig{
 		Preset: json.RawMessage(`{"prompts":[}`),

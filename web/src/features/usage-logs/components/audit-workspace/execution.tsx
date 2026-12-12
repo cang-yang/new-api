@@ -37,7 +37,7 @@ import type { AuditCapture } from '../../lib/audit-workspace'
 import { diffJsonText } from '../../lib/json-diff'
 import type { BodyAudit, ReviewHistory } from '../../types'
 import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
-import { AuditDiagnostics } from './diagnostics'
+import { AttemptHistoryCheck, AuditDiagnostics } from './diagnostics'
 import { HistoryComparison } from './history-comparison'
 import { AuditPayload } from './payload'
 import { ReadingViewport } from './reader'
@@ -249,6 +249,7 @@ export function AuditExecution(props: {
           data-audit-chrome='execution'
           className='flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2'
         >
+          {part !== 'diagnostics' && <AttemptHistoryCheck value={diagnostic} />}
           {attempt && (
             <p className='w-full text-sm'>
               {t(`review_attempt_${attempt.outcome}`)}

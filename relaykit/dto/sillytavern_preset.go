@@ -14,15 +14,16 @@ import (
 // SillyTavernPresetConfig is deliberately opt-in and channel scoped. The
 // original preset is kept intact so it can be edited or exported losslessly.
 type SillyTavernPresetConfig struct {
-	SourcePresetID     string               `json:"source_preset_id,omitempty"`
-	ReplyAdapter       *ReplyAdapter        `json:"reply_adapter,omitempty"`
-	DefaultOutput      *PresetDefaultOutput `json:"default_output,omitempty"`
-	RegexFailurePolicy string               `json:"regex_failure_policy,omitempty"`
-	Preset             json.RawMessage      `json:"preset"`
-	Models             []string             `json:"models,omitempty"`
-	User               string               `json:"user,omitempty"`
-	Char               string               `json:"char,omitempty"`
-	ParameterPolicy    string               `json:"parameter_policy,omitempty"` // preset (default) or client
+	RegexConflictSource string               `json:"regex_conflict_source,omitempty"`
+	SourcePresetID      string               `json:"source_preset_id,omitempty"`
+	ReplyAdapter        *ReplyAdapter        `json:"reply_adapter,omitempty"`
+	DefaultOutput       *PresetDefaultOutput `json:"default_output,omitempty"`
+	RegexFailurePolicy  string               `json:"regex_failure_policy,omitempty"`
+	Preset              json.RawMessage      `json:"preset"`
+	Models              []string             `json:"models,omitempty"`
+	User                string               `json:"user,omitempty"`
+	Char                string               `json:"char,omitempty"`
+	ParameterPolicy     string               `json:"parameter_policy,omitempty"` // preset (default) or client
 	// Deprecated display hint. All modes retain the declared reply transport;
 	// this field never bypasses the preset formatter or other required hooks.
 	DeliveryMode string `json:"delivery_mode,omitempty"` // empty/preset or client
@@ -334,7 +335,7 @@ func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error)
 	if err := kitutil.Unmarshal(c.Preset, &preset); err != nil {
 		return nil, fmt.Errorf("invalid sillytavern_preset: %w", err)
 	}
-	merged, err := MergeSillyTavernRegexScripts(c.Preset)
+	merged, err := mergePresetRegex(c.Preset, c.RegexConflictSource, !c.EnableEmbeddedRegex && !c.EnableSendRegex)
 	if err != nil {
 		return nil, err
 	}
@@ -396,6 +397,13 @@ func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error)
 // Both extension layouts are used by plugin exporters. Exact copies share one
 // identity; conflicting copies must be resolved by the user, never by ordering.
 func MergeSillyTavernRegexScripts(data json.RawMessage) ([]SillyTavernRegexScript, error) {
+	return mergePresetRegex(data, "", false)
+}
+
+func mergePresetRegex(data json.RawMessage, source string, dormant bool) ([]SillyTavernRegexScript, error) {
+	if source != "" && source != "tavern" && source != "spreset" {
+		return nil, fmt.Errorf("invalid embedded regex conflict source")
+	}
 	var envelope struct {
 		Extensions struct {
 			Scripts []json.RawMessage `json:"regex_scripts"`
@@ -413,19 +421,37 @@ func MergeSillyTavernRegexScripts(data json.RawMessage) ([]SillyTavernRegexScrip
 		return nil, fmt.Errorf("sillytavern_preset allows at most 100 distinct embedded regex scripts")
 	}
 	seen := map[string]any{}
+	positions := map[string]int{}
+	boundSeen := map[string]any{}
 	var merged []SillyTavernRegexScript
-	for _, raw := range append(envelope.Extensions.Scripts, envelope.Extensions.SPreset.RegexBinding.Regexes...) {
+	for i, raw := range append(envelope.Extensions.Scripts, envelope.Extensions.SPreset.RegexBinding.Regexes...) {
 		var script SillyTavernRegexScript
 		var value any
 		if kitutil.Unmarshal(raw, &script) != nil || kitutil.Unmarshal(raw, &value) != nil || script.ID == "" {
 			return nil, fmt.Errorf("sillytavern_preset embedded regex scripts require nonempty IDs")
 		}
+		bound := i >= len(envelope.Extensions.Scripts)
+		if bound {
+			if prior, ok := boundSeen[script.ID]; ok && !reflect.DeepEqual(prior, value) {
+				return nil, fmt.Errorf("embedded regex %q has conflicting copies", script.ID)
+			}
+			boundSeen[script.ID] = value
+		}
 		if previous, exists := seen[script.ID]; exists {
 			if !reflect.DeepEqual(previous, value) {
-				return nil, fmt.Errorf("embedded regex %q has conflicting copies", script.ID)
+				if !bound || source == "" && !dormant {
+					return nil, fmt.Errorf("embedded regex %q has conflicting copies", script.ID)
+				}
+				if source == "spreset" {
+					merged[positions[script.ID]] = script
+				}
+				if source == "" {
+					merged[positions[script.ID]].Disabled = true
+				}
 			}
 			continue
 		}
+		positions[script.ID] = len(merged)
 		seen[script.ID] = value
 		merged = append(merged, script)
 	}

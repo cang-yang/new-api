@@ -125,6 +125,15 @@ test('reply-source suggestions require a local check and apply only to the uncha
         entries: [],
         reply_sources: [source],
         history_tools: ['history_record'],
+        history_probe: {
+          status: 'completed',
+          inputs: 3,
+          exact_inputs: 3,
+          replies: 2,
+          exact: 2,
+          latest_input: 'exact',
+          tool_replies: 2,
+        },
       },
     },
   })
@@ -141,6 +150,8 @@ test('reply-source suggestions require a local check and apply only to the uncha
     screen.queryByRole('button', { name: 'Use detected reply source' })
   ).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Check capabilities' }))
+  expect(await screen.findByText('Inputs matched: 3/3')).toBeVisible()
+  expect(post.mock.calls[0][1]).toMatchObject({ check_history: true })
   expect(
     await screen.findByText(
       'Local check completed. No model was called; test a real request before using this channel.'

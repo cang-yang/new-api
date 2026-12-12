@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -49,6 +50,7 @@ type spresetSettings struct {
 // The response side receives only this request's registered tool ownership.
 // It must never infer ownership from the provider's response.
 type PresetScriptResponse struct {
+	historyMode              string
 	generationRequest        *dto.GeneralOpenAIRequest
 	generationClientControls []byte
 	textToClientFormat       bool
@@ -110,7 +112,7 @@ func parseSPresetSettings(config *dto.SillyTavernPresetConfig) (*spresetSettings
 func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.SillyTavernPreset, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, clientRequest *dto.GeneralOpenAIRequest) (*PresetScriptResponse, []string, error) {
 	if config.ScriptRuntime == "tavern-v1" {
 		clientTools := append([]dto.ToolCallRequest(nil), request.Tools...)
-		response, warnings, err := prepareTavernScripts(config, request, macro)
+		response, warnings, err := prepareTavernScripts(config, request, macro, clientRequest)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -129,6 +131,9 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 	if err != nil {
 		return nil, nil, err
 	}
+	if macro != nil {
+		host.requestContext = macro.requestContext
+	}
 	// The compiler supplies the effective client history before preset assembly.
 	// Keep an immutable view for cooperating hooks and protocol reconciliation;
 	// script mutations must not also change the original client contract.
@@ -137,15 +142,6 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		if err != nil {
 			return nil, nil, err
 		}
-	}
-	host.Client, err = common.Marshal(map[string]any{
-		"messages": clientRequest.Messages, "tools": clientRequest.Tools, "tool_choice": clientRequest.ToolChoice,
-		"functions": clientRequest.Functions, "function_call": clientRequest.FunctionCall,
-		"parallel_tool_calls": clientRequest.ParallelTooCalls, "response_format": clientRequest.ResponseFormat,
-		"default_output": config.DefaultOutput,
-	})
-	if err != nil {
-		return nil, nil, err
 	}
 	response := &PresetScriptResponse{settings: settings, ownedTools: map[string]bool{}, boundTools: map[string]bool{}, historyTools: map[string]bool{}, replySources: map[string]dto.ReplyContainer{}, dataHost: host, fingerprint: presetScriptFingerprint(config)}
 	clientTools := append([]dto.ToolCallRequest(nil), request.Tools...)
@@ -188,10 +184,10 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 			response.replySources[definition.Name] = dto.ReplyContainer{Name: definition.Name, Formatter: true, OutputKind: "text", SourcePromptID: prompt.Identifier}
 		}
 	}
-	beforeScript, err := common.DeepCopy(request)
-	if err != nil {
-		return nil, nil, err
-	}
+	// The hook receives serialized data, and applyPresetRequestChanges
+	// replaces slices instead of mutating their elements. Preserve only
+	// the pre-hook message slice needed for ownership and change checks.
+	beforeScript := &dto.GeneralOpenAIRequest{Messages: request.Messages}
 	hasReplyTransport := len(response.replySources) > 0 || config.ReplyAdapter != nil && len(config.ReplyAdapter.Containers) > 0
 	if hasReplyTransport && (config.ToolText == nil || !config.ToolText.Enabled) {
 		host.ToolSelection = &presetScriptToolSelection{
@@ -206,9 +202,40 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		}
 	}
 	if settings.FinalRequestProcessing.Enabled {
-		if err := applyPresetRequestScriptWithHost(settings.FinalRequestProcessing.Script, request, deadline, host); err != nil {
+		script := settings.FinalRequestProcessing.Script
+		// Only the final request hook needs the chat view. Detect the bound
+		// transport and history protocol, not a channel ID or script hash.
+		requestHost := *host
+		hookMessages := clientRequest.Messages
+		response.historyMode = detectHistoryMode(script, response.boundTools)
+		if response.historyMode == registryMode && host.ToolSelection != nil && macro != nil {
+			requestHost.HistoryEnd = isolateRegistryToolTail(request, hookMessages, macro)
+		}
+		requestHost.Client, err = common.Marshal(map[string]any{
+			"messages": hookMessages, "tools": clientRequest.Tools, "tool_choice": clientRequest.ToolChoice,
+			"functions": clientRequest.Functions, "function_call": clientRequest.FunctionCall,
+			"parallel_tool_calls": clientRequest.ParallelTooCalls, "response_format": clientRequest.ResponseFormat,
+			"default_output": config.DefaultOutput,
+		})
+		if err != nil {
 			return nil, nil, err
 		}
+		view := hookMessages
+		if requestHost.HistoryEnd > 0 {
+			view = view[:requestHost.HistoryEnd]
+		}
+		if !slices.ContainsFunc(view, clientToolConversationMessage) {
+			if slices.ContainsFunc(view, func(m dto.Message) bool { return m.Role == "assistant" }) {
+				requestHost.HistoryMode = response.historyMode
+			}
+			if macro != nil {
+				requestHost.User, requestHost.Char = macro.user, macro.char
+			}
+		}
+		if err := applyPresetRequestScriptWithHost(script, request, deadline, &requestHost); err != nil {
+			return nil, nil, err
+		}
+		host.Metadata, host.MetadataLimit = requestHost.Metadata, requestHost.MetadataLimit
 		response.requestHookExecuted = true
 	}
 	response.requestInputMessages = len(beforeScript.Messages)
@@ -230,7 +257,7 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		}
 	}
 	response.requestOutputMessages = len(request.Messages)
-	response.requestMessagesChanged = !samePresetValue(beforeScript.Messages, request.Messages)
+	response.requestMessagesChanged = !reflect.DeepEqual(beforeScript.Messages, request.Messages) && !samePresetValue(beforeScript.Messages, request.Messages)
 	if err := validatePresetScriptTools(request.Tools, clientTools, response.ownedTools); err != nil {
 		return nil, nil, err
 	}
@@ -472,7 +499,7 @@ func validatePresetClientToolContractWithMode(original, compiled *dto.GeneralOpe
 	protected := len(original.Tools) > 0 || len(original.Functions) > 0 || original.ToolChoice != nil || len(original.FunctionCall) > 0
 	var history []dto.Message
 	for _, message := range original.Messages {
-		if len(message.ToolCalls) > 0 || len(message.FunctionCall) > 0 || message.ToolCallId != "" || message.Role == "tool" || message.Role == "function" || len(message.Tools) > 0 {
+		if clientToolConversationMessage(message) {
 			history = append(history, message)
 		}
 	}
@@ -758,6 +785,10 @@ func applyPresetRequestChanges(encoded []byte, after map[string]json.RawMessage,
 }
 
 func presetScriptJSONPreserved(input, output json.RawMessage) bool {
+	// Both values are fields of already decoded JSON objects.
+	if len(input) > 0 && bytes.Equal(input, output) {
+		return true
+	}
 	var source, result any
 	if common.UnmarshalPreservingNumbers(input, &source) != nil {
 		return false

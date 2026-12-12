@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Dialog } from '@/components/dialog'
 import { EmptyState } from '@/components/empty-state'
+import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -44,9 +45,118 @@ import { PresetScriptSettings } from './preset-script-settings'
 import { SillyTavernMacroEditor } from './sillytavern-macro-editor'
 
 type Props = {
+  channelType?: number
+  savedValue?: string
   value: string
   onChange: (value: string) => void
   disabled?: boolean
+}
+
+function PresetChanges({
+  savedValue,
+  current,
+}: {
+  savedValue: string
+  current: NonNullable<ReturnType<typeof parsePresetEditor>>
+}) {
+  const { t } = useTranslation()
+  const changes = useMemo(() => {
+    const saved = parsePresetEditor(savedValue)
+    if (!saved) return []
+    const rows: { label: string; kind: string; key: string }[] = []
+    const old = new Map(saved.entries.map((e) => [e.identifier, e]))
+    for (const item of current.entries) {
+      const previous = old.get(item.identifier)
+      old.delete(item.identifier)
+      let kind = ''
+      if (!previous) kind = 'Added'
+      else if (previous.enabled !== item.enabled) {
+        kind = item.enabled ? 'Enabled' : 'Disabled'
+      } else if (JSON.stringify(previous) !== JSON.stringify(item)) {
+        kind = 'Changed'
+      }
+      if (kind) rows.push({ label: item.name, kind, key: item.identifier })
+    }
+    for (const item of old.values()) {
+      rows.push({ label: item.name, kind: 'Removed', key: item.identifier })
+    }
+    const groups = (config: Record<string, unknown>) => {
+      const preset = presetRecord(config.preset)
+      const ext = presetRecord(preset.extensions)
+      return {
+        'Preset script': [
+          config.script_runtime,
+          config.script_modules,
+          ext.SPreset,
+          ext.tavern_helper,
+        ],
+        'Reply source': [
+          config.reply_adapter,
+          config.tool_protocol,
+          config.tool_text,
+          config.default_output,
+        ],
+        'Regex rules': [
+          config.regex_conflict_source,
+          config.regex_overrides,
+          config.enable_embedded_regex,
+          config.enable_send_regex,
+          ext.regex_scripts,
+        ],
+        Order: preset.prompt_order,
+        Settings: [
+          config.models,
+          config.parameter_policy,
+          config.failure_policy,
+          config.post_processing,
+          config.macro_values,
+          config.user,
+          config.char,
+        ],
+      }
+    }
+    const prior = groups(saved.config)
+    const next = groups(current.config)
+    for (const group of Object.keys(prior) as (keyof typeof prior)[]) {
+      if (JSON.stringify(prior[group]) !== JSON.stringify(next[group])) {
+        rows.push({ label: '', kind: group, key: group })
+      }
+    }
+    return rows
+  }, [current, savedValue])
+  if (!changes.length) return null
+  return (
+    <details className='min-w-0 rounded-lg border p-3 text-sm'>
+      <summary className='cursor-pointer'>
+        {t('Compared with saved preset')}
+      </summary>
+      <ul className='mt-2 flex max-h-56 flex-col gap-2 overflow-y-auto'>
+        {changes.map((row) => (
+          <li
+            key={`${row.kind}:${row.key}`}
+            className='flex flex-wrap items-center gap-2'
+          >
+            <StatusBadge
+              label={t(row.kind)}
+              variant={
+                [
+                  'Enabled',
+                  'Removed',
+                  'Preset script',
+                  'Reply source',
+                ].includes(row.kind)
+                  ? 'warning'
+                  : 'neutral'
+              }
+              size='sm'
+              copyable={false}
+            />
+            {row.label && <span className='break-all'>{row.label}</span>}
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
 }
 
 export function SillyTavernPresetEditor(props: Props) {
@@ -164,41 +274,54 @@ export function SillyTavernPresetEditor(props: Props) {
           {t('Edit preset')}
         </Button>
       </div>
-      {parsed?.config.script_runtime ? (
+      {parsed && props.savedValue && props.savedValue !== props.value && (
+        <PresetChanges current={parsed} savedValue={props.savedValue} />
+      )}
+      {!!parsed?.regexConflicts.length &&
+        !parsed.config.regex_conflict_source && (
+          <Alert>
+            <AlertTitle>{t('Different copies of the same regex')}</AlertTitle>
+            <AlertDescription>
+              {t('Edit preset')} → {t('Embedded regex scripts')}
+            </AlertDescription>
+          </Alert>
+        )}
+      {!!parsed?.config.script_runtime && (
         <PresetImportCheck
           key={props.value}
           config={parsed.config}
           disabled={props.disabled}
           onChange={props.onChange}
         />
-      ) : parsed &&
+      )}
+      {parsed &&
         !Object.hasOwn(parsed.config, 'script_runtime') &&
         hasSPreset(parsed.config) &&
-        !presetRecord(parsed.config.tool_text).enabled ? (
-        <div className='space-y-2 rounded-lg border p-3 text-sm'>
-          <p>
-            {t(
-              'Choose how this preset handles messages and replies. Only run extras from authors you trust.'
-            )}
-          </p>
-          <Button
-            type='button'
-            size='sm'
-            variant='outline'
-            disabled={props.disabled}
-            onClick={() =>
-              props.onChange(
-                JSON.stringify({
-                  ...parsed.config,
-                  script_runtime: 'spreset-v1',
-                })
-              )
-            }
-          >
-            {t('Use preset settings (SPreset)')}
-          </Button>
-        </div>
-      ) : null}
+        !presetRecord(parsed.config.tool_text).enabled && (
+          <div className='space-y-2 rounded-lg border p-3 text-sm'>
+            <p>
+              {t(
+                'Choose how this preset handles messages and replies. Only run extras from authors you trust.'
+              )}
+            </p>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              disabled={props.disabled}
+              onClick={() =>
+                props.onChange(
+                  JSON.stringify({
+                    ...parsed.config,
+                    script_runtime: 'spreset-v1',
+                  })
+                )
+              }
+            >
+              {t('Use preset settings (SPreset)')}
+            </Button>
+          </div>
+        )}
       <Dialog
         open={open}
         onOpenChange={(next, details) => {
@@ -488,6 +611,7 @@ export function SillyTavernPresetEditor(props: Props) {
                 className='min-h-0 overflow-y-auto overscroll-contain p-5'
               >
                 <PresetScriptSettings
+                  channelType={props.channelType}
                   config={draft}
                   onChange={setDraft}
                   disabled={locked}

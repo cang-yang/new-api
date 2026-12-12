@@ -777,6 +777,55 @@ func TestRelayImportedPresetCompatibility(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.ReplySources, 1)
 	config.ReplyAdapter = &dto.ReplyAdapter{Version: 2, StructuredOutput: true, Containers: report.ReplySources}
+	t.Run("streamed preamble and tagged review draft", func(t *testing.T) {
+		// Native captures may deliver prose before the private call. The
+		// reviewer needs the tagged version; the client only gets its body.
+		filter := &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{
+			{ID: "body", Stage: "receive", Action: "extract", Pattern: `/<game>([\s\S]*?)<\/game>/g`, Replacement: "$1", MissingMatch: "error"},
+		}}
+		client := &dto.GeneralOpenAIRequest{Model: "compatibility-test", Stream: new(true), Messages: []dto.Message{{Role: "user", Content: "When does the library open?"}}}
+		got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, filter), client, SillyTavernContext{}, false)
+		require.NoError(t, err)
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Set(ClientRequirementsKey, got.Requirements)
+		AttachPresetScriptResponse(ctx, got.Trace)
+		writer := BeginResponseTextFilterWithPreset(ctx, filter, config, client.Model)
+		require.NotNil(t, writer)
+		const answer = "The library opens at nine.\n请走东门。"
+		const tagged = "<game>" + answer + "</game>"
+		args, err := common.Marshal(map[string]string{"think_nya": "Ready.", "game_content": tagged})
+		require.NoError(t, err)
+		call := map[string]any{"index": 0, "id": "reply_1", "type": "function", "function": map[string]string{"name": report.ReplySources[0].Name, "arguments": string(args)}}
+		frame, err := common.Marshal(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"tool_calls": []any{call}}}}})
+		require.NoError(t, err)
+		stream := `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Checking."}}]}
+
+: ping
+
+data: ` + string(frame) + `
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+data: [DONE]
+
+`
+		result, err := writer.processResponse([]byte(stream), true)
+		require.NoError(t, err)
+		pre, unique := writer.ReviewSource()
+		require.True(t, unique)
+		draft, done, err := parseResponseChoices(pre, true)
+		require.NoError(t, err)
+		require.True(t, done)
+		require.NotNil(t, draft["0"])
+		require.Equal(t, 1, strings.Count(draft["0"].text.String(), tagged))
+		delivered, done, err := parseResponseChoices(result, true)
+		require.NoError(t, err)
+		require.True(t, done)
+		require.NotNil(t, delivered["0"])
+		require.Empty(t, delivered["0"].tools)
+		require.Equal(t, "stop", delivered["0"].finish)
+		require.Equal(t, answer, delivered["0"].text.String())
+	})
 	for _, selection := range []string{"text", "auto", "required", "named", "none", "schema"} {
 		t.Run(selection, func(t *testing.T) {
 			request := &dto.GeneralOpenAIRequest{Model: "compatibility-test", Messages: []dto.Message{
@@ -976,10 +1025,21 @@ func TestRelayUpgradedImportedCoreOffline(t *testing.T) {
 				require.NoError(t, err)
 				require.True(t, trace.ScriptResponse.requestHookExecuted)
 				require.True(t, trace.ScriptResponse.requestMessagesChanged)
-				require.Equal(t, request.Messages, compiled.Messages[4:4+len(request.Messages)], "native dialogue must remain complete, ordered and present exactly once")
-				require.Contains(t, compiled.Messages[3].Content, "the library opens at nine", "background compilation must remain active")
-				require.Contains(t, compiled.Messages[3].Content, "MAPLE-7", "worldbook must survive the native-history branch")
-				require.Len(t, compiled.Messages, 4+len(request.Messages)+1, "no compressed replay or synthetic final user turn")
+				start := 4
+				tail := 1 // converted JSON contract
+				if selection == "auto" {
+					// Business tools remain callable. The history definition becomes
+					// non-callable reference data, plus a business choice instruction.
+					start++
+					tail++
+					require.Equal(t, "preset_history_context", trace.Messages[0].Source)
+					require.Equal(t, "system", compiled.Messages[0].Role)
+					require.Contains(t, compiled.Messages[start+len(request.Messages)].Content, "business tool selection")
+				}
+				require.Len(t, compiled.Messages, start+len(request.Messages)+tail, "no compressed replay or synthetic final user turn")
+				require.Equal(t, request.Messages, compiled.Messages[start:start+len(request.Messages)], "native dialogue must remain complete, ordered and present exactly once")
+				require.Contains(t, compiled.Messages[start-1].Content, "the library opens at nine", "background compilation must remain active")
+				require.Contains(t, compiled.Messages[start-1].Content, "MAPLE-7", "worldbook must survive the native-history branch")
 				after, err := common.Marshal(request)
 				require.NoError(t, err)
 				require.Equal(t, before, after)

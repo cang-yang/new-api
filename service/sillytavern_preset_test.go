@@ -2,6 +2,7 @@ package service
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -173,6 +175,29 @@ func TestReviewHistoryPreservesClientTools(t *testing.T) {
 	require.Equal(t, registryPrefix+"client data", req.Messages[3].Content)
 }
 
+func TestHistoryProofCannotBorrowOpeningFromReviewOrInstructions(t *testing.T) {
+	const archive = registryPrefix + `【前情场记状态归档】：\n`
+	const opening = `【神域剧场玩家初始行动】：hello`
+	const instructions = `【深层指令与设定 (@D0)】：\n`
+	for _, tc := range []struct {
+		name, text string
+		match      bool
+	}{
+		{"quoted by review", archive + `short\n`, false},
+		{"archive missing", registryPrefix, false},
+		{"quoted by instructions", archive + `short\n` + instructions + opening + `\n`, false},
+		{"literal backslash", archive + `old\\n` + opening + `\n`, false},
+		{"also quoted in review", archive + `old \"quote\"\n` + opening + `\n`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.match, registryOpening(tc.text, "hello"))
+			text, err := insertRegistryReview(tc.text, opening)
+			require.NoError(t, err)
+			require.Equal(t, tc.match, registryOpening(text, "hello"))
+		})
+	}
+}
+
 func TestReviewHistoryInsidePresetBoundary(t *testing.T) {
 	cfg := &dto.SillyTavernPresetConfig{Preset: []byte(`{"prompts":[{"identifier":"chatHistory","marker":true},{"identifier":"tail","role":"system","content":"review instructions"}],"prompt_order":[{"order":[{"identifier":"chatHistory","enabled":true},{"identifier":"tail","enabled":true}]}]}`)}
 	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "current task"}}}
@@ -191,6 +216,266 @@ func TestReviewHistoryInsidePresetBoundary(t *testing.T) {
 			require.Len(t, compiled.Messages, 1)
 		}
 	}
+}
+
+func TestAdaptationHistorySharedBetweenPreviewAndDelivery(t *testing.T) {
+	rules := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{{ID: "once", Stage: "send", Action: "replace", Pattern: "moon", Replacement: "moon!"}}}
+	book := &dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{{ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{{ID: "l", Enabled: true, Keys: []string{"moon!"}, Content: "lore"}}}}}
+	original := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "unselected"}}}
+	history := []dto.Message{{Role: "user", Content: "moon"}, {Role: "assistant", Content: "private reply"}, {Role: "user", Content: "current"}}
+	ctx := SillyTavernContext{ChatHistory: history}
+	check := `const h=SillyTavern.getContext().chat;
+if(h.length!==3 || h[0].mes!=="moon!" || !h[0].is_user || h[1].mes!=="private reply" || h[1].is_user || h[2].mes!=="current") throw Error("history mismatch");
+h[1].mes="local only";`
+	for name, cfg := range map[string]*dto.SillyTavernPresetConfig{
+		"spreset": scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{` + check + `return request}`}}),
+		"tavern":  tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "view", "enabled": true, "content": `eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY,()=>{` + check + `});`}}, nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			preview, err := PreviewWorldbookDraft(book, cfg, rules, original, ctx, "test", true)
+			require.NoError(t, err)
+			got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, book, rules, rules), original, ctx, false)
+			require.NoError(t, err)
+			if got.Trace.ScriptResponse.tavern != nil {
+				defer got.Trace.ScriptResponse.tavern.Close()
+			}
+			require.Equal(t, preview.FinalRequest, got.Request)
+			require.Equal(t, "lore", preview.Text)
+			require.Equal(t, preview.History, got.Trace.History)
+			require.Equal(t, 1, got.Trace.History.Exact)
+			require.Equal(t, "exact", got.Trace.History.LatestInput)
+			require.True(t, got.Trace.History.Explicit)
+			require.Equal(t, "moon", history[0].Content)
+			require.Equal(t, "private reply", history[1].Content)
+			require.Equal(t, "unselected", original.Messages[0].Content)
+			raw, err := common.Marshal(got.Trace)
+			require.NoError(t, err)
+			require.NotContains(t, string(raw), "private reply")
+		})
+	}
+}
+
+func TestHistoryProofIncludesEveryInputAndRoleOrder(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{
+		{Role: "user", Content: "one"}, {Role: "assistant", Content: "two"},
+		{Role: "user", Content: "three"}, {Role: "assistant", Content: "four"}, {Role: "user", Content: "five"},
+	}}
+	for _, tc := range []struct{ change, status string }{
+		{"", "completed"},
+		{`m[3].content="xxx"`, "changed"},
+		{`m.splice(3,1)`, "unverified"},
+		{`[m[2],m[3]]=[m[3],m[2]]`, "unverified"},
+	} {
+		cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{const m=request.messages;` + tc.change + `;return request}`}})
+		got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, nil, nil, nil), req, SillyTavernContext{}, false)
+		require.NoError(t, err)
+		assert.Equal(t, tc.status, got.Trace.History.Status, tc.change)
+		assert.Equal(t, "exact", got.Trace.History.LatestInput)
+	}
+}
+
+func TestHistoryProofSupportsRenamedTransportAndRepeatedText(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{
+		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:"article_v7",parameters:{type:"object",properties:{body:{type:"string"}}}}`}},
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request,client})=>{
+const [start,answer,last]=client.messages;
+request.messages=[start,{role:'assistant',tool_calls:[{id:'t1',type:'function',function:{name:'article_v7',arguments:JSON.stringify({body:answer.content})}}]},
+{role:'tool',tool_call_id:'t1',name:'article_v7',content:JSON.stringify({user_input:last.content})}];
+request.tool_choice={type:"function",function:{name:"article_v7"}};
+return request}`},
+		"OutputPreprocessing": map[string]any{"consumeToolCalls": true, "toolCallFormatter": map[string]any{"enabled": true, "script": `({calls})=>calls[0].arguments.body`}},
+	})
+	cfg.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: "article_v7", Formatter: true, OutputKind: "text"}}}
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "repeat"}, {Role: "assistant", Content: "repeat"}, {Role: "user", Content: "repeat"}}}
+	got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, nil, nil, nil), req, SillyTavernContext{}, false)
+	require.NoError(t, err)
+	require.Equal(t, "completed", got.Trace.History.Status)
+	require.Equal(t, "tool_history", got.Trace.History.Protocol)
+	require.Equal(t, 2, got.Trace.History.ExactInputs)
+	require.Equal(t, 1, got.Trace.History.ToolReplies)
+}
+
+func TestPresetConcurrentCheckoutsReturnCapacity(t *testing.T) {
+	cfg := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "isolation", "enabled": true, "content": `
+eventOn(tavern_events.GENERATION_STARTED,()=>{
+ const v=getVariables();
+ if(v.n!==getChatMessages(0)[0].message) throw Error("shared state");
+ replaceVariables({n:"updated"});
+})`}}, nil)
+	profile := NewAdaptationProfile(cfg, nil, nil, nil)
+	active := len(presetTavernSessions)
+	const count = 4
+	results := make(chan error, count)
+	start := make(chan struct{})
+	for i := range count {
+		go func() {
+			<-start
+			text := fmt.Sprintf("task-%d", i)
+			req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: text}}}
+			got, err := CompileChatAdaptation(profile, req, SillyTavernContext{Variables: map[string]string{"n": text}}, false)
+			if err == nil {
+				got.Trace.ScriptResponse.tavern.Close()
+				if got.Request.Messages[0].Content != text {
+					err = errors.New("wrong user input")
+				}
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	for range count {
+		assert.NoError(t, <-results)
+	}
+	require.Equal(t, active, len(presetTavernSessions))
+}
+
+func TestAdaptationHistoryToolPairsSurviveArchiveWindow(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{
+		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:'soliumbra_reply',parameters:{type:'object',properties:{game_content:{type:'string'}}}}`}},
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request,client})=>{
+const ctx=SillyTavern.getContext(), h=ctx.chat;
+if(client.tools?.length){
+ if(client.messages.at(-1).content!=="native followup" || client.messages.at(-2).tool_call_id!=="native") throw Error("missing client data");
+ if(h.at(-1).mes!=="task20" || request.messages.some(m=>m.role==="tool")) throw Error("tool tail leaked into prose");
+ if(!request.messages.some(m=>m.content==="<<<|catgodml|setLastMessage:task20>>>")) throw Error("wrong prose sync");
+}
+const archive = ctx.chatMetadata.catgod_oracle?.oracleState?.cache?.archiveMode !== "off";
+request.tools.push({type:'function',function:{name:'context',parameters:{type:'object'}}});
+const pairs=[{role:"assistant",content:"preset greeting"}];
+function pair(id,name,args,text){
+  pairs.push({role:"assistant",tool_calls:[{id,type:"function",function:{name,arguments:JSON.stringify(args)}}]},
+    {role:"tool",name,tool_call_id:id,content:text});
+}
+const first=h[0].mes;
+pair("init","context",{query:"init_world"},"SoliUmbra World Context Registry.\n【前情场记状态归档】：\\n【神域剧场玩家初始行动】："+first.slice(0,800)+"…\\n");
+for(let i=archive?25:1;i<h.length;i+=2){
+ const body=h[i-1].extra.catgod_oracle ? h[i].mes : h[i].mes.slice(0,180);
+ pair("turn_"+i,"soliumbra_reply",{game_content:body},JSON.stringify({user_input:h[i+1].mes}));
+}
+pair("end","context",{query:"sync"},"{}");
+request.messages=pairs;
+request.tool_choice={type:"function",function:{name:"soliumbra_reply"}};
+return request}`},
+		"OutputPreprocessing": map[string]any{"consumeToolCalls": true, "toolCallFormatter": map[string]any{"enabled": true, "script": `({calls})=>calls[0].arguments.game_content`}},
+	})
+	cfg.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: "soliumbra_reply", Formatter: true, OutputKind: "text"}}}
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: strings.Repeat("开", 805) + "END"}}}
+	for i := range 21 {
+		req.Messages = append(req.Messages, dto.Message{Role: "assistant", Content: fmt.Sprintf("%d %s\n\n结尾", i, strings.Repeat("文", 1100))}, dto.Message{Role: "user", Content: fmt.Sprintf("task%d", i)})
+	}
+	for _, review := range []string{"", "review only"} {
+		got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, nil, nil, nil), req, SillyTavernContext{ReviewMaterial: review}, false)
+		require.NoError(t, err)
+		require.Len(t, got.Request.Messages, 47)
+		require.Contains(t, got.Request.Messages[2].Content, "END")
+		if review != "" {
+			require.Contains(t, got.Request.Messages[2].Content, review)
+		}
+		require.Equal(t, 21, got.Trace.History.Exact)
+		require.Equal(t, 21, got.Trace.History.ToolReplies)
+		require.Equal(t, "exact", got.Trace.History.LatestInput)
+		require.Equal(t, "soliumbra_reply", presetToolChoiceName(got.Request.ToolChoice))
+		require.Equal(t, "{}", got.Request.Messages[46].Content)
+	}
+	cfg.Preset = []byte(strings.Replace(string(cfg.Preset), "Reply using the declared format.", "<<<|catgodml|setLastMessage:{{lastUserMessage}}>>>", 1))
+	req.Tools = []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup", Parameters: []byte(`{"type":"object"}`)}}}
+	req.Messages = append(req.Messages,
+		dto.Message{Role: "assistant", ToolCalls: []byte(`[{"id":"native","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)},
+		dto.Message{Role: "tool", ToolCallId: "native", Content: `{"value":"native result"}`},
+		dto.Message{Role: "user", Content: "native followup"})
+	for _, review := range []string{"", "review only"} {
+		got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, nil, nil, nil), req, SillyTavernContext{ReviewMaterial: review}, false)
+		require.NoError(t, err)
+		h := got.Trace.History
+		require.Equal(t, "unverified", h.Status, "opaque business data is not a prose turn")
+		require.Equal(t, 21, h.Exact)
+		require.Equal(t, 23, h.ExactInputs)
+		require.Equal(t, "exact", h.LatestInput)
+		wire, err := common.Marshal(got.Request.Messages)
+		require.NoError(t, err)
+		require.Equal(t, 1, strings.Count(string(wire), "native result"))
+		require.Equal(t, 1, strings.Count(string(wire), "native followup"))
+	}
+}
+
+func TestAdaptationHistoryDoesNotCertifyChangedOrOpaqueOutput(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "assistant", Content: strings.Repeat("文", 1125)}, {Role: "user", Content: "current"}}}
+	for _, tc := range []struct{ script, status string }{
+		{`({request})=>{request.messages[1].content=request.messages[1].content.slice(0,177);return request}`, "changed"},
+		{`({request})=>{request.messages=[{role:'user',content:'opaque'}];return request}`, "unverified"},
+	} {
+		cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": tc.script}})
+		got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, nil, nil, nil), req, SillyTavernContext{}, false)
+		require.NoError(t, err)
+		h := got.Trace.History
+		require.Equal(t, tc.status, h.Status)
+		if tc.status == "changed" {
+			require.Equal(t, 1125, h.SourceChars)
+			require.Equal(t, 177, h.ResultChars)
+		} else {
+			require.Equal(t, "unverified", h.LatestInput)
+		}
+	}
+}
+
+func TestAdaptationRollbackRetainsOriginalAndReviewSeparately(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{request.messages=[];throw Error("broken")}`}})
+	cfg.FailurePolicy = &dto.SillyTavernFailurePolicy{Script: "request_passthrough", OutputProcessing: "preserve"}
+	original := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "original"}}}
+	ctx := SillyTavernContext{ChatHistory: []dto.Message{{Role: "user", Content: "override"}}, ReviewMaterial: "draft"}
+	book := &dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{{ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{{ID: "x", Enabled: true, Keys: []string{"override"}, Content: "lore"}}}}}
+	got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, book, nil, nil), original, ctx, false)
+	require.NoError(t, err)
+	require.True(t, got.Cancelled)
+	require.Nil(t, got.Plan)
+	require.Equal(t, FailureStageScript, got.Trace.CancelledAt)
+	require.Equal(t, "fallback", got.Trace.Diagnostics.Stages[0].Status)
+	require.Len(t, got.Request.Messages, 2)
+	require.Equal(t, "draft", got.Request.Messages[0].Content)
+	require.Equal(t, "original", got.Request.Messages[1].Content)
+	require.Len(t, original.Messages, 1)
+	preview, err := PreviewWorldbookDraft(book, cfg, nil, original, ctx, "1", true)
+	require.NoError(t, err)
+	require.Equal(t, "request_passthrough", preview.BypassReason)
+	require.Equal(t, got.Request, preview.FinalRequest)
+	book.Books[0].Required = true
+	_, err = CompileChatAdaptation(NewAdaptationProfile(cfg, book, nil, nil), original, ctx, false)
+	require.Error(t, err)
+	require.Equal(t, FailureStageScript, AdaptationErrorStage(err))
+}
+
+func TestAdaptationHistoryViewExcludesBusinessToolsAndMediaPayloads(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request,client})=>{
+ const view=SillyTavern.getContext().chat;
+ if(client.messages.some(m=>m.role==="tool")) {
+   if(view!==undefined) throw Error("business conversation exposed as plain history");
+ } else {
+   if(!view || view[2].mes!=="caption" || JSON.stringify(view).includes("image.invalid")) throw Error("unexpected view");
+ }
+ return request;
+}`}})
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "second"}, {Role: "user", Content: []any{map[string]any{"type": "text", "text": "caption"}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "https://image.invalid/a"}}}}}}
+	profile := NewAdaptationProfile(cfg, nil, nil, nil)
+	compiled, err := CompileChatAdaptation(profile, req, SillyTavernContext{}, false)
+	require.NoError(t, err)
+	require.Equal(t, req.Messages[2].Content, compiled.Request.Messages[3].Content)
+	req.Messages = append(req.Messages, dto.Message{Role: "assistant", ToolCalls: []byte(`[{"id":"a","type":"function","function":{"name":"lookup","arguments":"{}"}}]`)}, dto.Message{Role: "tool", ToolCallId: "a", Content: "opaque result"})
+	compiled, err = CompileChatAdaptation(profile, req, SillyTavernContext{}, false)
+	require.NoError(t, err)
+	require.Equal(t, "opaque result", compiled.Request.Messages[5].Content)
+}
+
+func TestAdaptationDisabledHistoryIsNotReintroducedByHost(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request,client})=>{
+ if(SillyTavern.getContext().chat || client.messages.length) throw Error("history disabled");
+ return request;
+}`}})
+	cfg.EntryOverrides = map[string]bool{"chatHistory": false}
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hidden task"}, {Role: "assistant", Content: "hidden reply"}}}
+	got, err := CompileChatAdaptation(NewAdaptationProfile(cfg, nil, nil, nil), req, SillyTavernContext{}, false)
+	require.NoError(t, err)
+	require.Len(t, got.Request.Messages, 1)
+	require.Equal(t, "unverified", got.Trace.History.Status)
 }
 
 func TestPresetGeneratedHistoryIsNotAReplySource(t *testing.T) {
@@ -288,6 +573,39 @@ func tavernRuntimeConfig(t *testing.T, scripts []any, modules map[string]string)
 	var config dto.SillyTavernPresetConfig
 	require.NoError(t, common.Unmarshal(data, &config))
 	return &config
+}
+
+func TestTavernFloorsAndVariablesExcludeInjectedMessages(t *testing.T) {
+	cfg := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "floor", "enabled": true, "content": `
+eventOn(tavern_events.GENERATION_STARTED, async ()=>{
+ const h = SillyTavern.getContext().chat;
+ if(getLastMessageId()!==2 || getChatMessages(0)[0].message!=="start") throw Error("wrong floor");
+ await setChatMessages([{message_id:1,data:{value:7}}]);
+ await setChatMessages([{message_id:0,message:'wrong'},{message_id:9,message:'invalid'}]).catch(()=>{});
+ if(getChatMessages(0)[0].message!=="start") throw Error("partial update");
+ await setChatMessages([{message_id:1,message:"edited"}]);
+ if(h[1].mes!=="edited") throw Error("stale chat");
+});
+eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY,({chat})=>chat.unshift({role:"system",content:"prefix"}));
+eventOn(tavern_events.CHAT_COMPLETION_SETTINGS_READY,async ()=>{
+ if(getChatMessages(1)[0].message!=="edited" || getVariables({type:"message",message_id:1}).value!==7) throw Error("stale id");
+ await setChatMessages([{message_id:2,message:"updated"}]);
+});
+eventOn(tavern_events.MESSAGE_RECEIVED,async id=>{
+ if(id!==3 || SillyTavern.getContext().chat[id].mes!=="reply") throw Error("bad reply floor");
+ await setChatMessages([{message_id:id,message:"processed"}]);
+});
+`}}, nil)
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "system", Content: "instruction"}, {Role: "user", Content: "start"}, {Role: "assistant", Content: "old"}, {Role: "user", Content: "new"}}}
+	got, trace, err := CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.NoError(t, err)
+	defer trace.ScriptResponse.tavern.Close()
+	require.Equal(t, "instruction", got.Messages[1].Content)
+	require.Equal(t, "edited", got.Messages[3].Content)
+	require.Equal(t, "updated", got.Messages[4].Content)
+	var final string
+	require.NoError(t, trace.ScriptResponse.tavern.call("finish", "reply", &final))
+	require.Equal(t, "processed", final)
 }
 
 func TestTavernRuntimeModuleEventsAndResponse(t *testing.T) {
@@ -613,7 +931,48 @@ eventOn(tavern_events.MESSAGE_RECEIVED, async id=>{
 	assert.Contains(t, recorder.Body.String(), "[DONE]")
 }
 
-func scriptPresetConfig(t *testing.T, settings map[string]any) *dto.SillyTavernPresetConfig {
+func TestCancelledAdaptationNeverFallsBackOrConsumesAnotherSlot(t *testing.T) {
+	cfg := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "active", "enabled": true, "content": `eventOn(tavern_events.MESSAGE_RECEIVED,()=>{});`}}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}}
+	profile := NewAdaptationProfile(cfg, nil, nil, nil)
+	active := len(presetTavernSessions)
+	got, err := CompileChatAdaptation(profile, req, SillyTavernContext{RequestContext: ctx}, false)
+	require.NoError(t, err)
+	session := got.Trace.ScriptResponse.tavern
+	defer session.Close()
+	cancel()
+	var final string
+	require.ErrorIs(t, session.call("finish", "reply", &final), context.Canceled)
+	session.Close()
+	require.Equal(t, active, len(presetTavernSessions))
+	_, err = CompileChatAdaptation(profile, req, SillyTavernContext{RequestContext: ctx}, false)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Equal(t, active, len(presetTavernSessions))
+}
+
+func BenchmarkHistoryCompilation(b *testing.B) {
+	cfg := scriptPresetConfig(b, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{if(!SillyTavern.getContext().chat.length) throw Error(); return request}`}})
+	profile := NewAdaptationProfile(cfg, nil, nil, nil)
+	for _, n := range []int{2, 35, 100} {
+		req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "start"}}}
+		for i := range n {
+			req.Messages = append(req.Messages, dto.Message{Role: "assistant", Content: strings.Repeat("文", 1100) + strconv.Itoa(i)}, dto.Message{Role: "user", Content: fmt.Sprintf("input-%d", i)})
+		}
+		b.Run(fmt.Sprintf("%d-turns", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				got, err := CompileChatAdaptation(profile, req, SillyTavernContext{}, false)
+				if err != nil || got.Trace.History.Status != "completed" {
+					b.Fatal("history mismatch", err)
+				}
+			}
+		})
+	}
+}
+
+func scriptPresetConfig(t testing.TB, settings map[string]any) *dto.SillyTavernPresetConfig {
 	t.Helper()
 	preset, err := common.Marshal(map[string]any{
 		"prompts": []any{map[string]any{"identifier": "chatHistory", "marker": true}, map[string]any{"identifier": "reply", "content": "Reply using the declared format."}},
@@ -735,6 +1094,9 @@ func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "edited manuscript", gjson.Get(rec.Body.String(), "choices.0.message.content").String())
 			assert.Equal(t, "private-one<article>edited manuscript</article>", gjson.GetBytes(filter.BeforeReceiveRegex(), "choices.0.message.content").String())
+			source, unique := filter.ReviewSource()
+			require.False(t, unique, "the two pre-regex drafts are different")
+			require.Nil(t, source)
 			assert.Equal(t, "stop", gjson.Get(rec.Body.String(), "choices.0.finish_reason").String())
 			assert.EqualValues(t, 10, gjson.Get(rec.Body.String(), "usage.total_tokens").Int())
 			assert.NotContains(t, rec.Body.String(), "private-")
@@ -1319,6 +1681,46 @@ func TestSillyTavernScriptRuntimeChatSquash(t *testing.T) {
 	require.Len(t, result.Messages, 4, "conditional squash must not run without its marker")
 }
 
+// Explicitly opt in to a local directory of trusted fixture presets. Never
+// transmit their text or infer approval for a discovered transport.
+func TestLocalPresetHistoryMatrix(t *testing.T) {
+	dir := os.Getenv("NEW_API_PRESET_FIXTURES")
+	if dir == "" {
+		t.Skip("set NEW_API_PRESET_FIXTURES to an isolated folder of trusted raw presets")
+	}
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	tested := 0
+	for _, f := range files {
+		if !f.Type().IsRegular() || !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		tested++
+		t.Run(f.Name(), func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(dir, f.Name()))
+			require.NoError(t, err)
+			cfg := &dto.SillyTavernPresetConfig{Preset: raw, User: "Reader", Char: "Writer"}
+			if gjson.GetBytes(raw, "extensions.SPreset").Exists() {
+				cfg.ScriptRuntime = "spreset-v1"
+			}
+			report, err := BuildPresetCapabilityReport(cfg, nil)
+			require.NoError(t, err)
+			report.CheckHistory(cfg, true)
+			require.Empty(t, report.HistoryProbeFailure)
+			require.NotNil(t, report.HistoryProbe)
+			h := report.HistoryProbe
+			t.Logf("mode=%s history=%s inputs=%d/%d replies=%d/%d", cfg.ScriptRuntime, h.Status, h.ExactInputs, h.Inputs, h.Exact, h.Replies)
+			require.Equal(t, 3, h.Inputs)
+			require.Equal(t, 2, h.Replies)
+			require.Equal(t, "completed", h.Status)
+			require.Equal(t, 3, h.ExactInputs)
+			require.Equal(t, 2, h.Exact)
+			require.Equal(t, string(raw), string(cfg.Preset))
+		})
+	}
+	require.Positive(t, tested)
+}
+
 func TestSillyTavernScriptRuntimeRealPreset(t *testing.T) {
 	path := os.Getenv("ST_SCRIPT_PRESET")
 	if path == "" {
@@ -1352,7 +1754,7 @@ func TestSillyTavernScriptRuntimeRealPreset(t *testing.T) {
 	assert.Contains(t, string(output), "Hello, reader.")
 	assert.NotContains(t, string(output), `"tool_calls":[`)
 	for _, kind := range []string{"tools", "json_object", "json_schema", "tool_history", "name_collision"} {
-		t.Run("reject_unsupported_client_"+kind, func(t *testing.T) {
+		t.Run("client_"+kind, func(t *testing.T) {
 			request := &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{{Role: "user", Content: "CLIENT_CONTEXT_SENTINEL"}}}
 			switch kind {
 			case "json_object", "json_schema":
@@ -1373,17 +1775,33 @@ func TestSillyTavernScriptRuntimeRealPreset(t *testing.T) {
 						dto.Message{Role: "user", Content: "CONTINUATION_SENTINEL"})
 				}
 			}
-			compiled, _, err := CompileSillyTavernPreset(config, request, SillyTavernContext{})
+			compiled, trace, err := CompileSillyTavernPreset(config, request, SillyTavernContext{})
+			if kind == "tools" || kind == "tool_history" {
+				require.NoError(t, err)
+				require.True(t, trace.ScriptResponse.requestHookExecuted)
+				require.Equal(t, request.ToolChoice, compiled.ToolChoice)
+				require.Equal(t, request.Tools, compiled.Tools)
+				raw, marshalErr := common.Marshal(compiled.Messages)
+				require.NoError(t, marshalErr)
+				require.Contains(t, string(raw), "CLIENT_CONTEXT_SENTINEL")
+				if kind == "tool_history" {
+					require.Equal(t, 1, strings.Count(string(raw), "TOOL_RESULT_SENTINEL"))
+					require.Contains(t, string(raw), "CONTINUATION_SENTINEL")
+				}
+				return
+			}
 			require.Error(t, err, "incompatible hooks must not bypass the preset's reply transport")
 			require.Nil(t, compiled)
 		})
 	}
 	for _, stream := range []bool{false, true} {
 		t.Run("delivery_"+strconv.FormatBool(stream), func(t *testing.T) {
-			_, trace, err := CompileSillyTavernPreset(config, &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{{Role: "user", Content: "Hello."}}}, SillyTavernContext{})
+			got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{{Role: "user", Content: "Hello."}}}, SillyTavernContext{}, false)
 			require.NoError(t, err)
+			trace := got.Trace
 			recorder := httptest.NewRecorder()
 			context, _ := gin.CreateTestContext(recorder)
+			context.Set(ClientRequirementsKey, got.Requirements)
 			AttachPresetScriptResponse(context, trace)
 			filter := BeginResponseTextFilterWithPreset(context, nil, config, "example")
 			require.NotNil(t, filter)
@@ -2207,6 +2625,43 @@ func TestSillyTavernMacroContextLimitsAndStablePick(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, override.Messages[0].Content.(string), "|16384|")
 	assert.Equal(t, map[string]string{"color": "blue"}, context.GlobalVariables)
+}
+
+func TestScopedTextRulesCannotRejectAnotherModelsSchema(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}, ResponseFormat: &dto.ResponseFormat{Type: "json_schema", JsonSchema: []byte(`{"name":"response","schema":{"type":"object"}}`)}}
+	rules := &dto.ResponseTextFilter{Models: []string{"other"}, Mode: "rules", JSONTextPointers: []string{"/body"}}
+	profile := NewAdaptationProfile(nil, nil, rules, rules)
+	result, err := CompileChatAdaptation(profile, req, SillyTavernContext{}, false)
+	require.NoError(t, err)
+	require.Same(t, req, result.Request)
+	req.Model = "other"
+	_, err = CompileChatAdaptation(profile, req, SillyTavernContext{}, false)
+	require.ErrorContains(t, err, "JSON schema")
+}
+
+func TestSkippedLoreCannotChangeLaterVariables(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}}
+	ctx := SillyTavernContext{Variables: map[string]string{"x": "initial"}, GlobalVariables: map[string]string{"n": "before"}}
+	book := &dto.WorldbookConfig{SemanticsVersion: 2, Enabled: true, MaxChars: 256, Books: []dto.Worldbook{{ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{
+		{ID: "too-long", Enabled: true, Constant: true, Priority: 3, Content: "{{setvar::x::changed}}{{setglobalvar::n::changed}}" + strings.Repeat("x", 257)},
+		{ID: "read", Enabled: true, Constant: true, Priority: 2, Content: "{{getvar::x}}:{{getglobalvar::n}}{{setvar::x::included}}"},
+		{ID: "next", Enabled: true, Constant: true, Priority: 1, Content: "{{getvar::x}}"},
+	}}}}
+	_, trace, err := CompileWorldbook(book, nil, req, ctx)
+	require.NoError(t, err)
+	require.Equal(t, "budget", trace.Worldbook.Entries[0].Reason)
+	require.Equal(t, "included\n\ninitial:before", trace.Worldbook.Text)
+	require.Equal(t, "initial", ctx.Variables["x"])
+	require.Equal(t, "before", ctx.GlobalVariables["n"])
+}
+
+func TestRequestScopedGlobalMacrosDoNotMutateCaller(t *testing.T) {
+	cfg := &dto.SillyTavernPresetConfig{Preset: []byte(`{"prompts":[{"identifier":"main","content":"{{setglobalvar::n::2}}{{addglobalvar::n::3}}{{incglobalvar::n}}/{{getglobalvar::n}}/{{getvar::n}}"}],"prompt_order":[{"order":[{"identifier":"main","enabled":true}]}]}`)}
+	ctx := SillyTavernContext{GlobalVariables: map[string]string{"n": "original"}, Variables: map[string]string{"n": "local"}}
+	result, _, err := CompileSillyTavernPreset(cfg, &dto.GeneralOpenAIRequest{Model: "m"}, ctx)
+	require.NoError(t, err)
+	require.Equal(t, "6/6/local", result.Messages[0].Content)
+	require.Equal(t, "original", ctx.GlobalVariables["n"])
 }
 
 func TestSillyTavernUnavailableMacrosRemainVisibleAndWarn(t *testing.T) {

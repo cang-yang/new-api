@@ -70,7 +70,13 @@ export async function importPresetConfiguration(
         }
   )
   if (!parsePresetEditor(candidate)) throw new Error('Invalid preset')
-  collectPresetRegexScripts(candidate.preset)
+  if (
+    !bundle &&
+    candidate.regex_conflict_source &&
+    JSON.stringify(previous?.preset) !== JSON.stringify(source)
+  ) {
+    delete candidate.regex_conflict_source
+  }
   candidate.source_preset_id = [
     ...new Uint8Array(
       await crypto.subtle.digest(
@@ -89,6 +95,7 @@ export function parsePresetEditor(value: string | Record<string, unknown>): {
   config: Record<string, unknown>
   entries: PresetEntry[]
   regexScripts: PresetRegex[]
+  regexConflicts: string[]
 } | null {
   try {
     const config =
@@ -166,7 +173,11 @@ export function parsePresetEditor(value: string | Record<string, unknown>): {
       string,
       boolean
     >
-    const regexScripts = collectPresetRegexScripts(preset).map((script) => ({
+    const regexConflicts: string[] = []
+    const regexScripts = collectPresetRegexScripts(preset, {
+      source: config.regex_conflict_source,
+      conflicts: regexConflicts,
+    }).map((script) => ({
       id: script.id || '',
       name: script.scriptName || script.id || 'Regex',
       enabled: script.id
@@ -189,7 +200,7 @@ export function parsePresetEditor(value: string | Record<string, unknown>): {
         !(script.promptOnly && !script.markdownOnly) &&
         !(script.markdownOnly && !script.promptOnly),
     }))
-    return { config, entries, regexScripts }
+    return { config, entries, regexScripts, regexConflicts }
   } catch {
     return null
   }

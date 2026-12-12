@@ -14,6 +14,8 @@ on:
       - '**/*.go'
       - 'service/preset_tavern_host.js'
       - 'service/preset_data_host.js'
+      - 'service/preset_history_view.js'
+      - 'service/history_registry.js'
       - 'relaykit/**'
       - 'scripts/presets/**'
       - 'web/**'
@@ -75,7 +77,7 @@ jobs:
           go test ./controller -run '^TestHistory(Evidence|Graph|Catalog)' -count=1
           go test ./controller -run 'BodyAudit|ChannelTestStoresBodyAudit|AuditTrace|RequestLab|SimulateParamOverride|ShouldRetry|AuditReplay|FingerprintChannelError|ErrorIncident|ChannelRegexPreview|Worldbook|AdaptationRetry|SelectedChannelResponseRegex|ChannelRejectsUnavailableReplySourceBeforeSaving' -count=1
           go test ./model -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AuditReplay|ErrorIncident' -count=1
-          go test ./service -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AppendStreamStatus|ValidateRequestSpendLimit|PreConsumeBillingRejects|AttemptConfigSnapshot|ResponseTextFilter|PreviewTextRegex|TextRegex|PresetRegex|SendTextRegex|SillyTavern|TavernRuntime|Worldbook|PresetCapability|CapabilityModel|Adaptation|Relay|PresetAudit|PresetDataHost|PresetGeneratedHistory' -count=1
+          go test ./service -run 'BodyAudit|AuditTrace|AuditAttempt|AuditConfig|RequestLab|AppendStreamStatus|ValidateRequestSpendLimit|PreConsumeBillingRejects|AttemptConfigSnapshot|ResponseTextFilter|PreviewTextRegex|TextRegex|PresetRegex|SendTextRegex|SillyTavern|TavernRuntime|Worldbook|PresetCapability|CapabilityModel|Adaptation|Relay|PresetAudit|PresetDataHost|PresetGeneratedHistory|HistoryProof|ReviewHistory|TavernFloors|PresetConcurrent|SkippedLore|RequestScopedGlobal|RepeatedReviewTransport' -count=1
           (cd relaykit && GOWORK=off go test ./dto && GOWORK=off go build ./...)
           go test ./relay/common -run 'TestApplyParamOverride|TestCompileParamOverride|TestSimulateParamOverride|TestStreamStatus' -count=1
           go test ./relay/helper -run 'TestStreamScannerHandler' -count=1

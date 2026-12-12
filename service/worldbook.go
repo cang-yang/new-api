@@ -3,6 +3,7 @@ package service
 import (
 	"cmp"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,6 +32,7 @@ type WorldbookDecision struct {
 }
 
 type WorldbookPreview struct {
+	History        *HistoryIntegrity         `json:"history,omitempty"`
 	Fingerprint    string                    `json:"fingerprint,omitempty"`
 	DraftRevision  string                    `json:"draft_revision,omitempty"`
 	Phase          string                    `json:"phase,omitempty"`
@@ -91,6 +93,7 @@ func matchWorldbook(config *dto.WorldbookConfig, request *dto.GeneralOpenAIReque
 }
 
 type worldbookMatchOptions struct {
+	macro     *presetMacroContext
 	expand    func(string) string
 	anchor    func(string, int) string
 	available func(string, int) bool
@@ -103,7 +106,7 @@ func assemblePresetWorldbook(context SillyTavernContext, preset *dto.SillyTavern
 	preview := context.worldbookPreview
 	if context.worldbookSource != nil {
 		matched, err := matchWorldbookWith(context.worldbookConfig, context.worldbookSource, worldbookMatchOptions{
-			expand: func(text string) string { return macro.expand(text, 0) },
+			macro: macro,
 			anchor: func(mode string, depth int) string {
 				placement, isMarker := worldbookGroupPlacement(context.worldbookConfig, mode, depth, final, -1)
 				return fmt.Sprintf("%d:%t", placement.Index, isMarker)
@@ -255,10 +258,26 @@ func matchWorldbookWith(config *dto.WorldbookConfig, request *dto.GeneralOpenAIR
 					continue
 				}
 			}
-			if config.SemanticsVersion >= 2 && options.expand != nil {
-				entry.Content = options.expand(entry.Content)
-				candidate.entry.Content = entry.Content
-				result.expanded = true
+			var pending *presetMacroContext
+			if config.SemanticsVersion >= 2 {
+				switch {
+				case options.macro != nil:
+					state := options.macro
+					if strings.Contains(entry.Content, "{{") && strings.Contains(strings.ToLower(entry.Content), "var") {
+						// Invisible entries cannot mutate subsequent lore. Keep
+						// work limits and diagnostics shared, even on rollback.
+						checkpoint := *state
+						checkpoint.vars = maps.Clone(state.vars)
+						checkpoint.globalVars = maps.Clone(state.globalVars)
+						state, pending = &checkpoint, &checkpoint
+					}
+					entry.Content = state.expand(entry.Content, 0)
+					options.macro.rollsRemaining = state.rollsRemaining
+					result.expanded = true
+				case options.expand != nil:
+					entry.Content = options.expand(entry.Content)
+					result.expanded = true
+				}
 			}
 			identity := decision.BookID + "\x00" + entry.ID
 			if seenIDs[identity] || config.SemanticsVersion < 2 && seenContent[entry.Content] {
@@ -291,6 +310,10 @@ func matchWorldbookWith(config *dto.WorldbookConfig, request *dto.GeneralOpenAIR
 				continue
 			}
 			decision.Status = "included"
+			if pending != nil {
+				options.macro.vars, options.macro.globalVars = pending.vars, pending.globalVars
+			}
+			candidate.entry.Content = entry.Content
 			decision.Reason = "included"
 			seenIDs[identity] = true
 			decision.Selected = true
@@ -345,15 +368,14 @@ func matchWorldbookWith(config *dto.WorldbookConfig, request *dto.GeneralOpenAIR
 			groupIndex = len(result.groups) - 1
 		}
 		group := &result.groups[groupIndex]
-		if len(group.decisions) > 0 {
-			group.text += "\n\n"
-		}
-		group.text += candidate.entry.Content
 		group.decisions = append(group.decisions, candidate.index)
 		group.contents = append(group.contents, candidate.entry.Content)
 		placement := resolveWorldbookPlacement(&dto.WorldbookConfig{InjectionMode: mode, InjectionDepth: depth}, request.Messages)
 		placement.Fallback = placement.Fallback || mode == dto.WorldbookInjectionInherit
 		result.Entries[candidate.index].Placement = &placement
+	}
+	for i := range result.groups {
+		result.groups[i].text = strings.Join(result.groups[i].contents, "\n\n")
 	}
 	result.Text = strings.Join(included, "\n\n")
 	placement := resolveWorldbookPlacement(config, request.Messages)
@@ -584,7 +606,7 @@ func CompileWorldbookFrom(config *dto.WorldbookConfig, preset *dto.SillyTavernPr
 				final[index] = presetMessage{message: message, source: "chat_history", historyID: strconv.Itoa(index)}
 			}
 			preview, err := matchWorldbookWith(config, source, worldbookMatchOptions{
-				expand: func(text string) string { return macro.expand(text, 0) },
+				macro: &macro,
 				anchor: func(mode string, depth int) string {
 					placement, marker := worldbookGroupPlacement(config, mode, depth, final, -1)
 					return fmt.Sprintf("%d:%t", placement.Index, marker)
@@ -677,43 +699,29 @@ func PreviewWorldbookDraft(config *dto.WorldbookConfig, preset *dto.SillyTavernP
 			return preview, nil
 		}
 	}
-	if context.ChatHistory != nil {
-		effective.Messages = context.ChatHistory
-	}
-	transformed, err := ApplyRequestTextRegex(sendRules, preset, effective, effective.Model)
-	if err != nil {
-		return WorldbookPreview{}, err
-	}
-	effective = transformed.(*dto.GeneralOpenAIRequest)
-	if context.ChatHistory != nil {
-		context.ChatHistory = effective.Messages
-	}
 	originalPreset := preset
-	if preset != nil {
+	if preset != nil && !finalRequest {
 		copied, err := common.DeepCopy(preset)
 		if err != nil {
 			return WorldbookPreview{}, err
 		}
-		if !finalRequest {
-			copied.ScriptRuntime = ""
-		}
-		if !finalRequest {
-			copied.ToolProtocol = nil
-		}
-		if !finalRequest {
-			copied.ReplyAdapter = nil
-		}
-		if !finalRequest {
-			copied.ToolText = nil
-		}
-		preset = copied
+		copied.ScriptRuntime = ""
+		copied.ToolProtocol, copied.ReplyAdapter, copied.ToolText = nil, nil, nil
+		profile = NewAdaptationProfile(copied, config, sendRules, sendRules)
 	}
-	compiled, trace, err := CompileWorldbook(config, preset, effective, context)
+	result, err := CompileChatAdaptation(profile, effective, context, false)
+	if err != nil {
+		return WorldbookPreview{}, err
+	}
+	trace := result.Trace
 	if trace.ScriptResponse != nil && trace.ScriptResponse.tavern != nil {
 		defer trace.ScriptResponse.tavern.Close()
 	}
-	if err != nil {
-		return WorldbookPreview{}, err
+	if trace.Worldbook == nil && (result.Cancelled || finalRequest) {
+		trace.Worldbook = &WorldbookPreview{Entries: []WorldbookDecision{}, Warnings: trace.Warnings}
+		if result.Cancelled {
+			trace.Worldbook.BypassReason = "request_passthrough"
+		}
 	}
 	if trace.Worldbook != nil {
 		preview := *trace.Worldbook
@@ -721,12 +729,8 @@ func PreviewWorldbookDraft(config *dto.WorldbookConfig, preset *dto.SillyTavernP
 		preview.DraftRevision = revision
 		preview.Phase = "before_scripts"
 		if finalRequest {
-			if requirements, err := SnapshotClientRequirements(request); err != nil {
-				return WorldbookPreview{}, err
-			} else if err := SealClientRequirements(requirements, compiled, sendRules, trace.ScriptResponse); err != nil {
-				return WorldbookPreview{}, err
-			}
-			preview.FinalRequest = compiled
+			preview.History = trace.History
+			preview.FinalRequest = result.Request
 			preview.Phase = "final_request"
 		}
 		if !finalRequest && originalPreset != nil && originalPreset.ScriptRuntime != "" {

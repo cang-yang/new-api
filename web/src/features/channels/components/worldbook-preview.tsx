@@ -21,6 +21,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { HistoryCheck } from '@/components/history-check'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -38,6 +39,7 @@ const placementRoleKeys: Record<string, string> = {
 }
 
 export function WorldbookPreview(props: {
+  channelType?: number
   config: WorldbookConfig
   presetValue?: string
   sendRulesValue?: string
@@ -46,7 +48,7 @@ export function WorldbookPreview(props: {
 }) {
   const { t } = useTranslation()
   const [input, setInput] = useState('')
-  const key = `${JSON.stringify(props.config)}\0${props.presetValue ?? ''}\0${props.sendRulesValue ?? ''}\0${props.adaptationScope ?? ''}\0${input}`
+  const key = `${props.channelType}\0${JSON.stringify(props.config)}\0${props.presetValue ?? ''}\0${props.sendRulesValue ?? ''}\0${props.adaptationScope ?? ''}\0${input}`
   const revision = useMemo(() => ({ key, id: crypto.randomUUID() }), [key]).id
   const preview = useMutation({
     mutationFn: async (snapshot: {
@@ -101,6 +103,7 @@ export function WorldbookPreview(props: {
                 : undefined,
             draftRevision: snapshot.revision,
             finalRequest: snapshot.finalRequest,
+            channelType: props.channelType,
             adaptationScope: snapshot.adaptationScope,
           }
         ),
@@ -186,7 +189,14 @@ export function WorldbookPreview(props: {
       </Button>
       {result && (
         <div className='space-y-4' aria-live='polite'>
+          <HistoryCheck value={result.history} />
+          {result.bypass_reason === 'request_passthrough' && (
+            <p role='status' className='rounded-lg border p-3 text-sm'>
+              {t('Adaptation cancelled. The original request was retained.')}
+            </p>
+          )}
           {result.bypass_reason &&
+            result.bypass_reason !== 'request_passthrough' &&
             result.bypass_reason !== 'failure_policy' && (
               <p role='status' className='rounded-lg border p-3 text-sm'>
                 {t(

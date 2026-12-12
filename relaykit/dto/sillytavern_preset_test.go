@@ -38,6 +38,27 @@ func TestPresetRegexSourcesMergeByIdentity(t *testing.T) {
 	}
 }
 
+func TestRegexConflictIsDormantUntilProcessingIsEnabled(t *testing.T) {
+	raw := json.RawMessage(`{"prompts":[{"identifier":"main","content":"x"}],"prompt_order":[{"order":[{"identifier":"main","enabled":true}]}],"extensions":{"regex_scripts":[{"id":"one","findRegex":"top"}],"SPreset":{"RegexBinding":{"regexes":[{"id":"one","findRegex":"bound","disabled":true},{"id":"two","findRegex":"unique"}]}}}}`)
+	cfg := SillyTavernPresetConfig{Preset: raw}
+	_, err := cfg.ParseAndValidate()
+	require.NoError(t, err)
+	cfg.EnableEmbeddedRegex = true
+	_, err = cfg.ParseAndValidate()
+	require.ErrorContains(t, err, "conflicting copies")
+	cfg.RegexConflictSource = "spreset"
+	parsed, err := cfg.ParseAndValidate()
+	require.NoError(t, err)
+	require.Len(t, parsed.Extensions.RegexScripts, 2)
+	require.Equal(t, "bound", parsed.Extensions.RegexScripts[0].FindRegex)
+	require.True(t, parsed.Extensions.RegexScripts[0].Disabled)
+	cfg.RegexConflictSource = "tavern"
+	parsed, err = cfg.ParseAndValidate()
+	require.NoError(t, err)
+	require.Equal(t, "top", parsed.Extensions.RegexScripts[0].FindRegex)
+	require.False(t, parsed.Extensions.RegexScripts[0].Disabled)
+}
+
 func TestSillyTavernToolProtocolValidation(t *testing.T) {
 	valid := &SillyTavernPresetConfig{
 		Preset: []byte(`{"prompts":[{"identifier":"main","content":"x"}],"prompt_order":[{"order":[{"identifier":"main","enabled":true}]}]}`),

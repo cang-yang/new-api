@@ -125,6 +125,7 @@ export async function previewWorldbook(
     context?: unknown
     draftRevision?: string
     finalRequest?: boolean
+    channelType?: number
     adaptationScope?: string
   }
 ): Promise<WorldbookPreviewResult> {
@@ -136,6 +137,7 @@ export async function previewWorldbook(
     context: options?.context,
     draft_revision: options?.draftRevision,
     final_request: options?.finalRequest,
+    channel_type: options?.channelType,
     adaptation_scope: options?.adaptationScope,
   })
   return requireServerSuccess(response.data).data
@@ -157,6 +159,8 @@ export type PresetCapabilityNotice = {
 }
 
 export type PresetCapabilityReport = {
+  history_probe?: unknown
+  history_probe_failure?: string
   name: string
   mode: string
   model: string
@@ -178,13 +182,18 @@ export type PresetCapabilityReport = {
 export async function inspectPresetCapability(
   sillyTavernPreset: unknown,
   request?: unknown,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  history?: { channelType?: number }
 ): Promise<PresetCapabilityReport> {
   const response = await api.post(
     '/api/channel/sillytavern/inspect',
     {
       sillytavern_preset: sillyTavernPreset,
       request,
+      ...(history && {
+        check_history: true,
+        channel_type: history.channelType,
+      }),
     },
     { signal }
   )

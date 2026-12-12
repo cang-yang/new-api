@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
+import { HistoryCheck } from '@/components/history-check'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
 
 import { ReadingViewport, TextBlock } from './reader'
@@ -32,6 +33,9 @@ interface DiagnosticStage {
 
 const stageLabels: Record<string, string> = {
   preflight: 'Preflight',
+  history: 'History check',
+  script: 'Preset script',
+  precompile: 'Send-side',
   worldbook: 'Worldbook',
   preset: 'Preset',
   tool_resolution: 'Reply source',
@@ -203,15 +207,25 @@ export function AuditDiagnostics(props: { value: unknown }) {
                 </p>
               </div>
               <div className='min-w-0 space-y-2'>
-                <StatusBadge
-                  label={t(stage.status)}
-                  size='sm'
-                  variant={statusVariants[stage.status] ?? 'neutral'}
-                  copyable={false}
-                />
-                <p className='text-muted-foreground text-xs leading-5 [overflow-wrap:anywhere]'>
-                  {diagnosticSummary(stage, t)}
-                </p>
+                {stage.stage === 'history' ? (
+                  <HistoryCheck value={stage.details} status={stage.status} />
+                ) : (
+                  <>
+                    <StatusBadge
+                      label={t(stage.status)}
+                      size='sm'
+                      variant={statusVariants[stage.status] ?? 'neutral'}
+                      copyable={false}
+                    />
+                    <p className='text-muted-foreground text-xs leading-5 [overflow-wrap:anywhere]'>
+                      {asRecord(stage.details)?.action === 'request_passthrough'
+                        ? t(
+                            'Adaptation cancelled. The original request was retained.'
+                          )
+                        : diagnosticSummary(stage, t)}
+                    </p>
+                  </>
+                )}
                 {(stage.details != null || stage.summary) && (
                   <details className='min-w-0'>
                     <summary className='text-muted-foreground cursor-pointer text-xs'>
@@ -237,4 +251,12 @@ export function AuditDiagnostics(props: { value: unknown }) {
       </section>
     </ReadingViewport>
   )
+}
+
+export function AttemptHistoryCheck(props: { value: unknown }) {
+  const stage = diagnosticStages(props.value).find(
+    (item) => item.stage === 'history'
+  )
+  if (!stage) return null
+  return <HistoryCheck value={stage.details} status={stage.status} />
 }

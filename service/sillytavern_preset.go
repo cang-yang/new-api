@@ -2,6 +2,7 @@ package service
 
 import (
 	"cmp"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -26,10 +27,11 @@ import (
 // A plain OpenAI client can omit it: incoming system messages remain generic
 // chat history and are never guessed to be a particular SillyTavern marker.
 type SillyTavernContext struct {
-	ReviewMaterial     string `json:"-"` // workflow-owned; never a user turn or script input
-	SinglePrivateReply bool   `json:"-"` // OpenAI wire adapter supports the single-call control
-	internalReplyOnly  bool   // compiler-owned; never decoded from client context
-	discoverSources    bool   // inspection only; never grants runtime approval
+	RequestContext     context.Context `json:"-"`
+	ReviewMaterial     string          `json:"-"` // workflow-owned; never a user turn or script input
+	SinglePrivateReply bool            `json:"-"` // OpenAI wire adapter supports the single-call control
+	internalReplyOnly  bool            // compiler-owned; never decoded from client context
+	discoverSources    bool            // inspection only; never grants runtime approval
 	scriptClient       *dto.GeneralOpenAIRequest
 	worldbookConfig    *dto.WorldbookConfig
 	worldbookPreview   *WorldbookPreview
@@ -56,6 +58,10 @@ type PresetMessageSource struct {
 }
 
 type PresetCompileTrace struct {
+	preHookChange   string
+	SendFallback    bool                    `json:"send_fallback,omitempty"`
+	History         *HistoryIntegrity       `json:"-"`
+	CancelledAt     FailureStage            `json:"cancelled_at,omitempty"`
 	ReviewPlacement string                  `json:"review_placement,omitempty"`
 	Worldbook       *WorldbookPreview       `json:"worldbook,omitempty"`
 	Protocol        *PresetProtocolAudit    `json:"protocol,omitempty"`
@@ -97,6 +103,10 @@ type presetMessage struct {
 }
 
 type presetMacroContext struct {
+	requestContext  context.Context
+	historyTail     []int
+	registrySync    []int
+	chatOffsets     []int
 	user            string
 	char            string
 	model           string
@@ -163,7 +173,7 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 	if protocol := config.ToolProtocol; protocol != nil && protocol.Enabled && (protocol.ClientFinal != "" || len(protocol.Auxiliary) > 0 || len(protocol.Action) > 0 || protocol.PhasePolicy != "" && protocol.PhasePolicy != "disabled") {
 		return nil, trace, newResponseStageError(FailureStageToolResolution, fmt.Errorf("legacy tool orchestration requires review; declare reply transports instead"))
 	}
-	compiled, err := common.DeepCopy(request)
+	compiled, err := cloneGeneralRequest(request)
 	if err != nil {
 		return nil, trace, err
 	}
@@ -572,11 +582,45 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 		}
 	}()
 	if config.ScriptRuntime != "" {
+		if start := slices.IndexFunc(chat, clientToolConversationMessage); start >= 0 {
+			for i, item := range final {
+				if context.LastUserMessage == "" && item.source == "preset" &&
+					prompts[item.id].Content == registryLastMessage+"{{lastUserMessage}}>>>" {
+					macro.registrySync = append(macro.registrySync, i)
+				}
+				id, parseErr := strconv.Atoi(item.historyID)
+				if parseErr == nil && item.source == "chat_history" && id >= start {
+					macro.historyTail = append(macro.historyTail, i)
+				}
+			}
+		}
+		if config.ScriptRuntime == "tavern-v1" {
+			for i, item := range final {
+				if item.source == "chat_history" && (item.message.Role == "user" || item.message.Role == "assistant") {
+					macro.chatOffsets = append(macro.chatOffsets, i)
+				}
+			}
+		}
+		sourceTurns, _ := historyText(chat, nil)
+		assembledTurns, _ := historyText(compiled.Messages, trace.Messages)
+		if !slices.Equal(sourceTurns, assembledTurns) {
+			trace.preHookChange = "assembly"
+		} else if !slices.EqualFunc(request.Messages, chat, func(a, b dto.Message) bool {
+			return a.Role == b.Role && a.StringContent() == b.StringContent()
+		}) {
+			trace.preHookChange = "macro"
+		}
 		clientView := *request
 		if context.scriptClient != nil {
 			clientView = *context.scriptClient
 		}
 		clientView.Messages = chat
+		// An explicitly disabled history marker must not be undone by a
+		// script's fallback to the host's conversation view. The actual client
+		// contract is still validated against the original request below.
+		if chatMarkerPresent && !chatMarkerEnabled {
+			clientView.Messages = []dto.Message{}
+		}
 		response, warnings, err := preparePresetScripts(config, preset, compiled, &macro, &clientView)
 		if err != nil {
 			return nil, trace, newResponseStageError(FailureStageScript, err)
@@ -865,6 +909,9 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 		m.warnings["macro expansion limit reached"] = true
 		return input
 	}
+	if !strings.Contains(input, "{{") && !strings.Contains(input, "<") {
+		return input
+	}
 	group := m.char
 	if value, ok := m.markers["group"]; ok {
 		group = value
@@ -952,6 +999,17 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 				write(m.now.In(location).Format("15:04"))
 				continue
 			}
+		}
+		variables := m.vars
+		switch macroName {
+		case "setglobalvar", "addglobalvar", "incglobalvar", "decglobalvar":
+			// Global means visible to every hook in this request, never a
+			// process-wide or cross-conversation store.
+			if m.globalVars == nil {
+				m.globalVars = make(map[string]string)
+			}
+			variables = m.globalVars
+			macroName = strings.Replace(macroName, "global", "", 1)
 		}
 		switch macroName {
 		case "user":
@@ -1042,14 +1100,14 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 		case "setvar":
 			key, value, ok := strings.Cut(args, "::")
 			if ok {
-				m.vars[strings.TrimSpace(key)] = m.expand(value, depth+1)
+				variables[strings.TrimSpace(key)] = m.expand(value, depth+1)
 			}
 		case "addvar":
 			key, value, ok := strings.Cut(args, "::")
 			if ok {
 				value = m.expand(value, depth+1)
 				key = strings.TrimSpace(key)
-				current := m.vars[key]
+				current := variables[key]
 				var array []any
 				if common.Unmarshal([]byte(current), &array) == nil && array != nil {
 					array = append(array, value)
@@ -1058,7 +1116,7 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 						m.warnings["macro expansion limit reached"] = true
 						return result.String()
 					}
-					m.vars[key] = string(encoded)
+					variables[key] = string(encoded)
 					break
 				}
 				currentNumber, currentError := strconv.ParseFloat(current, 64)
@@ -1067,13 +1125,13 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 					currentNumber, currentError = 0, nil
 				}
 				if currentError == nil && valueError == nil && !math.IsNaN(currentNumber+valueNumber) && !math.IsInf(currentNumber+valueNumber, 0) {
-					m.vars[key] = strconv.FormatFloat(currentNumber+valueNumber, 'f', -1, 64)
+					variables[key] = strconv.FormatFloat(currentNumber+valueNumber, 'f', -1, 64)
 				} else {
 					if len(current) > maxSillyTavernExpansionBytes || len(value) > maxSillyTavernExpansionBytes-len(current) {
 						m.warnings["macro expansion limit reached"] = true
 						return result.String()
 					}
-					m.vars[key] = current + value
+					variables[key] = current + value
 				}
 			}
 		case "getvar":
@@ -1081,7 +1139,7 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 		case "incvar", "decvar":
 			key := strings.TrimSpace(args)
 			current := float64(0)
-			if value := m.vars[key]; value != "" {
+			if value := variables[key]; value != "" {
 				var err error
 				current, err = strconv.ParseFloat(value, 64)
 				if err != nil || math.IsNaN(current) || math.IsInf(current, 0) {
@@ -1095,8 +1153,8 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 			} else {
 				current--
 			}
-			m.vars[key] = strconv.FormatFloat(current, 'f', -1, 64)
-			write(m.vars[key])
+			variables[key] = strconv.FormatFloat(current, 'f', -1, 64)
+			write(variables[key])
 		case "getglobalvar":
 			if value, ok := m.globalVars[strings.TrimSpace(args)]; ok {
 				write(value)
@@ -1421,11 +1479,12 @@ func newPresetMacroContext(config *dto.SillyTavernPresetConfig, preset *dto.Sill
 		}
 	}
 	macro := presetMacroContext{
-		user: context.User, char: context.Char, model: request.Model, chatID: context.ChatID,
+		requestContext: context.RequestContext,
+		user:           context.User, char: context.Char, model: request.Model, chatID: context.ChatID,
 		input: lastUserMessage, lastMessage: lastMessage, lastUserMessage: lastUserMessage,
 		lastCharMessage: lastCharMessage, chatCount: len(chat), markers: context.Markers,
 		rollsRemaining: 10_000,
-		vars:           make(map[string]string), globalVars: context.GlobalVariables,
+		vars:           make(map[string]string), globalVars: maps.Clone(context.GlobalVariables),
 		values: make(map[string]string), warnings: make(map[string]bool), manual: config.MacroValues, now: now,
 	}
 	if context.Input != nil {

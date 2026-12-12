@@ -754,9 +754,15 @@ export function ChannelMutateDrawer({
       }
       const presetValue = JSON.stringify(config)
       onChange(presetValue)
-      const scripts = collectPresetRegexScripts(config.preset)
+      const conflicts: string[] = []
+      const scripts = collectPresetRegexScripts(config.preset, {
+        source: config.regex_conflict_source,
+        conflicts,
+      })
       setPendingPresetRegex(
-        Array.isArray(scripts) && scripts.length > 0
+        Array.isArray(scripts) &&
+          scripts.length > 0 &&
+          (!conflicts.length || !!config.regex_conflict_source)
           ? { presetValue, scripts }
           : null
       )
@@ -3235,6 +3241,7 @@ export function ChannelMutateDrawer({
           render={({ field }) => (
             <FormItem className='space-y-3 border-t pt-4'>
               <WorldbookSettings
+                channelType={currentType}
                 scopeKey={channelId ?? 'new'}
                 value={field.value || ''}
                 presetValue={formValues.sillytavern_preset}
@@ -3366,6 +3373,8 @@ export function ChannelMutateDrawer({
               </FormControl>
               {field.value && (
                 <SillyTavernPresetEditor
+                  channelType={currentType}
+                  savedValue={form.formState.defaultValues?.sillytavern_preset}
                   value={field.value}
                   onChange={field.onChange}
                   disabled={sensitiveLocked || isSubmitting}

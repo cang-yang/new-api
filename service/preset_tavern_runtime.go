@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -36,15 +37,16 @@ type presetTavernScript struct {
 }
 
 type presetTavernSession struct {
-	mu          sync.Mutex
-	runtime     *moejs.Runtime
-	module      *moejs.Module
-	closed      bool
-	failed      bool
-	finished    bool
-	diagnostic  presetTavernDiagnostic
-	diagnostics []presetTavernDiagnostic
-	scriptNames map[string]string
+	requestContext context.Context
+	mu             sync.Mutex
+	runtime        *moejs.Runtime
+	module         *moejs.Module
+	closed         bool
+	failed         bool
+	finished       bool
+	diagnostic     presetTavernDiagnostic
+	diagnostics    []presetTavernDiagnostic
+	scriptNames    map[string]string
 }
 
 // Diagnostics contain only host-selected classifications and configuration
@@ -118,16 +120,29 @@ func (s *presetTavernSession) call(name string, input any, output any) error {
 	if err != nil || len(encoded) > maxFilteredResponseBytes {
 		return fmt.Errorf("Tavern runtime input exceeds 8 MiB or is invalid")
 	}
-	timer := time.NewTimer(300 * time.Millisecond)
+	ctx := s.requestContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	expires := time.Now().Add(300 * time.Millisecond)
+	timer := time.NewTimer(time.Until(expires))
 	defer timer.Stop()
 	select {
 	case presetScriptSlots <- struct{}{}:
 		defer func() { <-presetScriptSlots }()
 	case <-timer.C:
 		return fmt.Errorf("Tavern runtime is busy")
+	case <-ctx.Done():
+		return ctx.Err()
 	}
+	runtime := s.runtime
+	stopCancel := context.AfterFunc(ctx, func() { runtime.Interrupt(ctx.Err()) })
+	defer stopCancel()
 	done := make(chan struct{})
-	interrupt := time.AfterFunc(300*time.Millisecond, func() {
+	interrupt := time.AfterFunc(time.Until(expires), func() {
 		s.runtime.Interrupt(errors.New("Tavern execution timeout"))
 		close(done)
 	})
@@ -206,7 +221,7 @@ func (s *presetTavernSession) call(name string, input any, output any) error {
 	return nil
 }
 
-func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.GeneralOpenAIRequest, macro *presetMacroContext) (*PresetScriptResponse, []string, error) {
+func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, client *dto.GeneralOpenAIRequest) (*PresetScriptResponse, []string, error) {
 	if request.N != nil && *request.N != 1 {
 		return nil, nil, fmt.Errorf("Tavern runtime requires a single response choice (n=1)")
 	}
@@ -283,7 +298,7 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	default:
 		return nil, nil, fmt.Errorf("Tavern runtime has reached its active request limit")
 	}
-	session := &presetTavernSession{scriptNames: map[string]string{}}
+	session := &presetTavernSession{scriptNames: map[string]string{}, requestContext: macro.requestContext}
 	for _, script := range active {
 		session.scriptNames[script.ID] = tavernDiagnosticIdentity(script.Name)
 	}
@@ -321,7 +336,7 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 		session.diagnostic.Module = tavernDiagnosticIdentity(name)
 		return nil, fmt.Errorf("module is not in the administrator-pinned bundle")
 	}
-	host, err := moejs.Compile("gateway-tavern-host", presetDataHostSource+presetTavernHost)
+	host, err := moejs.Compile("gateway-tavern-host", presetDataHostSource+presetHistoryViewSource+presetTavernHost)
 	if err != nil {
 		return nil, nil, fmt.Errorf("Tavern host could not compile")
 	}
@@ -366,13 +381,26 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	if err != nil {
 		return nil, nil, err
 	}
+	// Serialize each turn only once. Never guess by comparing text: identical
+	// messages may be different floors and have independent variable scopes.
+	offsets := macro.chatOffsets
+	if client == nil || slices.ContainsFunc(client.Messages, clientToolConversationMessage) {
+		offsets = nil
+	} else {
+		turns, _ := historyText(client.Messages, nil)
+		if len(turns) != len(offsets) {
+			offsets = nil
+		}
+	}
+	dataHost.User, dataHost.Char = macro.user, macro.char
 	if err := session.call("start", map[string]any{
 		"request": json.RawMessage(before), "scripts": entries, "user": macro.user, "char": macro.char,
 		"chatID": macro.chatID, "variables": macro.vars, "globalVariables": macro.globalVars,
-		"dataHost": dataHost,
+		"dataHost": dataHost, "floors": offsets,
 	}, &result); err != nil {
 		return nil, nil, err
 	}
+	initialMessages := request.Messages
 	if err := applyPresetRequestChanges(before, result.Request, request, nil); err != nil {
 		return nil, nil, err
 	}
@@ -384,5 +412,7 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 		}
 	}
 	accepted = true
-	return &PresetScriptResponse{tavern: session, fingerprint: presetScriptFingerprint(config)}, warnings, nil
+	return &PresetScriptResponse{tavern: session, fingerprint: presetScriptFingerprint(config),
+		requestMessagesChanged: !samePresetValue(initialMessages, request.Messages),
+		requestInputMessages:   len(initialMessages), requestOutputMessages: len(request.Messages), requestHookExecuted: true}, warnings, nil
 }

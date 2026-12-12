@@ -95,3 +95,89 @@ test('renders an explicit empty state for legacy attempts', () => {
     screen.getByText('No adaptation diagnostics were recorded for this attempt')
   ).toBeVisible()
 })
+
+test('shows the first changed reply and the input status without opening raw data', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <AuditDiagnostics
+        value={{
+          stages: [
+            {
+              stage: 'history',
+              status: 'changed',
+              details: {
+                replies: 2,
+                exact: 1,
+                tool_replies: 2,
+                latest_input: 'exact',
+                changed_turn: 1,
+                source_chars: 1125,
+                result_chars: 177,
+              },
+            },
+          ],
+        }}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('History check')).toBeVisible()
+  expect(screen.getByText(/Reply 1: 1,125 → 177 characters/)).toBeVisible()
+  expect(screen.getByText('Latest input matched')).toBeVisible()
+})
+
+test('shows an earlier changed user input even when the latest input matches', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <AuditDiagnostics
+        value={{
+          stages: [
+            {
+              stage: 'history',
+              status: 'changed',
+              details: {
+                replies: 2,
+                exact: 2,
+                inputs: 3,
+                exact_inputs: 2,
+                latest_input: 'exact',
+                changed_role: 'user',
+                changed_turn: 2,
+                source_chars: 21,
+                result_chars: 3,
+                change_stage: 'script',
+              },
+            },
+          ],
+        }}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('Input 2: 21 → 3 characters')).toBeVisible()
+  expect(screen.getByText('Inputs matched: 2/3')).toBeVisible()
+  expect(screen.queryByText('Text matched')).toBeNull()
+})
+
+test('never reports unverified history as a successful comparison', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <AuditDiagnostics
+        value={{
+          stages: [
+            {
+              stage: 'history',
+              status: 'unverified',
+              details: {
+                replies: 2,
+                exact: 0,
+                tool_replies: 0,
+                latest_input: 'unverified',
+              },
+            },
+          ],
+        }}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('Unable to verify all turns')).toBeVisible()
+  expect(screen.queryByText('Latest input matched')).toBeNull()
+})

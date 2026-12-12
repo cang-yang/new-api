@@ -235,6 +235,10 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 		return nil
 	}
 	diagnostic := newAdaptationDiagnostic()
+	if trace.CancelledAt != "" {
+		diagnostic.Record(string(trace.CancelledAt), "fallback", "original client request retained before upstream", map[string]any{"action": "request_passthrough"})
+		return diagnostic.snapshotDraft()
+	}
 	if trace.Plan != nil && trace.Plan.Base != nil {
 		base := trace.Plan.Base
 		diagnostic.Record("preflight", "completed", "request contract classified", map[string]any{
@@ -243,6 +247,9 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 			"profile_fingerprint": base.ProfileFingerprint,
 			"plan_fingerprint":    base.Fingerprint,
 		})
+	}
+	if trace.SendFallback {
+		diagnostic.Record("precompile", "fallback", "optional send rules rolled back to effective client history", nil)
 	}
 	if trace.Worldbook != nil {
 		summary := "worldbook matching completed"
@@ -263,7 +270,7 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 			"warning_count": len(trace.Warnings),
 			"has_script":    trace.ScriptResponse != nil,
 		}
-		if response := trace.ScriptResponse; response != nil && response.settings != nil {
+		if response := trace.ScriptResponse; response != nil {
 			details["delivery"] = "preset"
 			details["client_format_conversion"] = response.protocol != nil && slices.Contains(response.protocol.actions, "client_format_conversion")
 			details["request_script_executed"] = response.requestHookExecuted
@@ -274,6 +281,19 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 		diagnostic.Record("preset", "completed", "preset compiled before upstream conversion", details)
 	} else {
 		diagnostic.Record("preset", "skipped", "no preset was selected for this request", nil)
+	}
+	if h := trace.History; h != nil {
+		details := map[string]any{
+			"original_messages": h.OriginalMessages, "effective_messages": h.EffectiveMessages, "explicit": h.Explicit,
+			"inputs": h.Inputs, "exact_inputs": h.ExactInputs, "changed_role": h.ChangedRole, "change_stage": h.ChangeStage,
+			"send_changes": h.SendChanges, "protocol": h.Protocol,
+			"replies": h.Replies, "exact": h.Exact, "tool_replies": h.ToolReplies, "latest_input": h.LatestInput,
+			"review_placement": trace.ReviewPlacement,
+		}
+		if h.ChangedTurn != 0 {
+			details["changed_turn"], details["source_chars"], details["result_chars"] = h.ChangedTurn, h.SourceChars, h.ResultChars
+		}
+		diagnostic.Record("history", h.Status, "effective text history compared with compiled messages", details)
 	}
 	if trace.Protocol != nil {
 		diagnostic.Record("tool_resolution", protocolDiagnosticStatus(trace.Protocol), "tool visibility and response target resolved", protocolDiagnosticDetails(trace.Protocol))

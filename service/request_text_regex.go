@@ -13,12 +13,17 @@ import (
 // ApplyRequestTextRegex processes a private typed request before preset assembly
 // and token estimation. It never rewrites tools, images, reasoning, or raw JSON.
 func ApplyRequestTextRegex(config *dto.ResponseTextFilter, preset *dto.SillyTavernPresetConfig, request dto.Request, model string) (dto.Request, error) {
+	result, _, err := prepareSendText(config, preset, request, model)
+	return result, err
+}
+
+func prepareSendText(config *dto.ResponseTextFilter, preset *dto.SillyTavernPresetConfig, request dto.Request, model string) (dto.Request, bool, error) {
 	result, err := applyRequestTextRegex(config, preset, request, model)
 	if err != nil && !textRegexRequiresStrictFailure(config, preset, model, true) {
 		common.SysError("Send regex bypassed after a processing failure; original request retained, text omitted")
-		return request, nil
+		return request, true, nil
 	}
-	return result, err
+	return result, false, err
 }
 
 func applyRequestTextRegex(config *dto.ResponseTextFilter, preset *dto.SillyTavernPresetConfig, request dto.Request, model string) (dto.Request, error) {

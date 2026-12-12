@@ -91,7 +91,8 @@ func classifyPresetHistoryTools(before, after *dto.GeneralOpenAIRequest, respons
 			if originalIDs[message.ToolCallId] {
 				continue
 			}
-			if message.Role != "tool" || !pending[message.ToolCallId] {
+			if message.Role != "tool" || !pending[message.ToolCallId] ||
+				message.Name != nil && *message.Name != "" && *message.Name != owners[message.ToolCallId] {
 				return fmt.Errorf("preset generated an unmatched tool result")
 			}
 			used[owners[message.ToolCallId]] = true

@@ -34,7 +34,8 @@ export type EmbeddedRegexScript = {
 // Exporters may save the same rule in both extension layouts. Compare JSON
 // content independently of property order and never silently choose a conflict.
 export function collectPresetRegexScripts(
-  preset: unknown
+  preset: unknown,
+  resolution?: { source: unknown; conflicts: string[] }
 ): EmbeddedRegexScript[] {
   const extensions = presetRecord(presetRecord(preset).extensions)
   const binding = presetRecord(presetRecord(extensions.SPreset).RegexBinding)
@@ -52,7 +53,8 @@ export function collectPresetRegexScripts(
     }
     return value
   }
-  for (const source of sources) {
+  for (const [index, source] of sources.entries()) {
+    const local = new Map<string, string>()
     if (source === undefined) continue
     if (!Array.isArray(source)) {
       throw new Error('Invalid SillyTavern regex script')
@@ -60,8 +62,30 @@ export function collectPresetRegexScripts(
     for (const item of source) {
       const script = presetRecord(item) as EmbeddedRegexScript
       const identity = JSON.stringify(canonical(script))
+      if (
+        script.id &&
+        local.has(script.id) &&
+        local.get(script.id) !== identity
+      ) {
+        throw new Error(
+          'Preset contains conflicting copies of the same regex rule.'
+        )
+      }
+      if (script.id) local.set(script.id, identity)
       if (script.id && seen.has(script.id)) {
         if (seen.get(script.id) !== identity) {
+          if (index === 1 && resolution) {
+            const id = script.id
+            if (!resolution.conflicts.includes(id)) {
+              resolution.conflicts.push(id)
+            }
+            const pos = result.findIndex((rule) => rule.id === id)
+            if (resolution.source === 'spreset') result[pos] = script
+            else if (resolution.source !== 'tavern') {
+              result[pos] = { ...result[pos], disabled: true }
+            }
+            continue
+          }
           throw new Error(
             'Preset contains conflicting copies of the same regex rule.'
           )

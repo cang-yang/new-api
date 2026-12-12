@@ -253,6 +253,7 @@ export type WorldbookPlacement = {
   fallback: boolean
 }
 export type WorldbookPreviewResult = {
+  history?: unknown
   fingerprint?: string
   draft_revision?: string
   phase?: string

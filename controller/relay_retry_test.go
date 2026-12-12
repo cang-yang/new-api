@@ -188,6 +188,12 @@ func TestSelectedChannelResponseRegexUsesContextSettings(t *testing.T) {
 	assert.Equal(t, "data: passthrough\n\n", recorder.Body.String())
 }
 
+func compileTestChat(c *gin.Context, request *dto.GeneralOpenAIRequest) (dto.Request, service.PresetCompileTrace, error) {
+	settings, _ := common.GetContextKeyType[dto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
+	result, err := compileSelectedChat(c, request, settings)
+	return result.Request, result.Trace, err
+}
+
 func TestSillyTavernRejectsRoutePassthrough(t *testing.T) {
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"hi"}]}`))
@@ -196,7 +202,7 @@ func TestSillyTavernRejectsRoutePassthrough(t *testing.T) {
 		SillyTavernPreset: &dto.SillyTavernPresetConfig{Preset: []byte(`{"prompts":[{"identifier":"main","content":"Hi"}],"prompt_order":[{"order":[{"identifier":"main","enabled":true}]}]}`)},
 		AdvancedCustom:    &dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/chat/completions", PassThroughBodyEnabled: true}}},
 	})
-	_, _, err := compileSelectedSillyTavernPreset(c, &dto.GeneralOpenAIRequest{Model: "test", Messages: []dto.Message{{Role: "user", Content: "hi"}}}, nil)
+	_, _, err := compileTestChat(c, &dto.GeneralOpenAIRequest{Model: "test", Messages: []dto.Message{{Role: "user", Content: "hi"}}})
 	require.ErrorContains(t, err, "disable body passthrough")
 }
 
@@ -207,7 +213,7 @@ func TestWorldbookCompilationDoesNotMutateClientRequest(t *testing.T) {
 	settings := dto.ChannelOtherSettings{Worldbook: config, SillyTavernPreset: &dto.SillyTavernPresetConfig{Models: []string{"other"}, Preset: []byte("inactive")}}
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, settings)
 	source := &dto.GeneralOpenAIRequest{Model: "model", Messages: []dto.Message{{Role: "user", Content: "moon"}}}
-	compiled, _, err := compileSelectedSillyTavernPreset(c, source, source)
+	compiled, _, err := compileTestChat(c, source)
 	require.NoError(t, err)
 	assert.Equal(t, "first lore", compiled.(*dto.GeneralOpenAIRequest).Messages[0].Content)
 	compiled.(*dto.GeneralOpenAIRequest).Messages[0].Content = "mutated upstream"
@@ -221,11 +227,11 @@ func TestWorldbookKeywordsUseEffectiveHistoryBeforePreset(t *testing.T) {
 	config := &dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{{ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{{
 		ID: "e", Enabled: true, Keys: []string{"moon"}, Content: "lore",
 	}}}}}
-	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{Worldbook: config})
-	compiledRequest := &dto.GeneralOpenAIRequest{Model: "model", Messages: []dto.Message{{Role: "user", Content: "transformed text"}}}
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{Worldbook: config,
+		ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{{ID: "replace", Stage: "send", Action: "replace", Pattern: "moon", Replacement: "transformed text"}}}})
 	clientScanRequest := &dto.GeneralOpenAIRequest{Model: "model", Messages: []dto.Message{{Role: "user", Content: "moon"}}}
 
-	compiled, trace, err := compileSelectedSillyTavernPreset(c, compiledRequest, clientScanRequest)
+	compiled, trace, err := compileTestChat(c, clientScanRequest)
 	require.NoError(t, err)
 	require.NotNil(t, trace.Worldbook)
 	assert.Equal(t, "no_match", trace.Worldbook.Entries[0].Reason)
@@ -252,13 +258,13 @@ func TestWorldbookFailureHonorsSkipPolicy(t *testing.T) {
 	})
 	request := &dto.GeneralOpenAIRequest{Model: "model", Messages: []dto.Message{{Role: "user", Content: "moon"}}}
 
-	compiled, trace, err := compileSelectedSillyTavernPreset(c, request, request)
+	compiled, trace, err := compileTestChat(c, request)
 	require.NoError(t, err)
 	assert.Equal(t, request, compiled)
 	assert.NotEmpty(t, trace.Warnings)
 
 	config.Books[0].Required = true
-	_, _, err = compileSelectedSillyTavernPreset(c, request, request)
+	_, _, err = compileTestChat(c, request)
 	require.Error(t, err, "required background must not silently disappear under the skip policy")
 }
 
@@ -275,7 +281,7 @@ func TestInvalidPresetCannotBeBypassedByRequestPassthroughPolicy(t *testing.T) {
 	})
 	request := &dto.GeneralOpenAIRequest{Model: "model", Messages: []dto.Message{{Role: "user", Content: "hello"}}}
 
-	_, _, err := compileSelectedSillyTavernPreset(c, request, request)
+	_, _, err := compileTestChat(c, request)
 	require.ErrorContains(t, err, "invalid sillytavern_preset")
 	assert.Equal(t, service.FailureStagePreflight, service.AdaptationErrorStage(err))
 	assert.Equal(t, "hello", request.Messages[0].Content)
@@ -344,10 +350,11 @@ func TestSillyTavernInactivePresetPreservesGatewayRequest(t *testing.T) {
 			}}
 			before, err := common.Marshal(request)
 			require.NoError(t, err)
-			got, trace, err := compileSelectedSillyTavernPreset(c, request, request)
+			got, trace, err := compileTestChat(c, request)
 			require.NoError(t, err)
 			assert.Same(t, request, got)
-			assert.Empty(t, trace)
+			assert.Empty(t, trace.Messages)
+			assert.Nil(t, trace.ScriptResponse)
 			after, err := common.Marshal(request)
 			require.NoError(t, err)
 			assert.Equal(t, before, after)

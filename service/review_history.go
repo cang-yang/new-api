@@ -11,10 +11,31 @@ import (
 
 const reviewSource = "workflow_review_material"
 const registryPrefix = "SoliUmbra World Context Registry.\n"
+const registryArchive = "【前情场记状态归档】："
+const reviewHeading = "【本轮待复审初稿】"
 
 // Registry sections are JSON.stringify(...).slice(1,-1) inside a text
 // transcript. Keep literal tags and protect already escaped backslashes.
 var registryEscapes = strings.NewReplacer(`\\`, `\\`, `\u003c`, `<`, `\u003e`, `>`, `\u0026`, `&`)
+
+// Registry sections contain an escaped JSON string fragment, not full JSON.
+func registrySectionEnd(text string) int {
+	for at := 0; at < len(text); at++ {
+		switch text[at] {
+		case '"', '\n':
+			return at
+		case '\\':
+			if at+1 < len(text) {
+				at++
+			}
+		default:
+			if strings.HasPrefix(text[at:], "【深层指令与设定 (@D0)】：") {
+				return at
+			}
+		}
+	}
+	return len(text)
+}
 
 func insertRegistryReview(text, material string) (string, error) {
 	encoded, err := common.Marshal(markedReview(material))
@@ -25,18 +46,13 @@ func insertRegistryReview(text, material string) (string, error) {
 	// On a first turn there may be no archive. Use the last available
 	// history section, never the trailing sync result or a new user turn.
 	at := len(registryPrefix)
-	for _, heading := range []string{"【前情场记状态归档】：", "【常驻深层世界书设定 (@D1+)】：", "【初始常驻世界书基线】："} {
+	for _, heading := range []string{registryArchive, "【常驻深层世界书设定 (@D1+)】：", "【初始常驻世界书基线】："} {
 		start := strings.Index(text, heading)
 		if start < 0 {
 			continue
 		}
 		at = start + len(heading)
-		for at < len(text) && text[at] != '"' && text[at] != '\n' && !strings.HasPrefix(text[at:], "【深层指令与设定 (@D0)】：") {
-			if text[at] == '\\' && at+1 < len(text) {
-				at++
-			}
-			at++
-		}
+		at += registrySectionEnd(text[at:])
 		break
 	}
 	if at == len(registryPrefix) {
@@ -52,7 +68,7 @@ func ReviewHistoryMessage(material string) dto.Message {
 }
 
 func markedReview(material string) string {
-	return "【本轮待复审初稿】\n" + material + "\n【本轮待复审初稿结束】"
+	return reviewHeading + "\n" + material + "\n【本轮待复审初稿结束】"
 }
 
 // Without an explicit history boundary, preserve the final user turn. Never

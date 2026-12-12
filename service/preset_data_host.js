@@ -1,6 +1,5 @@
 // Data shared by hooks in one request, never a simulated browser or chat store.
 // A hook may explicitly carry native protocol messages into its own output.
-// Freezing this view does not imply any automatic history repair by the host.
 function freezePresetDataView(value) {
   if (value && typeof value === 'object') {
     for (const child of Object.values(value)) freezePresetDataView(child);
@@ -9,12 +8,13 @@ function freezePresetDataView(value) {
   return value;
 }
 
-function createPresetDataHost(settings, metadata = {}, extra = {}, metadataLimit = 262144) {
+function createPresetDataHost(settings, metadata = {}, extra = {}, metadataLimit = 262144, chat) {
   const limit = Number.isInteger(metadataLimit) && metadataLimit >= 262144 && metadataLimit <= 8388608
     ? metadataLimit : 262144;
   const context = Object.freeze({
     chatCompletionSettings: freezePresetDataView(settings),
     chatMetadata: metadata,
+    ...(chat ? {chat} : {}),
   });
   const tavern = Object.freeze({...extra, getContext: () => context});
   const window = {

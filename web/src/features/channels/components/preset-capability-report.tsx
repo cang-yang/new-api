@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { HistoryCheck } from '@/components/history-check'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -355,12 +356,13 @@ export function PresetAdapterOverview(props: {
 }
 
 export function PresetCapabilityReportSettings(props: {
+  channelType?: number
   config: Record<string, unknown>
   onChange?: (config: Record<string, unknown>) => void
   disabled?: boolean
 }) {
   const { t } = useTranslation()
-  const revision = JSON.stringify(props.config)
+  const revision = JSON.stringify([props.config, props.channelType])
   const [snapshot, setReport] = useState<{
     revision: string
     report: CapabilityReport
@@ -377,7 +379,7 @@ export function PresetCapabilityReportSettings(props: {
           <p className='text-sm font-medium'>{t('Capability report')}</p>
           <p className='text-muted-foreground text-xs'>
             {t(
-              'Runs one bounded probe against the current draft. The result describes what the gateway can execute now, not a permanent property of the file.'
+              'Checks reply sources and a two-turn sample locally. No model is called.'
             )}
           </p>
         </div>
@@ -389,7 +391,12 @@ export function PresetCapabilityReportSettings(props: {
           onClick={async () => {
             setChecking(true)
             try {
-              const next = await inspectPresetCapability(props.config)
+              const next = await inspectPresetCapability(
+                props.config,
+                undefined,
+                undefined,
+                { channelType: props.channelType }
+              )
               setReport({ revision, report: next })
             } catch (error) {
               handleServerError(error)
@@ -403,13 +410,25 @@ export function PresetCapabilityReportSettings(props: {
       </div>
       {report && (
         <div className='flex min-w-0 flex-col gap-3'>
-          {report.probe_status === 'completed' && (
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                'Local check completed. No model was called; test a real request before using this channel.'
-              )}
-            </p>
+          {report.history_probe_failure ? (
+            <Alert variant='destructive'>
+              <AlertTitle>{t('Multi-turn check failed')}</AlertTitle>
+              <AlertDescription>
+                {report.history_probe_failure}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          {report.history_probe != null && (
+            <HistoryCheck value={report.history_probe} />
           )}
+          {report.probe_status === 'completed' &&
+            !report.history_probe_failure && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Local check completed. No model was called; test a real request before using this channel.'
+                )}
+              </p>
+            )}
           {report.reply_sources?.length === 1 && (
             <div className='bg-muted/30 flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md border p-3'>
               <div className='min-w-0 flex-1 text-sm'>

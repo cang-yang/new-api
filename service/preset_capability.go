@@ -30,20 +30,47 @@ type PresetCapabilityNotice struct {
 }
 
 type PresetCapabilityReport struct {
-	Name             string                   `json:"name"`
-	Mode             string                   `json:"mode"`
-	Model            string                   `json:"model"`
-	HasScriptRuntime bool                     `json:"has_script_runtime"`
-	ScriptRuntime    string                   `json:"script_runtime,omitempty"`
-	ToolNames        []string                 `json:"tool_names"`
-	Capabilities     []string                 `json:"capabilities"`
-	Warnings         []string                 `json:"warnings"`
-	Notices          []PresetCapabilityNotice `json:"notices"`
-	Entries          []PresetCapabilityEntry  `json:"entries"`
-	ProbeStatus      string                   `json:"probe_status"`
-	ReplySourceIssue string                   `json:"reply_source_issue,omitempty"`
-	ReplySources     []dto.ReplyContainer     `json:"reply_sources,omitempty"`
-	HistoryTools     []string                 `json:"history_tools,omitempty"`
+	HistoryProbe        *HistoryIntegrity        `json:"history_probe,omitempty"`
+	HistoryProbeFailure FailureStage             `json:"history_probe_failure,omitempty"`
+	Name                string                   `json:"name"`
+	Mode                string                   `json:"mode"`
+	Model               string                   `json:"model"`
+	HasScriptRuntime    bool                     `json:"has_script_runtime"`
+	ScriptRuntime       string                   `json:"script_runtime,omitempty"`
+	ToolNames           []string                 `json:"tool_names"`
+	Capabilities        []string                 `json:"capabilities"`
+	Warnings            []string                 `json:"warnings"`
+	Notices             []PresetCapabilityNotice `json:"notices"`
+	Entries             []PresetCapabilityEntry  `json:"entries"`
+	ProbeStatus         string                   `json:"probe_status"`
+	ReplySourceIssue    string                   `json:"reply_source_issue,omitempty"`
+	ReplySources        []dto.ReplyContainer     `json:"reply_sources,omitempty"`
+	HistoryTools        []string                 `json:"history_tools,omitempty"`
+}
+
+// The management UI can exercise real compilation separately from source
+// discovery. A discovery probe must never bless its own unapproved tool.
+func (report *PresetCapabilityReport) CheckHistory(config *dto.SillyTavernPresetConfig, singlePrivate bool) {
+	if config == nil || report.ProbeStatus != "completed" || report.ReplySourceIssue != "" {
+		return
+	}
+	sample := &dto.GeneralOpenAIRequest{Model: report.Model, Messages: []dto.Message{
+		{Role: "user", Content: "Name the first item."},
+		{Role: "assistant", Content: strings.Repeat("Sample text. ", 18) + "First item: A."},
+		{Role: "user", Content: "And the second item?"},
+		{Role: "assistant", Content: "Second item: B."},
+		{Role: "user", Content: "List both items."},
+	}}
+	got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), sample, SillyTavernContext{SinglePrivateReply: singlePrivate}, false)
+	if err != nil {
+		report.HistoryProbeFailure = AdaptationErrorStage(err)
+		return
+	}
+	if response := got.Trace.ScriptResponse; response != nil && response.tavern != nil {
+		response.tavern.Close()
+	}
+	report.HistoryProbe = got.Trace.History
+	report.HistoryProbeFailure = got.Trace.CancelledAt
 }
 
 type AdaptationScenario struct {
@@ -149,15 +176,9 @@ func InspectAdaptationScope(scope, model string, preset *dto.SillyTavernPresetCo
 	}
 	sum := sha256.Sum256([]byte(scope + "\000" + model + "\000" + fingerprint))
 	report := &AdaptationScopeReport{Model: model, Fingerprint: hex.EncodeToString(sum[:])}
-	activePreset := preset
-	if preset != nil && len(preset.Models) > 0 && !slices.Contains(preset.Models, model) {
-		activePreset = nil
-	}
-	activeFilter := filter
-	if filter != nil && len(filter.Models) > 0 && !slices.Contains(filter.Models, model) {
-		activeFilter = nil
-	}
-	report.FailurePlan = effectiveAdaptationFailurePlan(activePreset, worldbook, activeFilter, model)
+	activePreset := profile.ActivePreset(model)
+	filter = activeFilter(filter, model)
+	report.FailurePlan = effectiveAdaptationFailurePlan(activePreset, worldbook, filter, model)
 	internal := activePreset != nil && (activePreset.ToolText != nil && activePreset.ToolText.Enabled ||
 		activePreset.ReplyAdapter != nil && len(activePreset.ReplyAdapter.Containers) > 0)
 	if activePreset != nil && activePreset.ScriptRuntime == "spreset-v1" {

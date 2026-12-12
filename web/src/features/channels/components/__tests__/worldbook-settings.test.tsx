@@ -197,6 +197,7 @@ function mount(value = JSON.stringify(config)) {
       }
     >
       <WorldbookSettings
+        channelType={1}
         scopeKey='channel-1'
         value={value}
         onChange={onChange}
@@ -282,6 +283,7 @@ test('preview uses backend results and disappears when input changes', async () 
   expect(post).toHaveBeenCalledWith(
     '/api/channel/worldbook/preview',
     expect.objectContaining({
+      channel_type: 1,
       config,
       request: { messages: [{ role: 'user', content: 'city' }] },
       draft_revision: expect.any(String),

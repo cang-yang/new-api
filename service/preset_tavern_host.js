@@ -1,6 +1,6 @@
 // Independent, data-only Tavern Helper contract. No DOM or external IO.
 let request, currentScript = '', input;
-let messages = [], ready = [], diagnostics = [];
+let messages = [], ready = [], diagnostics = [], visible;
 let checkMetadata;
 const report = globalThis.__tavernDiagnostic;
 delete globalThis.__tavernDiagnostic;
@@ -102,9 +102,15 @@ function getChatMessages(range, options = {}) {
 async function setChatMessages(changes, options = {}) {
   if (!Array.isArray(changes)) throw new TypeError('Expected message changes');
   if (options.refresh && !['none', 'affected'].includes(options.refresh)) return reject('chat-reload');
+  const staged = new Map();
+  const data = new Map();
   for (const change of changes) {
-    const index = indexOf(change.message_id), raw = messages[index];
-    if (!raw) throw new RangeError('Message missing');
+    const index = indexOf(change.message_id), original = messages[index];
+    if (!original) throw new RangeError('Message missing');
+    if (phase !== events.MESSAGE_RECEIVED && phase !== events.GENERATION_ENDED &&
+        !request.messages.includes(original)) return reject('detached-message');
+    const raw = staged.get(index) ?? {...original};
+    staged.set(index,raw);
     for (const key of Object.keys(change)) {
       if (!['message_id','message','role','name','data','is_hidden'].includes(key)) return reject('message-field:' + key);
     }
@@ -123,9 +129,17 @@ async function setChatMessages(changes, options = {}) {
     }
     if ('data' in change) {
       if (!object(change.data)) throw new TypeError('Invalid message data');
-      messageData.set(index, copy(change.data));
+      data.set(index, copy(change.data));
     }
   }
+  for (const [index,raw] of staged) {
+    Object.assign(messages[index],raw);
+    if (visible?.[index]) Object.assign(visible[index],{
+      mes:raw.content, is_user:raw.role==='user',is_system:raw.role==='system',
+      name:raw.name ?? (raw.role==='user' ? input.user : input.char),
+    });
+  }
+  for (const [index,value] of data) messageData.set(index,value);
 }
 function variableTable(options = {type:'chat'}) {
   if (!object(options)) throw new TypeError('Invalid variable options');
@@ -217,11 +231,16 @@ for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket'])
 globalThis.console = Object.freeze({log(){},warn(){},error(){},info(){},debug(){}});
 export async function start(serialized) {
   input = JSON.parse(serialized);
+  request = input.request;
+  messages = (input.floors ?? []).map(index=>request.messages[index]);
+  const history = presetHistoryView({messages}, input.dataHost);
+  // Helpers operate on stable turn references. Prompt callbacks operate
+  // independently on the assembled array, including injections.
+  visible=history?.chat;
+  delete input.floors;
   checkMetadata = createPresetDataHost(input.dataHost.settings, input.dataHost.metadata, {
     getCurrentChatId: () => input.chatID, event_types: tavern_events,
-  });
-  request = input.request;
-  messages = request.messages;
+  }, undefined, visible);
   for (const script of input.scripts) scriptData.set(script.id, script.data || {});
   for (const script of input.scripts) {
     currentScript = script.id;
@@ -241,11 +260,10 @@ export async function start(serialized) {
   }
   await emit(events.GENERATION_STARTED, 'normal', {}, false);
   await emit(events.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
-  const prompt = {chat:messages,dryRun:false};
+  const prompt = {chat:request.messages,dryRun:false};
   await emit(events.CHAT_COMPLETION_PROMPT_READY, prompt);
-  request.messages = messages = prompt.chat;
+  request.messages = prompt.chat;
   await emit(events.CHAT_COMPLETION_SETTINGS_READY, request);
-  messages = request.messages;
   checkMetadata();
   return JSON.stringify({request,diagnostics});
 }
@@ -253,6 +271,7 @@ export async function finish(serialized) {
   const text = JSON.parse(serialized);
   messages.push({role:'assistant',content:text});
   const id = messages.length - 1;
+  visible?.push({mes:text, name:input.char, is_user:false,is_system:false,extra:{}});
   await emit(events.MESSAGE_RECEIVED, id, 'normal');
   await emit(events.GENERATION_ENDED, id);
   if (!messages[id] || typeof messages[id].content !== 'string')

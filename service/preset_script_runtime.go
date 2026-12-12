@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -71,12 +72,20 @@ var presetScriptFrame = regexp.MustCompile(`\(preset-hook\.js:([0-9]+):([0-9]+)\
 //go:embed preset_data_host.js
 var presetDataHostSource string
 
+//go:embed preset_history_view.js
+var presetHistoryViewSource string
+
 type presetDataHost struct {
-	Settings      json.RawMessage            `json:"settings"`
-	Metadata      json.RawMessage            `json:"metadata"`
-	MetadataLimit int                        `json:"metadata_limit"`
-	Client        json.RawMessage            `json:"-"`
-	ToolSelection *presetScriptToolSelection `json:"-"`
+	requestContext context.Context
+	Settings       json.RawMessage            `json:"settings"`
+	Metadata       json.RawMessage            `json:"metadata"`
+	MetadataLimit  int                        `json:"metadata_limit"`
+	Client         json.RawMessage            `json:"-"`
+	ToolSelection  *presetScriptToolSelection `json:"-"`
+	HistoryMode    string                     `json:"history_mode,omitempty"`
+	HistoryEnd     int                        `json:"history_end,omitempty"`
+	User           string                     `json:"user,omitempty"`
+	Char           string                     `json:"char,omitempty"`
 }
 
 func runPresetScript(source string, input any, target any, deadline time.Time) error {
@@ -106,11 +115,20 @@ func runWrappedPresetHook(source, prefix, suffix string, input any, target any, 
 	expires := time.Now().Add(budget)
 	admission := time.NewTimer(budget)
 	defer admission.Stop()
+	ctx := context.Background()
+	if host != nil && host.requestContext != nil {
+		ctx = host.requestContext
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case presetScriptSlots <- struct{}{}:
 		defer func() { <-presetScriptSlots }()
 	case <-admission.C:
 		return fmt.Errorf("preset script runtime is busy")
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 	inputData, err := common.Marshal(input)
 	if err != nil {
@@ -131,13 +149,20 @@ func runWrappedPresetHook(source, prefix, suffix string, input any, target any, 
 	}
 	// JSON is the boundary in both directions: no mutable Go values cross it.
 	// Console calls are inert; logging arbitrary messages would expose chat data.
-	module, err := moejs.Compile("preset-hook.js", presetDataHostSource+`
+	hostSource := presetDataHostSource
+	if callHost != nil && callHost.HistoryMode != "" {
+		hostSource += presetHistoryViewSource
+		hostSource += historyExtension(callHost.HistoryMode)
+	}
+	module, err := moejs.Compile("preset-hook.js", hostSource+`
 const console = Object.freeze({log(){}, warn(){}, error(){}, debug(){}, info(){}});
 export function run(serialized) {
   const envelope = JSON.parse(serialized);
   const input = envelope.input;
-  const metadata = envelope.host ? createPresetDataHost(envelope.host.settings, envelope.host.metadata, {}, envelope.host.metadata_limit) : null;
+  const history = envelope.host?.history_mode ? presetHistoryView(input.client, envelope.host) : null;
+  const metadata = envelope.host ? createPresetDataHost(envelope.host.settings, envelope.host.metadata, {}, envelope.host.metadata_limit, history?.chat) : null;
   const serialize = result => {
+    history?.restoreOpening?.(result);
     const output = JSON.stringify({result, metadata: metadata ? metadata() : null});
     if (typeof output !== 'string' || output.length > 8388608)
       throw new TypeError('Invalid hook result');
@@ -152,6 +177,8 @@ export function reject(value) { throw value; }`)
 		return fmt.Errorf("preset script could not compile as an isolated function expression")
 	}
 	runtime := moejs.NewRuntime(moejs.Options{DisableDynamicCode: true, MemoryLimit: 64 << 20})
+	stopCancel := context.AfterFunc(ctx, func() { runtime.Interrupt(ctx.Err()) })
+	defer stopCancel()
 	budget = time.Until(expires)
 	if budget <= 0 {
 		return fmt.Errorf("preset script preparation exceeded its deadline")

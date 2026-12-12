@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { EmptyState } from '@/components/empty-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 
 import { parsePresetEditor } from '../lib/sillytavern-editor'
@@ -36,12 +37,57 @@ export function PresetRegexSettings(props: {
   if (!parsed || parsed.regexScripts.length === 0) {
     return <EmptyState title={t('No embedded regex scripts')} />
   }
+  const source = parsed.config.regex_conflict_source
+  const unresolved =
+    parsed.regexConflicts.length > 0 &&
+    source !== 'spreset' &&
+    source !== 'tavern'
   return (
     <section
       className='flex flex-col gap-4'
       aria-label={t('Embedded regex scripts')}
     >
       <div className='flex flex-col gap-4'>
+        {parsed.regexConflicts.length > 0 && (
+          <Alert>
+            <AlertTitle>{t('Different copies of the same regex')}</AlertTitle>
+            <AlertDescription>
+              <p>
+                {t(
+                  'Choose which copy to run for conflicting rules. Both originals are kept.'
+                )}
+              </p>
+              <p className='break-all'>
+                {parsed.regexScripts
+                  .filter((rule) => parsed.regexConflicts.includes(rule.id))
+                  .map((rule) => rule.name)
+                  .join(' · ')}
+              </p>
+              <div className='flex flex-wrap gap-2'>
+                {(['tavern', 'spreset'] as const).map((key) => (
+                  <Button
+                    key={key}
+                    type='button'
+                    size='sm'
+                    variant={key === source ? 'default' : 'outline'}
+                    aria-pressed={key === source}
+                    disabled={props.disabled}
+                    onClick={() =>
+                      props.onChange(
+                        JSON.stringify({
+                          ...parsed.config,
+                          regex_conflict_source: key,
+                        })
+                      )
+                    }
+                  >
+                    {key === 'tavern' ? 'SillyTavern' : 'SPreset'}
+                  </Button>
+                ))}
+              </div>
+            </AlertDescription>
+          </Alert>
+        )}
         <div className='flex items-center justify-between gap-3'>
           <div className='flex items-center gap-2'>
             <h4 className='text-sm font-semibold'>
@@ -51,7 +97,10 @@ export function PresetRegexSettings(props: {
           </div>
           <Switch
             checked={parsed.config.enable_embedded_regex === true}
-            disabled={props.disabled}
+            disabled={
+              props.disabled ||
+              (unresolved && !parsed.config.enable_embedded_regex)
+            }
             aria-label={t('Enable embedded regex scripts')}
             onCheckedChange={(checked) =>
               props.onChange(
@@ -69,7 +118,9 @@ export function PresetRegexSettings(props: {
           </span>
           <Switch
             checked={parsed.config.enable_send_regex === true}
-            disabled={props.disabled}
+            disabled={
+              props.disabled || (unresolved && !parsed.config.enable_send_regex)
+            }
             aria-label={t('Enable embedded send-side regex')}
             onCheckedChange={(checked) =>
               props.onChange(
@@ -153,6 +204,7 @@ export function PresetRegexSettings(props: {
               }
               disabled={
                 props.disabled ||
+                unresolved ||
                 !(
                   (parsed.config.enable_embedded_regex &&
                     script.responseSide) ||

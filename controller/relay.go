@@ -444,7 +444,8 @@ func deliverChannelAttempt(c *gin.Context, format types.RelayFormat, info *relay
 			}
 			apiErr = types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		} else if sink, ok := common.GetContextKeyType[*stageSink](c, draftReviewSourceSink); ok && apiErr == nil {
-			sink.beforeRegex = filter.BeforeReceiveRegex()
+			source, unique := filter.ReviewSource()
+			sink.beforeRegex, sink.ambiguousDraft = source, !unique
 		}
 	}
 	return apiErr, true
@@ -481,7 +482,7 @@ func adaptationRetryMismatch(initial *service.AdaptationBasePlan, selected kitdt
 			selectedProfile = nil
 		}
 	}
-	selectedFingerprint, err := service.AdaptationProfileFingerprint(selectedProfile)
+	selectedFingerprint, err := service.AdaptationProfileFingerprint(selectedProfile.ForModel(model))
 	if err != nil {
 		return "cannot verify whether the selected channel preserves the frozen adaptation plan"
 	}
@@ -518,104 +519,98 @@ func prepareChannelAdaptation(c *gin.Context, info *relaycommon.RelayInfo, reque
 	state.settings, state.applies = *frozen, applies
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, *frozen)
 	c.Set("adaptation_scope_reason", reason)
-	var requirements *service.ClientRequirements
-	if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok {
-		state.original, err = common.DeepCopy(chat)
-		if err != nil {
-			return state, err
-		}
-		if frozen.SillyTavernPreset != nil || frozen.Worldbook != nil || frozen.ResponseTextFilter != nil {
-			requirements, err = service.SnapshotPresetClientRequirements(state.original, frozen.SillyTavernPreset)
-			if err != nil {
-				return state, err
-			}
-			c.Set(service.ClientRequirementsKey, requirements)
-		}
-	}
 	if err := validatePresetScriptEndpoint(frozen.SillyTavernPreset, info.OriginModelName, info.RelayMode); err != nil {
 		return state, err
 	}
-	filtered, err := applySelectedRequestTextRegex(c, request, info.OriginModelName)
-	if err != nil {
-		return state, err
-	}
-	state.sendRegexApplied = filtered != request
-	info.Request = filtered
-	profile := service.NewAdaptationProfile(frozen.SillyTavernPreset, frozen.Worldbook, frozen.ResponseTextFilter, frozen.ResponseTextFilter)
-	var matched *kitdto.GeneralOpenAIRequest
-	if chat, ok := filtered.(*kitdto.GeneralOpenAIRequest); ok && profile != nil {
-		state.plan, err = service.BuildBasePlan(profile, state.original, chat)
+	chat, ok := request.(*kitdto.GeneralOpenAIRequest)
+	if !ok || info.RelayMode != relayconstant.RelayModeChatCompletions {
+		// Other endpoints can also use the generic DTO. Keep their original
+		// delivery contract without applying chat-history transformations.
+		if ok {
+			state.original, err = common.DeepCopy(chat)
+			if err != nil {
+				return state, err
+			}
+			if frozen.SillyTavernPreset != nil || frozen.Worldbook != nil || frozen.ResponseTextFilter != nil {
+				requirements, snapshotErr := service.SnapshotPresetClientRequirements(state.original, frozen.SillyTavernPreset)
+				if snapshotErr != nil {
+					return state, snapshotErr
+				}
+				c.Set(service.ClientRequirementsKey, requirements)
+			}
+		}
+		filtered, err := applySelectedRequestTextRegex(c, request, info.OriginModelName)
 		if err != nil {
 			return state, err
 		}
-		matched = state.plan.Matched
-	}
-	if info.RelayMode != relayconstant.RelayModeChatCompletions {
+		state.sendRegexApplied = filtered != request
+		info.Request = filtered
 		return state, nil
 	}
-	compiled, trace, err := compileSelectedSillyTavernPreset(c, filtered, matched, profile)
+	state.original = chat
+	result, err := compileSelectedChat(c, chat, *frozen)
 	if err != nil {
+		trace := service.PresetCompileTrace{Diagnostics: &service.AdaptationDiagnostic{}}
+		trace.Diagnostics.Record(string(service.AdaptationErrorStage(err)), "failed", "request preparation failed before upstream", nil)
+		info.PresetAudit = trace
+		service.AttachAdaptationDiagnostic(c, trace.Diagnostics)
 		logger.LogError(c, fmt.Sprintf("request adaptation stopped before provider (channel=%d, stage=%s): %s",
 			common.GetContextKeyInt(c, constant.ContextKeyChannelId), service.AdaptationErrorStage(err), common.LocalLogPreview(err.Error())))
 		return state, err
 	}
-	if c.GetBool("adaptation_cancelled") {
-		compiled, state.plan, requirements = state.original, nil, nil
+	state.plan, state.sendRegexApplied = result.Plan, result.Changed
+	if result.Plan != nil {
+		state.original = result.Plan.Original
+	}
+	if result.Cancelled {
+		c.Set("adaptation_cancelled", true)
 		state.settings.SillyTavernPreset, state.settings.Worldbook, state.settings.ResponseTextFilter = nil, nil, nil
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, state.settings)
 		delete(c.Keys, service.ClientRequirementsKey)
 	}
-	if chat, ok := compiled.(*kitdto.GeneralOpenAIRequest); ok {
-		if material := c.GetString(draftReviewMaterialKey); material != "" && trace.ReviewPlacement == "" {
-			// No matching preset, worldbook only, or adaptation cancelled.
-			copy := *chat
-			copy.Messages = slices.Clone(chat.Messages)
-			if err := service.InsertReviewHistory(&copy, &trace, material); err != nil {
-				return state, err
-			}
-			compiled, chat = &copy, &copy
+	if result.Requirements != nil {
+		c.Set(service.ClientRequirementsKey, result.Requirements)
+	}
+	if result.Request.ReasoningEffort != "" {
+		info.ReasoningEffort = result.Request.ReasoningEffort
+	}
+	service.AttachPresetScriptResponse(c, result.Trace)
+	service.AttachAdaptationDiagnostic(c, result.Trace.Diagnostics)
+	info.Request, info.PresetAudit = result.Request, result.Trace
+	return state, nil
+}
+
+func compileSelectedChat(c *gin.Context, request *kitdto.GeneralOpenAIRequest, settings kitdto.ChannelOtherSettings) (service.ChatAdaptation, error) {
+	profile := service.NewAdaptationProfile(settings.SillyTavernPreset, settings.Worldbook, settings.ResponseTextFilter, settings.ResponseTextFilter)
+	var context service.SillyTavernContext
+	passthrough := selectedChannelUsesBodyPassthrough(c, request.Model)
+	if profile.UsesChatContext(request.Model) && !passthrough {
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			return service.ChatAdaptation{}, err
 		}
-		if requirements != nil {
-			if err := service.SealClientRequirements(requirements, chat, state.settings.ResponseTextFilter, trace.ScriptResponse); err != nil {
-				return state, err
-			}
+		if _, err = storage.Seek(0, io.SeekStart); err != nil {
+			return service.ChatAdaptation{}, err
 		}
-		if chat.ReasoningEffort != "" {
-			info.ReasoningEffort = chat.ReasoningEffort
+		context, err = service.DecodeSillyTavernContext(storage)
+		_, seekErr := storage.Seek(0, io.SeekStart)
+		if err != nil {
+			return service.ChatAdaptation{}, fmt.Errorf("invalid _sillytavern_context: %w", err)
+		}
+		if seekErr != nil {
+			return service.ChatAdaptation{}, seekErr
 		}
 	}
-	service.AttachAdaptationPlan(&trace, state.plan)
-	service.AttachAdaptationDiagnostic(c, trace.Diagnostics)
-	info.Request, info.PresetAudit = compiled, trace
-	return state, nil
+	context.SinglePrivateReply = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeOpenAI
+	context.ReviewMaterial = c.GetString(draftReviewMaterialKey)
+	if c.Request != nil {
+		context.RequestContext = c.Request.Context()
+	}
+	return service.CompileChatAdaptation(profile, request, context, passthrough)
 }
 
 func applySelectedRequestTextRegex(c *gin.Context, request kitdto.Request, modelName string) (kitdto.Request, error) {
 	settings, _ := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
-	if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok && (settings.SillyTavernPreset != nil || settings.Worldbook != nil && settings.Worldbook.Enabled) {
-		storage, err := common.GetBodyStorage(c)
-		if err != nil {
-			return nil, err
-		}
-		if _, err = storage.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		context, err := service.DecodeSillyTavernContext(storage)
-		_, seekErr := storage.Seek(0, io.SeekStart)
-		if err != nil {
-			return nil, err
-		}
-		if seekErr != nil {
-			return nil, seekErr
-		}
-		if context.ChatHistory != nil {
-			copied, err := common.DeepCopy(chat)
-			if err != nil {
-				return nil, err
-			}
-			copied.Messages = context.ChatHistory
-			request = copied
-		}
-	}
 	compiled, err := service.ApplyRequestTextRegex(settings.ResponseTextFilter, settings.SillyTavernPreset, request, modelName)
 	if err != nil || compiled == request {
 		return compiled, err
@@ -645,94 +640,6 @@ func validatePresetScriptEndpoint(preset *kitdto.SillyTavernPresetConfig, model 
 		return fmt.Errorf("preset script runtime currently requires the chat completions endpoint")
 	}
 	return nil
-}
-
-func compileSelectedSillyTavernPreset(c *gin.Context, request kitdto.Request, worldbookScanRequest *kitdto.GeneralOpenAIRequest, profiles ...*service.AdaptationProfile) (kitdto.Request, service.PresetCompileTrace, error) {
-	var zero service.PresetCompileTrace
-	settings, ok := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
-	if !ok || settings.SillyTavernPreset == nil && settings.Worldbook == nil {
-		return request, zero, nil
-	}
-	profile := (*service.AdaptationProfile)(nil)
-	if len(profiles) > 0 {
-		profile = profiles[0]
-	}
-	if profile == nil {
-		profile = service.NewAdaptationProfile(settings.SillyTavernPreset, settings.Worldbook, settings.ResponseTextFilter, settings.ResponseTextFilter)
-	}
-	failurePolicy := profile.FailurePolicy()
-	chatRequest, ok := request.(*kitdto.GeneralOpenAIRequest)
-	if !ok {
-		return request, zero, nil
-	}
-	preset := settings.SillyTavernPreset
-	if preset != nil && len(preset.Models) > 0 && !slices.Contains(preset.Models, chatRequest.Model) {
-		preset = nil
-	}
-	if preset == nil && settings.Worldbook == nil {
-		return request, zero, nil
-	}
-	channelSetting, _ := common.GetContextKeyType[kitdto.ChannelSettings](c, constant.ContextKeyChannelSetting)
-	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeAdvancedCustom && c.Request != nil && c.Request.URL != nil {
-		route, matched := settings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, chatRequest.Model)
-		if matched && route.PassThroughBodyEnabled {
-			channelSetting.PassThroughBodyEnabled = true
-		}
-	}
-	if channelSetting.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled {
-		if preset == nil && service.CanSkipWorldbook(settings.Worldbook, settings.SillyTavernPreset) {
-			return request, service.PresetCompileTrace{Worldbook: &service.WorldbookPreview{Phase: "skipped", BypassReason: "body_passthrough", Entries: []service.WorldbookDecision{}, Warnings: []string{"Worldbook was skipped because body passthrough is enabled"}}}, nil
-		}
-		return nil, zero, fmt.Errorf("preset or worldbook requires request conversion; disable body passthrough")
-	}
-	var context service.SillyTavernContext
-	if preset != nil || settings.Worldbook != nil && settings.Worldbook.Enabled {
-		storage, err := common.GetBodyStorage(c)
-		if err != nil {
-			return nil, zero, err
-		}
-		if _, err := storage.Seek(0, io.SeekStart); err != nil {
-			return nil, zero, err
-		}
-		context, err = service.DecodeSillyTavernContext(storage)
-		if _, seekErr := storage.Seek(0, io.SeekStart); seekErr != nil {
-			return nil, zero, seekErr
-		}
-		if err != nil {
-			return nil, zero, fmt.Errorf("invalid _sillytavern_context: %w", err)
-		}
-		if context.ChatHistory != nil {
-			context.ChatHistory = chatRequest.Messages
-		}
-	}
-	context.SinglePrivateReply = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeOpenAI
-	context.ReviewMaterial = c.GetString(draftReviewMaterialKey)
-	scanRequest := chatRequest
-	if preset == nil && settings.Worldbook != nil && service.CanSkipWorldbook(settings.Worldbook, settings.SillyTavernPreset) {
-		if err := settings.Worldbook.Validate(); err != nil {
-			return request, service.PresetCompileTrace{Worldbook: &service.WorldbookPreview{Phase: "skipped", BypassReason: "failure_policy", Entries: []service.WorldbookDecision{}, Warnings: []string{}}, Warnings: []string{"worldbook skipped by the configured failure policy"}}, nil
-		}
-	}
-
-	compiled, trace, err := service.CompileWorldbookFrom(settings.Worldbook, preset, scanRequest, chatRequest, context)
-	if err != nil {
-		stage := service.AdaptationErrorStage(err)
-		if preset == nil && stage == service.FailureStageWorldbook && service.CanSkipWorldbook(settings.Worldbook, settings.SillyTavernPreset) {
-			return request, service.PresetCompileTrace{Worldbook: &service.WorldbookPreview{Phase: "skipped", BypassReason: "failure_policy", Entries: []service.WorldbookDecision{}, Warnings: []string{}}, Warnings: []string{"worldbook skipped by the configured failure policy"}}, nil
-		}
-		if stage != service.FailureStagePreflight && stage != service.FailureStageToolResolution && failurePolicy.Mode(stage) == service.FailureRequestPassthrough && profile.CanCancelBeforeProvider(chatRequest.Model) {
-			service.ClosePresetScriptResponse(c)
-			settings.SillyTavernPreset = nil
-			settings.Worldbook = nil
-			settings.ResponseTextFilter = nil
-			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, settings)
-			c.Set("adaptation_cancelled", true)
-			return request, service.PresetCompileTrace{Warnings: []string{"entire adaptation cancelled by the configured failure policy"}}, nil
-		}
-		return compiled, trace, err
-	}
-	service.AttachPresetScriptResponse(c, trace)
-	return compiled, trace, nil
 }
 
 func writeRelayStreamError(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {

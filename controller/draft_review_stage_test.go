@@ -99,7 +99,6 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, validateReviewChannel(parent))
 	require.NoError(t, db.Create(parent).Error)
 	require.NoError(t, parent.AddAbilities(db))
-	rec := httptest.NewRecorder()
 	router := gin.New()
 	router.POST("/v1/chat/completions", func(c *gin.Context) { c.Set(common.RequestIdKey, common.NewRequestId()) }, middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
 		c.Header("X-Test-Trace", c.GetString(common.RequestIdKey))
@@ -111,14 +110,27 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer sk-"+token.Key)
 		return r
 	}
-	router.ServeHTTP(rec, request(`{"model":"writing-reviewed","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"write"}]}`))
-	require.Equal(t, 200, rec.Code, rec.Body.String())
-	require.Contains(t, rec.Body.String(), `"content":"review"`)
-	require.NotContains(t, rec.Body.String(), "maintenance")
-	require.Equal(t, 1, strings.Count(rec.Body.String(), "[DONE]"))
+	// Exercise actual HTTP framing at both boundaries, including retries,
+	// the final SSE terminator and the bytes recorded by the parent audit.
+	gateway := httptest.NewServer(router)
+	defer gateway.Close()
+	clientRequest := request(`{"model":"writing-reviewed","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"write"}]}`)
+	clientRequest.RequestURI = ""
+	clientRequest.URL.Scheme = "http"
+	clientRequest.URL.Host = gateway.Listener.Addr().String()
+	clientRequest.Host = clientRequest.URL.Host
+	delivered, err := gateway.Client().Do(clientRequest)
+	require.NoError(t, err)
+	defer delivered.Body.Close()
+	wire, err := io.ReadAll(delivered.Body)
+	require.NoError(t, err)
+	require.Equal(t, 200, delivered.StatusCode, string(wire))
+	require.Contains(t, string(wire), `"content":"review"`)
+	require.NotContains(t, string(wire), "maintenance")
+	require.Equal(t, 1, strings.Count(string(wire), "[DONE]"))
 	require.EqualValues(t, 1, counts[0].Load())
 	require.EqualValues(t, 2, counts[1].Load())
-	trace, err := model.GetAuditTraceByRequestId(rec.Header().Get("X-Test-Trace"))
+	trace, err := model.GetAuditTraceByRequestId(delivered.Header.Get("X-Test-Trace"))
 	require.NoError(t, err)
 	require.Equal(t, "succeeded", trace.Status)
 	require.Equal(t, token.Id, trace.TokenId)
@@ -127,7 +139,7 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.Contains(t, string(originalBody.Body), `"model":"writing-reviewed"`)
 	clientReply, err := model.GetAuditBlob(trace.ClientResponseBlobId)
 	require.NoError(t, err)
-	require.Equal(t, rec.Body.String(), string(clientReply.Body))
+	require.Equal(t, string(wire), string(clientReply.Body))
 	attempts, err := model.ListAuditAttempts(trace.Id)
 	require.NoError(t, err)
 	require.Len(t, attempts, 3)

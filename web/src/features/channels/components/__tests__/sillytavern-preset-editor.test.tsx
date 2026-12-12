@@ -33,6 +33,7 @@ import { api } from '@/lib/api'
 
 import { applyScriptPreparation } from '../../lib/preset-script-preparation'
 import { PresetImportCheck } from '../preset-import-check'
+import { PresetRegexSettings } from '../preset-regex-settings'
 import { PresetScriptSettings } from '../preset-script-settings'
 import { SillyTavernPresetEditor } from '../sillytavern-preset-editor'
 
@@ -711,6 +712,70 @@ const preset = {
     ],
   },
 }
+
+test('conflicting regex copies keep both originals and require an explicit execution source', async () => {
+  const rule = {
+    id: 'r',
+    scriptName: 'Clean',
+    placement: [2],
+    findRegex: 'top',
+  }
+  const config = {
+    preset: {
+      ...preset,
+      extensions: {
+        regex_scripts: [rule],
+        SPreset: {
+          RegexBinding: {
+            regexes: [{ ...rule, findRegex: 'bound', disabled: true }],
+          },
+        },
+      },
+    },
+  }
+  const onChange = vi.fn()
+  render(<PresetRegexSettings config={config} onChange={onChange} />)
+  const toggle = screen.getByRole('switch', {
+    name: 'Enable embedded regex scripts',
+  })
+  expect(toggle).toHaveAttribute('aria-disabled', 'true')
+  await userEvent.click(toggle)
+  expect(onChange).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'SPreset' }))
+  expect(JSON.parse(onChange.mock.calls[0][0])).toEqual({
+    ...config,
+    regex_conflict_source: 'spreset',
+  })
+})
+
+test('upgrade compares effective switches and entry removal without printing the prompt or applying changes', async () => {
+  const savedValue = JSON.stringify({ preset })
+  const next = JSON.stringify({
+    preset: { ...preset, prompts: preset.prompts.slice(0, 2) },
+    entry_overrides: { main: false },
+  })
+  const onChange = vi.fn()
+  const view = render(
+    <SillyTavernPresetEditor
+      savedValue={savedValue}
+      value={next}
+      onChange={onChange}
+    />
+  )
+  await userEvent.click(screen.getByText('Compared with saved preset'))
+  expect(screen.getByText('Main instruction')).toBeVisible()
+  expect(screen.getByText('Unordered instruction')).toBeVisible()
+  expect(screen.queryByText('Full prompt text')).toBeNull()
+  expect(onChange).not.toHaveBeenCalled()
+  view.rerender(
+    <SillyTavernPresetEditor
+      savedValue={next}
+      value={next}
+      onChange={onChange}
+    />
+  )
+  expect(screen.queryByText('Compared with saved preset')).toBeNull()
+})
 
 function Editor(props: { disabled?: boolean; initialValue?: string }) {
   const [value, setValue] = useState(

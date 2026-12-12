@@ -85,6 +85,31 @@ test('reimporting a preset preserves the complete channel delivery configuration
   expect(previous).not.toHaveProperty('source_preset_id')
 })
 
+test('reimport keeps the chosen regex source only for the same raw preset', async () => {
+  const rule = { id: 'a', findRegex: 'x' }
+  const preset = {
+    ...config.preset,
+    extensions: {
+      regex_scripts: [rule],
+      SPreset: { RegexBinding: { regexes: [{ ...rule, findRegex: 'y' }] } },
+    },
+  }
+  const previous = JSON.stringify({
+    preset,
+    regex_conflict_source: 'spreset',
+    entry_overrides: { first: false },
+  })
+  const same = await importPresetConfiguration(preset, previous, 'copy.json')
+  expect(same.regex_conflict_source).toBe('spreset')
+  const changed = await importPresetConfiguration(
+    { ...preset, name: 'new' },
+    previous,
+    'new.json'
+  )
+  expect(changed.regex_conflict_source).toBeUndefined()
+  expect(changed.entry_overrides).toEqual({ first: false })
+})
+
 test('importing an adaptation configuration preserves its contract instead of previous settings', async () => {
   const bundle = { ...config, parameter_policy: 'client', script_runtime: '' }
   const imported = await importPresetConfiguration(

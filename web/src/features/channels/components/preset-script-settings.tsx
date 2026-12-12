@@ -63,6 +63,7 @@ import { PresetDefaultOutput } from './preset-default-output'
 import { ReplyAdapterSettings } from './reply-adapter-settings'
 
 type Props = {
+  channelType?: number
   config: Record<string, unknown>
   onChange: (config: Record<string, unknown>) => void
   disabled?: boolean
@@ -386,6 +387,7 @@ export function PresetScriptSettings(props: Props) {
           </FieldDescription>
         </FieldGroup>
         <PresetCapabilityReportSettings
+          channelType={props.channelType}
           config={props.config}
           onChange={props.onChange}
           disabled={props.disabled}

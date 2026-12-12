@@ -495,7 +495,7 @@ test.each(migratedProviders)(
 )
 
 test.each([true, false])(
-  'gateway category contains only New API and Sub2API without changing existing categories (plugin permission: %s)',
+  'gateway creation lists New API, Sub2API and draft review regardless of plugin permission: %s',
   async (canBindPlugin) => {
     const user = userEvent.setup()
     const select = vi.fn()
@@ -520,7 +520,13 @@ test.each([true, false])(
         screen.getByRole('option', { name: 'Sub2API Built-in #59' })
       ).toBeVisible()
     }
-    expect(screen.getAllByRole('option')).toHaveLength(2)
+    expect(screen.getAllByRole('option')).toHaveLength(3)
+    await user.click(
+      screen.getByRole('option', {
+        name: 'Draft and review channel Built-in #64',
+      })
+    )
+    expect(select).toHaveBeenLastCalledWith({ kind: 'builtin', type: 64 })
     await user.click(
       screen.getByRole('option', { name: 'New API Built-in #60' })
     )

@@ -39,6 +39,24 @@ func GetCurrentLogPath() string {
 	return currentLogPath
 }
 
+// CloseLogFile releases a file owned by this logger, never a newer rotation.
+// Use when retiring a logging destination (including a temporary directory).
+func CloseLogFile(path string) error {
+	setupLogLock.Lock()
+	defer setupLogLock.Unlock()
+	currentLogPathMu.Lock()
+	defer currentLogPathMu.Unlock()
+	if currentLogFile == nil || currentLogPath != path {
+		return nil
+	}
+	common.LogWriterMu.Lock()
+	defer common.LogWriterMu.Unlock()
+	gin.DefaultWriter, gin.DefaultErrorWriter = os.Stdout, os.Stderr
+	err := currentLogFile.Close()
+	currentLogFile, currentLogPath = nil, ""
+	return err
+}
+
 func SetupLogger() {
 	defer func() {
 		setupLogWorking = false

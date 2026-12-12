@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -196,7 +197,7 @@ func (p *AdaptationProfile) CanCancelBeforeProvider(model string) bool {
 	if p == nil {
 		return true
 	}
-	if p.Preset != nil && (p.Preset.ReplyAdapter != nil && len(p.Preset.ReplyAdapter.Containers) > 0 ||
+	if worldbookHasRequiredContent(p.Worldbook) || p.Preset != nil && (p.Preset.DefaultOutput != nil || p.Preset.ReplyAdapter != nil && len(p.Preset.ReplyAdapter.Containers) > 0 ||
 		p.Preset.ToolText != nil && p.Preset.ToolText.Enabled ||
 		p.Preset.ScriptRuntime != "" && p.FailurePolicy().Mode(FailureStageOutputProcessing) == FailureFail) {
 		return false
@@ -241,6 +242,12 @@ func BuildBasePlan(profile *AdaptationProfile, original, matched *dto.GeneralOpe
 	if err != nil {
 		return nil, err
 	}
+	return buildBasePlanFromSnapshot(profile, originalCopy, matched)
+}
+
+// The caller already owns an immutable original (also used by the delivery
+// contract). Keep the matched copy independent from provider mutations.
+func buildBasePlanFromSnapshot(profile *AdaptationProfile, originalCopy, matched *dto.GeneralOpenAIRequest) (*AdaptationBasePlan, error) {
 	matchedCopy, err := cloneGeneralRequest(matched)
 	if err != nil {
 		return nil, err
@@ -399,7 +406,31 @@ func cloneGeneralRequest(request *dto.GeneralOpenAIRequest) (*dto.GeneralOpenAIR
 	if request == nil {
 		return nil, nil
 	}
-	return common.DeepCopy(request)
+	// Text strings are immutable. Copy the slice and reconstruct only the
+	// verified plain fields, never alias nested media, signatures or tools.
+	// All other requests keep the full codec round trip.
+	for i := range request.Messages {
+		m := &request.Messages[i]
+		text, ok := m.Content.(string)
+		if !ok || !utf8.ValidString(text) || !utf8.ValidString(m.Role) || m.Name != nil || m.Prefix != nil ||
+			m.ReasoningContent != nil || m.Reasoning != nil || m.ThoughtSignature != nil || m.ToolCalls != nil ||
+			m.FunctionCall != nil || m.ToolCallId != "" || m.Tools != nil || m.Annotations != nil {
+			return common.DeepCopy(request)
+		}
+	}
+	base := *request
+	base.Messages = nil
+	cloned, err := common.DeepCopy(&base)
+	if err != nil {
+		return nil, err
+	}
+	if request.Messages != nil {
+		cloned.Messages = make([]dto.Message, len(request.Messages))
+		for i, m := range request.Messages {
+			cloned.Messages[i] = dto.Message{Role: m.Role, Content: m.Content}
+		}
+	}
+	return cloned, nil
 }
 
 func adaptationProfileFingerprint(profile *AdaptationProfile) (string, error) {

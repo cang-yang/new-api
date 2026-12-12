@@ -35,6 +35,7 @@ type stageSink struct {
 	h                 http.Header
 	body              bytes.Buffer
 	beforeRegex       []byte
+	ambiguousDraft    bool
 	status            int
 	written, overflow bool
 }
@@ -178,6 +179,10 @@ func (s *preparedDraftStage) response() (draftreview.Reply, error) {
 		return draftreview.Reply{}, errors.New("stage did not return a complete chat response")
 	}
 	reply, err := decodeStageReply(w.body.Bytes())
+	if err == nil && !reply.Opaque && w.ambiguousDraft {
+		reply.BeforeRegex = new("")
+		return reply, nil
+	}
 	if err != nil || reply.Opaque || w.beforeRegex == nil || bytes.Equal(w.beforeRegex, w.body.Bytes()) {
 		return reply, err
 	}

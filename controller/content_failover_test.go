@@ -17,12 +17,20 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
 func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
+	// These synthetic attempts must not populate the process-wide live
+	// performance buckets read by subsequent model visibility tests.
+	metrics := config.GlobalConfig.Get("perf_metrics_setting").(*perf_metrics_setting.PerfMetricsSetting)
+	previous := metrics.Enabled
+	metrics.Enabled = false
+	t.Cleanup(func() { metrics.Enabled = previous })
 	require.NoError(t, i18n.Init())
 	oldPrices := ratio_setting.ModelPrice2JSONString()
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o-mini":0.001}`))

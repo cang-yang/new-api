@@ -54,6 +54,7 @@ import { WorldbookEntryOverview } from './worldbook-entry-overview'
 import { WorldbookPreview } from './worldbook-preview'
 
 type Props = {
+  channelType?: number
   scopeKey: string | number
   value: string
   presetValue?: string
@@ -754,6 +755,7 @@ function ScopedWorldbookSettings(props: Props) {
               )}
               {tab === 'preview' && (
                 <WorldbookPreview
+                  channelType={props.channelType}
                   config={draft}
                   presetValue={props.presetValue}
                   sendRulesValue={props.sendRulesValue}

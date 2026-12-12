@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,6 +50,7 @@ type ResponseTextFilterWriter struct {
 	requirements     *ClientRequirements
 	structured       bool
 	checkpoint       []byte
+	ambiguousDraft   bool
 	onlyOutput       bool
 	outputProcessed  bool
 	skipOutput       bool
@@ -210,18 +210,8 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 	if c == nil || c.Writer == nil {
 		return nil
 	}
-	if config != nil && len(config.Models) > 0 {
-		matched := false
-		for _, name := range config.Models {
-			if name == model {
-				matched = true
-				break
-			}
-		}
-		if !matched {
-			config = nil
-		}
-	}
+	preset = (&AdaptationProfile{Preset: preset}).ActivePreset(model)
+	config = activeFilter(config, model)
 	normalized, setupErr := config.Normalized()
 	if setupErr == nil {
 		config = normalized
@@ -238,7 +228,7 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 	hasFilter := config != nil && config.Mode != "rules"
 	var toolText *dto.SillyTavernToolText
 	var scriptResponse *PresetScriptResponse
-	scriptEnabled := preset != nil && preset.ScriptRuntime != "" && (len(preset.Models) == 0 || slices.Contains(preset.Models, model))
+	scriptEnabled := preset != nil && preset.ScriptRuntime != ""
 	if scriptEnabled {
 		value, _ := c.Get("preset_script_response")
 		scriptResponse, _ = value.(*PresetScriptResponse)
@@ -246,7 +236,7 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 			setupErr = fmt.Errorf("preset script response context is missing or belongs to another configuration")
 		}
 	}
-	if preset != nil && preset.ToolText != nil && preset.ToolText.Enabled && (len(preset.Models) == 0 || slices.Contains(preset.Models, model)) {
+	if preset != nil && preset.ToolText != nil && preset.ToolText.Enabled {
 		toolText = preset.ToolText
 		if _, err := preset.ParseAndValidate(); err != nil {
 			setupErr = err
@@ -260,9 +250,7 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 		return nil
 	}
 	w := &ResponseTextFilterWriter{ResponseWriter: c.Writer, regexes: regexes, hasFilter: hasFilter, toolText: toolText, scriptResponse: scriptResponse, status: c.Writer.Status()}
-	if value, exists := c.Get(ClientRequirementsKey); exists {
-		w.requirements, _ = value.(*ClientRequirements)
-	}
+	w.requirements = client
 	w.diagnostic = adaptationDiagnosticFromContext(c)
 	w.policy = responseFailurePolicy(preset, config, model, false)
 	if len(warnings) > 0 {
@@ -541,12 +529,21 @@ func (w *ResponseTextFilterWriter) BeforeReceiveRegex() []byte {
 	return w.checkpoint
 }
 
+// The client may safely receive an identical final result even when the
+// source manuscripts differ. Never send an arbitrary candidate to review.
+func (w *ResponseTextFilterWriter) ReviewSource() ([]byte, bool) {
+	if w.ambiguousDraft {
+		return nil, false
+	}
+	return w.BeforeReceiveRegex(), true
+}
+
 // processResponse runs restore, validation and transformation in the fixed
 // order and tags any failure with its pipeline stage.
 func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]byte, error) {
 	w.outputProcessed = false
+	w.ambiguousDraft = false
 	if w.transformErr != nil {
-		w.recordStage(FailureStageResponseValidation, "failed", w.transformErr)
 		return nil, w.transformErr
 	}
 	if _, err := responseChoices(body, stream); err != nil {
@@ -554,7 +551,6 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 	}
 	prepared, err := restorePresetToolText(body, stream, w.toolText, w.deadline)
 	if err != nil {
-		w.recordStage(FailureStageResponseRestore, "failed", err)
 		return nil, newResponseStageError(FailureStageResponseRestore, err)
 	}
 	if w.scriptResponse != nil {
@@ -562,15 +558,10 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 		prepared, err = w.scriptResponse.restoreTools(prepared, stream, w.deadline)
 		if err != nil {
 			if !stream && errors.Is(err, errCompareDeliveredReplies) {
-				result, compareErr := w.compareDeliveredReplies(containerInput)
-				if compareErr != nil {
-					w.recordStage(FailureStageResponseRestore, "failed", compareErr)
-				}
-				return result, compareErr
+				return w.compareDeliveredReplies(containerInput)
 			}
-			w.recordStage(FailureStageResponseRestore, "failed", err)
 			if w.stageMode(FailureStageResponseRestore) == FailureSafeRaw && w.rawResponseSafeForFallback() && !w.mandatoryRegex() && w.validateDelivery(body, stream) == nil {
-				w.recordStage(FailureStageResponseRestore, "fallback", nil)
+				w.recordStage(FailureStageResponseRestore, "fallback", nil, map[string]any{"reason": "validated_raw_reply"})
 				return body, nil
 			}
 			return nil, newResponseStageError(FailureStageResponseRestore, err)
@@ -625,11 +616,11 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 		w.structured = structured
 		w.onlyOutput = false
 		if err != nil {
-			if direct || w.stageMode(FailureStageOutputProcessing) != FailurePreserve {
+			if direct || responseErrorStage(err) != FailureStageOutputProcessing || w.stageMode(FailureStageOutputProcessing) != FailurePreserve {
 				return nil, err
 			}
 			w.transformErr = nil
-			w.recordStage(FailureStageOutputProcessing, "fallback", nil)
+			w.recordStage(FailureStageOutputProcessing, "fallback", nil, map[string]any{"reason": "output_script_failed", "checkpoint": "restored_reply"})
 			// Roll back the entire failed output stage, not the remaining
 			// pipeline. Independent host cleanup may still be mandatory.
 			processed = prepared
@@ -660,10 +651,11 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 	}
 	w.skipOutput = true
 	filtered, err := run(processed)
+	regexSucceeded := err == nil
 	w.skipOutput = false
 	if err != nil {
 		mode := w.stageMode(FailureStageRegex)
-		if w.mandatoryRegex() || mode != FailurePreserve && mode != FailureEmpty {
+		if responseErrorStage(err) != FailureStageRegex || w.mandatoryRegex() || mode != FailurePreserve && mode != FailureEmpty {
 			return nil, err
 		}
 		w.transformErr = nil
@@ -677,11 +669,9 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 				return nil, err
 			}
 		}
-		w.recordStage(FailureStageRegex, "fallback", nil)
-	} else {
-		w.recordStage(FailureStageRegex, regexDiagnosticStatus(w), nil)
+		w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "receive_regex_failed", "action": string(mode)})
 	}
-	if err := w.validateDelivery(filtered, stream); err != nil {
+	if validationErr := w.validateDelivery(filtered, stream); validationErr != nil {
 		if w.stageMode(FailureStageRegex) == FailurePreserve && !w.mandatoryRegex() &&
 			!bytes.Equal(filtered, processed) && w.validateDelivery(processed, stream) == nil {
 			// A successful transform can still break the client's contract.
@@ -689,7 +679,10 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 			w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "result_contract_invalid"})
 			return processed, nil
 		}
-		return nil, newResponseStageError(FailureStageResponseValidation, err)
+		return nil, newResponseStageError(FailureStageResponseValidation, validationErr)
+	}
+	if regexSucceeded {
+		w.recordStage(FailureStageRegex, regexDiagnosticStatus(w), nil)
 	}
 	return filtered, nil
 }
@@ -745,6 +738,8 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 			}
 		} else if !bytes.Equal(accepted, result) || script.dataHost != nil && !bytes.Equal(metadata.Metadata, script.dataHost.Metadata) {
 			return nil, fail
+		} else if !bytes.Equal(beforeRegex, probe.checkpoint) {
+			w.ambiguousDraft = true
 		}
 	}
 	if w.scriptResponse.dataHost != nil {
@@ -753,7 +748,7 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 	// Keep the source paired with the accepted candidate, never the unsplit
 	// upstream tool envelope. Publish it only after all deliveries agree.
 	w.checkpoint = beforeRegex
-	w.recordStage(FailureStageResponseRestore, "completed", nil, map[string]any{"identical_deliveries": len(calls)})
+	w.recordStage(FailureStageResponseRestore, "completed", nil, map[string]any{"identical_deliveries": len(calls), "ambiguous_draft": w.ambiguousDraft})
 	return accepted, nil
 }
 
