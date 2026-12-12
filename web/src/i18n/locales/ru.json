@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Accepted draft": "A · Принятый черновик",
+    "Compare draft": "Сравнить с черновиком",
+    "Review output": "B · Редакция",
+    "Final reply": "Ответ клиенту",
+    "Compare responses": "Сравнить ответы провайдера",
+    "Full text": "Оба текста целиком",
+    "Unchanged text": "Развернуть неизменённый текст",
+    "Replace selected passage": "Проверка выбранного фрагмента",
+    "Stage status": "Код результата этапа",
+    "Stage output was not captured. The upstream response is available in execution details if recorded.": "Обработанный результат этапа не сохранён. Записанный ответ провайдера можно найти в деталях выполнения.",
     "Replay test": "Тест повтора",
     "Replay this client request": "Повторить исходный запрос клиента",
     "View original client request": "Открыть исходный запрос",

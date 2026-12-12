@@ -853,7 +853,16 @@ export function useCommonLogsColumns(
             primaryTextClass = 'text-red-600 dark:text-red-400'
           }
           let detailPreview = <span>{t('View')}</span>
-          if (primary) {
+          const workflow = isAdmin && other?.admin_info?.draft_review
+          if (workflow) {
+            detailPreview = (
+              <span className='truncate'>
+                {t(`review_outcome_${workflow.outcome}`)}
+                {typeof workflow.dispatches === 'number' &&
+                  ` · ${workflow.dispatches}`}
+              </span>
+            )
+          } else if (primary) {
             detailPreview = (
               <span
                 className={cn(

@@ -180,6 +180,41 @@ func LinkCompositeBodyAudit(parent, child *gin.Context) {
 	}
 }
 
+func CompositeAuditAttemptID(child *gin.Context) int64 {
+	value, _ := child.Get(bodyAuditCaptureKey)
+	capture, _ := value.(*bodyAuditCapture)
+	if capture == nil || child.GetInt64(compositeTraceKey) == 0 {
+		return 0
+	}
+	return capture.attemptId
+}
+
+func CompositeUpstreamStatus(child *gin.Context) int {
+	value, _ := child.Get(bodyAuditCaptureKey)
+	capture, _ := value.(*bodyAuditCapture)
+	if capture == nil {
+		return 0
+	}
+	return capture.status
+}
+
+// Never call persistClientTrace on a child: that would finalize the parent.
+func CaptureAcceptedStage(child *gin.Context, body []byte) string {
+	if !constant.BodyAuditEnabled || CompositeAuditAttemptID(child) == 0 {
+		return ""
+	}
+	id := child.GetString(common.RequestIdKey)
+	n := min(int64(len(body)), max(0, int64(constant.BodyAuditMaxBodyMB)<<20))
+	ok, err := model.SetStageBodyAuditOutput(id, body[:n], int64(len(body)))
+	if err != nil {
+		logger.LogError(nil, "could not save accepted stage output: "+err.Error())
+	}
+	if !ok || err != nil {
+		return ""
+	}
+	return id
+}
+
 func FinalizeBodyAuditClientResponse(c *gin.Context) {
 	if c == nil {
 		return

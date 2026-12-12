@@ -73,6 +73,18 @@ func GetBodyAuditByRequestId(requestId string) (*BodyAudit, error) {
 	return &audit, nil
 }
 
+// The child channel's delivery boundary is distinct from both its wire response
+// and the parent workflow's delivery. Attach it only to an existing capture.
+func SetStageBodyAuditOutput(id string, body []byte, size int64) (bool, error) {
+	result := DB.Model(&BodyAudit{}).Where("request_id = ?", id).Updates(map[string]any{
+		"client_response_body": body, "client_response_body_size": size,
+		"client_response_body_truncated": int64(len(body)) != size,
+		"client_response_complete": int64(len(body)) == size,
+		"client_response_content_type": "application/json", "client_response_status": 200,
+	})
+	return result.RowsAffected == 1, result.Error
+}
+
 func DeleteBodyAuditsBefore(timestamp int64) error {
 	return DB.Where("created_at < ?", timestamp).Delete(&BodyAudit{}).Error
 }

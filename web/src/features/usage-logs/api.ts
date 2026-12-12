@@ -176,6 +176,16 @@ export async function getReplayHistory(
   return res.data.data.runs
 }
 
+export async function getStageDelivery(
+  id: string
+): Promise<AuditCapture | null> {
+  const res = await api.get(`/api/log/body-audit/${encodeURIComponent(id)}`, {
+    params: { boundary: 'delivery' },
+  })
+  requireServerSuccess(res.data)
+  return res.data.data ?? null
+}
+
 export async function getReplayCapture(
   id: string,
   stage: string,

@@ -204,12 +204,24 @@ export interface LogOtherData {
     draft_review?: {
       outcome: string
       dispatches?: number
+      partial?: boolean
+      decision?: {
+        review: boolean
+        reason: string
+        start_byte: number
+        end_byte: number
+        characters: number
+      }
       draft: { channel_id: number; model: string }
       review: { channel_id: number; model: string }
       attempts: {
         stage: 'draft' | 'review'
         attempt: number
         elapsed_ms?: number
+        audit_id?: number
+        output_id?: string
+        reason?: string
+        upstream_status?: number
         outcome: string
         status?: number
         rule?: string
@@ -604,6 +616,10 @@ export interface AuditTrace {
   client_terminal_kind: string
   completed_at: number
 }
+
+export type ReviewHistory = NonNullable<
+  NonNullable<LogOtherData['admin_info']>['draft_review']
+>
 
 export interface AuditAttempt {
   id: number

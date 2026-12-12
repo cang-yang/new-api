@@ -35,6 +35,23 @@ const { getAudit, executeReplay, previewReplay } = vi.hoisted(() => ({
 }))
 vi.mock('../../api', () => ({
   getBodyAudit: getAudit,
+  getReplayCapture: async (_id: string, stage: string, attempt: number) => {
+    const record = audit.attempts?.find((a) => a.id === attempt)
+    return record
+      ? {
+          body:
+            stage === 'request_body'
+              ? record.request_body
+              : record.response_body,
+          encoding: 'utf-8',
+          request: stage === 'request_body',
+        }
+      : null
+  },
+  getStageDelivery: async () => ({
+    body: '{"choices":[{"message":{"content":"Accepted manuscript"}}]}',
+    encoding: 'utf-8',
+  }),
   executeBodyAuditReplay: executeReplay,
   previewBodyAuditReplay: previewReplay,
 }))
@@ -92,14 +109,21 @@ beforeEach(async () => {
   }
   getAudit.mockImplementation(async () => audit)
 })
-function mount(enabled = true) {
+function mount(
+  enabled = true,
+  workflow?: React.ComponentProps<typeof BodyAuditSection>['workflow']
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
   return render(
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={client}>
-        <BodyAuditSection requestId='request-1' enabled={enabled} />
+        <BodyAuditSection
+          requestId='request-1'
+          enabled={enabled}
+          workflow={workflow}
+        />
       </QueryClientProvider>
     </I18nextProvider>
   )
@@ -157,7 +181,7 @@ test('local failures show the client request and error without inventing an upst
   expect(
     screen.getByRole('region', { name: 'Reading content' })
   ).toHaveTextContent('FinalRequestProcessing')
-  await user.click(screen.getByRole('tab', { name: 'Client Request' }))
+  await user.click(screen.getByRole('tab', { name: 'Request' }))
   expect(
     screen.getByRole('region', { name: 'Reading content' })
   ).toHaveTextContent('Original client input')
@@ -321,7 +345,7 @@ test('truncated and interrupted captures show separate warnings', async () => {
 test('sent request opens a single formatted view with messages and parameters together', async () => {
   const user = userEvent.setup()
   mount()
-  await user.click(await screen.findByRole('tab', { name: 'Sent Request' }))
+  await user.click(await screen.findByRole('tab', { name: 'Request' }))
   const content = screen.getByRole('region', { name: 'Reading content' })
   expect(content.querySelector('pre')?.textContent).toBe(
     JSON.stringify(JSON.parse(audit.request_body), null, 2)
@@ -388,12 +412,17 @@ test('execution loads attempt bodies on demand and preserves configuration prove
   await screen.findByText('Delivered answer')
   expect(getAudit).toHaveBeenCalledTimes(1)
   await user.click(screen.getByRole('tab', { name: 'Execution details' }))
-  await waitFor(() => expect(getAudit).toHaveBeenCalledWith('request-1', true))
-  await chooseSelectOption(
-    user,
-    screen.getByRole('combobox', { name: 'Attempt content' }),
-    'Attempt request'
+  await user.click(
+    await screen.findByRole('button', { name: 'Attempt request' })
   )
+  await waitFor(() =>
+    expect(
+      screen
+        .getByRole('region', { name: 'Reading content' })
+        .querySelector('pre')?.textContent
+    ).toContain('"x": 2')
+  )
+  expect(getAudit).not.toHaveBeenCalledWith('request-1', true)
   expect(screen.queryByRole('tablist', { name: 'Display mode' })).toBeNull()
   expect(
     screen.getByRole('region', { name: 'Reading content' }).querySelector('pre')
@@ -411,6 +440,79 @@ test('execution loads attempt bodies on demand and preserves configuration prove
   ).not.toBeInTheDocument()
   expect(executeReplay).not.toHaveBeenCalled()
   expect(previewReplay).not.toHaveBeenCalled()
+})
+
+test('reads the accepted draft or compares it to delivery without replaying', async () => {
+  const user = userEvent.setup()
+  mount(true, {
+    outcome: 'reviewed',
+    draft: { channel_id: 1, model: 'd' },
+    review: { channel_id: 2, model: 'r' },
+    attempts: [
+      {
+        stage: 'draft',
+        attempt: 2,
+        outcome: 'accepted',
+        output_id: 'accepted',
+      },
+    ],
+  })
+  expect(await screen.findByText('Delivered answer')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Accepted draft' }))
+  expect(await screen.findByText('Accepted manuscript')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Compare draft' }))
+  expect(await screen.findByText(/Accepted/, { selector: 'del' })).toBeVisible()
+  expect(screen.getByText(/Delivered/, { selector: 'ins' })).toBeVisible()
+  expect(previewReplay).not.toHaveBeenCalled()
+  expect(executeReplay).not.toHaveBeenCalled()
+})
+
+test('a review transport success does not hide a subsequent stage failure', async () => {
+  const user = userEvent.setup()
+  audit.trace = {
+    id: 1,
+    status: 'succeeded',
+    outcome: 'composite',
+    source: 'relay',
+    final_attempt_id: 0,
+    client_terminal_kind: 'protocol_terminal',
+    completed_at: 1,
+  }
+  audit.attempts = [
+    {
+      id: 12,
+      attempt_no: 1,
+      channel_id: 2141,
+      http_status: 200,
+      state: 'succeeded',
+      complete: true,
+      response_body: '{"choices":[{"message":{"content":"Wire manuscript"}}]}',
+    } as NonNullable<BodyAudit['attempts']>[number],
+  ]
+  mount(true, {
+    outcome: 'fallback',
+    draft: { channel_id: 2140, model: 'A' },
+    review: { channel_id: 2141, model: 'B' },
+    attempts: [
+      {
+        stage: 'review',
+        attempt: 1,
+        audit_id: 12,
+        outcome: 'failed',
+        upstream_status: 200,
+        status: 500,
+        reason: 'response_validation',
+      },
+    ],
+  })
+  await user.click(
+    await screen.findByRole('tab', { name: 'Execution details' })
+  )
+  expect(await screen.findByText('Wire manuscript')).toBeVisible()
+  expect(screen.getByRole('button', { name: /2141.*HTTP 200/ })).toBeVisible()
+  expect(
+    screen.getByText(/Stage status 500.*response_validation/)
+  ).toBeVisible()
 })
 
 test('the real log dialog enters one workspace and returns focus to its entry', async () => {

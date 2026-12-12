@@ -23,6 +23,13 @@ import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuGroup,
+} from '@/components/ui/dropdown-menu'
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -34,18 +41,24 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import type { AuditCapture } from '../../lib/audit-workspace'
-import type { BodyAudit } from '../../types'
+import type { BodyAudit, ReviewHistory } from '../../types'
 import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
+import { CapturedRequest } from './captured-request'
 import { AuditExecution } from './execution'
 import { AuditPayload } from './payload'
 import { AuditResponse } from './response'
+import { WorkflowReplies } from './workflow-replies'
 
 export function AuditWorkspace(props: {
   audit: BodyAudit
   requestPath?: string
+  workflow?: ReviewHistory
+  entry?: 'final' | 'compare' | number
 }) {
   const { t } = useTranslation()
-  const [source, setSource] = useState('result')
+  const [source, setSource] = useState(
+    typeof props.entry === 'number' ? 'execution' : 'result'
+  )
   const [replay, setReplay] = useState(false)
   const [testing, setTesting] = useState(false)
   const audit = props.audit
@@ -62,7 +75,7 @@ export function AuditWorkspace(props: {
     { id: 'result', label: t('Reply') },
     {
       id: 'request',
-      label: publicBoundary ? t('Client Request') : t('Sent Request'),
+      label: t('Request'),
     },
     { id: 'execution', label: t('Execution details') },
   ]
@@ -105,6 +118,17 @@ export function AuditWorkspace(props: {
         truncated: audit.request_body_truncated,
         request: true,
       }
+  const result = (
+    <AuditResponse
+      client={client}
+      upstream={upstream}
+      clientStatus={audit.client_response_status}
+      upstreamStatus={audit.response_status}
+      upstreamNotSent={notSent}
+      composite={audit.trace?.outcome === 'composite'}
+      requestPath={props.requestPath}
+    />
+  )
   return (
     <Tabs
       value={source}
@@ -154,31 +178,7 @@ export function AuditWorkspace(props: {
             ))}
           </SelectContent>
         </Select>
-        <div className='ml-auto shrink-0'>
-          {source !== 'execution' && (
-            <Button
-              variant='outline'
-              size='sm'
-              onClick={() => setTesting(true)}
-            >
-              {t('Replay this client request')}
-            </Button>
-          )}
-          {source !== 'execution' && (
-            <Button variant='outline' size='sm' onClick={() => setReplay(true)}>
-              {t('Replay and compare')}
-            </Button>
-          )}
-          {canEditRules && source === 'result' && (
-            <a
-              className='mr-2 text-sm underline'
-              target='_blank'
-              rel='noreferrer'
-              href={`/system-settings/request-policies/content?sample=${encodeURIComponent(audit.request_id)}`}
-            >
-              {t('Test a content rule')}
-            </a>
-          )}
+        <div className='ml-auto flex shrink-0 items-center gap-2'>
           {responseStatus > 0 &&
             source !== 'execution' &&
             source !== 'request' && (
@@ -189,6 +189,36 @@ export function AuditWorkspace(props: {
                 variant={responseStatus < 400 ? 'green' : 'red'}
               />
             )}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              render={<Button size='sm' variant='outline' />}
+            >
+              {t('Actions')}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align='end' className='w-auto'>
+              <DropdownMenuGroup>
+                <DropdownMenuItem onClick={() => setTesting(true)}>
+                  {t('Replay this client request')}
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => setReplay(true)}>
+                  {t('Replay and compare')}
+                </DropdownMenuItem>
+                {canEditRules && (
+                  <DropdownMenuItem
+                    render={
+                      <a
+                        target='_blank'
+                        rel='noreferrer'
+                        href={`/system-settings/request-policies/content?sample=${encodeURIComponent(audit.request_id)}`}
+                      />
+                    }
+                  >
+                    {t('Test a content rule')}
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
       {replay && (
@@ -237,29 +267,42 @@ export function AuditWorkspace(props: {
               </AlertDescription>
             </Alert>
           )}
-        {source === 'execution' && <AuditExecution audit={audit} />}
+        {source === 'execution' && (
+          <AuditExecution
+            audit={audit}
+            workflow={props.workflow}
+            entry={typeof props.entry === 'number' ? props.entry : undefined}
+          />
+        )}
         {source === 'request' && (
-          <AuditPayload
-            capture={request}
-            requestPath={props.requestPath}
-            emptyMessage={
-              publicBoundary
-                ? t('The original client request was not captured.')
-                : undefined
-            }
-          />
+          <CapturedRequest
+            audit={audit}
+            workflow={props.workflow}
+            publicBoundary={publicBoundary}
+          >
+            <AuditPayload
+              capture={request}
+              requestPath={props.requestPath}
+              emptyMessage={
+                publicBoundary && !request.body
+                  ? t('The original client request was not captured.')
+                  : undefined
+              }
+            />
+          </CapturedRequest>
         )}
-        {source === 'result' && (
-          <AuditResponse
-            client={client}
-            upstream={upstream}
-            clientStatus={audit.client_response_status}
-            upstreamStatus={audit.response_status}
-            upstreamNotSent={notSent}
-            composite={audit.trace?.outcome === 'composite'}
-            requestPath={props.requestPath}
-          />
-        )}
+        {source === 'result' &&
+          (props.workflow ? (
+            <WorkflowReplies
+              workflow={props.workflow}
+              client={client}
+              entry={props.entry === 'compare' ? 'compare' : undefined}
+            >
+              {result}
+            </WorkflowReplies>
+          ) : (
+            result
+          ))}
       </TabsContent>
     </Tabs>
   )

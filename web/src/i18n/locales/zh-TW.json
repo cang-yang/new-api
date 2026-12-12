@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Accepted draft": "A 初稿",
+    "Compare draft": "比較初稿",
+    "Review output": "B 複審原稿",
+    "Final reply": "用戶端最終回覆",
+    "Compare responses": "比較兩次上游回應",
+    "Full text": "查看兩份全文",
+    "Unchanged text": "展開未修改的文字",
+    "Replace selected passage": "局部複審，只替換選取的段落",
+    "Stage status": "階段處理狀態碼",
+    "Stage output was not captured. The upstream response is available in execution details if recorded.": "未儲存此階段處理後的稿件。可於執行過程查看已記錄的上游原文。",
     "Replay test": "重放測試",
     "Replay this client request": "重放用戶端原請求",
     "View original client request": "查看用戶端原始請求",

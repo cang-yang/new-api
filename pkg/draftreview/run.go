@@ -24,6 +24,7 @@ type Reply struct {
 	Refused bool
 }
 type Failure struct {
+	Reason     string // host-defined diagnostic only, never provider text
 	Cause      error
 	Retryable  bool
 	Terminal   bool // A request-wide restriction must not fall back to the draft.
@@ -32,6 +33,7 @@ type Failure struct {
 }
 type Dispatch func(ctx context.Context, stage Stage, material string) (Reply, *Failure)
 type Attempt struct {
+	Reason    string `json:"reason,omitempty"`
 	Stage     Stage  `json:"stage"`
 	Number    int    `json:"attempt"`
 	Rule      string `json:"rule,omitempty"`
@@ -113,17 +115,17 @@ func (p *Plan) runStage(ctx context.Context, s Stage, material string, cfg retry
 		if f == nil {
 			switch {
 			case r.Refused && s == Review:
-				f = &Failure{Cause: errors.New("review was refused"), Terminal: true}
+				f = &Failure{Cause: errors.New("review was refused"), Reason: "review_refused", Terminal: true}
 			case r.Opaque && s == Review:
-				f = &Failure{Cause: errors.New("review did not return editable text")}
+				f = &Failure{Cause: errors.New("review did not return editable text"), Reason: "non_text_reply"}
 			case !r.Opaque && (len(r.Text) > TextLimit || !utf8.ValidString(r.Text) || strings.TrimSpace(r.Text) == ""):
-				f = &Failure{Cause: errors.New("invalid final text")}
+				f = &Failure{Cause: errors.New("invalid final text"), Reason: "invalid_text"}
 			case !r.Opaque:
 				for _, rule := range cfg.rules {
 					if rule.match.matches(r.Text, 0) {
 						entry.Rule = rule.name
 						if rule.action == "retry" {
-							f = &Failure{Cause: errors.New("final text matched an error rule"), Retryable: true, Status: 200}
+							f = &Failure{Cause: errors.New("final text matched an error rule"), Reason: "content_rule", Retryable: true, Status: 200}
 						}
 						break
 					}
@@ -139,6 +141,10 @@ func (p *Plan) runStage(ctx context.Context, s Stage, material string, cfg retry
 			f.Cause = errors.New("stage failed")
 		}
 		entry.Status = f.Status
+		entry.Reason = f.Reason
+		if entry.Reason == "" && ctx.Err() != nil {
+			entry.Reason = "request_cancelled"
+		}
 		entry.Outcome = "failed"
 		retry := f.Retryable && !f.Terminal && i < cfg.extra && (len(cfg.codes) == 0 || f.Status == 200 || slices.Contains(cfg.codes, f.Status))
 		if retry && f.RetryAfter > 0 {

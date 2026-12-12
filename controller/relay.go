@@ -439,6 +439,9 @@ func deliverChannelAttempt(c *gin.Context, format types.RelayFormat, info *relay
 	}
 	if filter != nil {
 		if err := filter.Finish(c, apiErr == nil); err != nil {
+			if c.GetBool("composite_stage_log") {
+				c.Set("composite_failure_reason", service.ResponseProcessingFailureStage(err))
+			}
 			apiErr = types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
 	}

@@ -80,6 +80,15 @@ type responseStageError struct {
 	err   error
 }
 
+// Do not persist raw upstream content or user-provided script exception messages.
+func ResponseProcessingFailureStage(err error) string {
+	var failure *responseStageError
+	if errors.As(err, &failure) {
+		return string(failure.stage)
+	}
+	return "reply_processing"
+}
+
 func (e *responseStageError) Error() string {
 	if e.stage == FailureStageScript || e.stage == FailureStageOutputProcessing {
 		return "preset script processing failed: " + presetScriptFailureSummary(e.err)

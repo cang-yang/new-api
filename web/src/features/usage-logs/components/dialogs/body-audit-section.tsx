@@ -23,12 +23,15 @@ import { ErrorState } from '@/components/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
 
 import { getBodyAudit } from '../../api'
+import type { ReviewHistory } from '../../types'
 import { AuditWorkspace } from '../audit-workspace/workspace'
 
 export function BodyAuditSection(props: {
   requestId: string
   enabled: boolean
   requestPath?: string
+  workflow?: ReviewHistory
+  entry?: 'final' | 'compare' | number
 }) {
   const { t } = useTranslation()
   const query = useQuery({
@@ -54,6 +57,8 @@ export function BodyAuditSection(props: {
         <AuditWorkspace
           key={props.requestId}
           audit={query.data}
+          workflow={props.workflow}
+          entry={props.entry}
           requestPath={props.requestPath}
         />
       )}

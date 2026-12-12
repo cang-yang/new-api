@@ -107,6 +107,18 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.Len(t, attempts, 3)
 	require.Equal(t, refs[0].ID, attempts[0].ChannelId)
 	require.Equal(t, refs[1].ID, attempts[2].ChannelId)
+	// The rejected HTTP 200 still has wire evidence, but is not an accepted manuscript.
+	for i, want := range []string{"draft", "", "review"} {
+		child, err := model.GetBodyAuditByRequestId(fmt.Sprintf("%s-%d", trace.RequestId, i+1))
+		require.NoError(t, err)
+		if want == "" {
+			require.Empty(t, child.ClientResponseBody)
+			require.Contains(t, string(child.ResponseBody), "maintenance")
+		} else {
+			require.True(t, child.ClientResponseComplete)
+			require.Contains(t, string(child.ClientResponseBody), `"content":"`+want+`"`)
+		}
+	}
 	targets := callAuditReplayHandler(t, AuditReplayTargets, trace.RequestId, "")
 	require.EqualValues(t, parent.Id, targets["original_channel_id"])
 	var rows []model.Log
@@ -114,6 +126,28 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, parent.Id, rows[0].ChannelId)
 	require.Contains(t, rows[0].Other, "busy")
+	var metadata struct {
+		Admin struct {
+			Workflow struct {
+				Attempts []struct {
+					ID     int64  `json:"audit_id"`
+					Output string `json:"output_id"`
+					Status int    `json:"upstream_status"`
+					Reason string `json:"reason"`
+				} `json:"attempts"`
+			} `json:"draft_review"`
+		} `json:"admin_info"`
+	}
+	require.NoError(t, common.Unmarshal([]byte(rows[0].Other), &metadata))
+	evidence := metadata.Admin.Workflow.Attempts
+	require.Len(t, evidence, 3)
+	for i, at := range attempts {
+		require.Equal(t, at.Id, evidence[i].ID)
+		require.Equal(t, 200, evidence[i].Status)
+	}
+	require.Empty(t, evidence[1].Output)
+	require.Equal(t, "content_rule", evidence[1].Reason)
+	require.Equal(t, trace.RequestId+"-3", evidence[2].Output)
 	require.Equal(t, 20, rows[0].PromptTokens)
 	require.Positive(t, rows[0].Quota)
 	var after model.User

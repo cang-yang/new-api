@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Accepted draft": "A · Bản nháp đã chọn",
+    "Compare draft": "So với bản nháp",
+    "Review output": "B · Bản hiệu đính",
+    "Final reply": "Phản hồi cuối cho máy khách",
+    "Compare responses": "So sánh phản hồi nguồn",
+    "Full text": "Đọc cả hai bản",
+    "Unchanged text": "Mở rộng phần không đổi",
+    "Replace selected passage": "Chỉ hiệu đính đoạn đã chọn",
+    "Stage status": "Mã trạng thái giai đoạn",
+    "Stage output was not captured. The upstream response is available in execution details if recorded.": "Không lưu kết quả sau xử lý. Có thể xem phản hồi nguồn trong lịch sử thực thi nếu đã ghi lại.",
     "Replay test": "Kiểm thử phát lại",
     "Replay this client request": "Phát lại yêu cầu gốc",
     "View original client request": "Xem yêu cầu gốc",

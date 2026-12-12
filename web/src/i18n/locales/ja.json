@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Accepted draft": "A の採用原稿",
+    "Compare draft": "初稿と比較",
+    "Review output": "B の校正結果",
+    "Final reply": "クライアントへの最終応答",
+    "Compare responses": "上流の応答を比較",
+    "Full text": "両方の全文を表示",
+    "Unchanged text": "変更のない部分を表示",
+    "Replace selected passage": "部分校正：選択箇所のみ置換",
+    "Stage status": "段階の処理コード",
+    "Stage output was not captured. The upstream response is available in execution details if recorded.": "この段階の処理後の原稿は未保存です。記録された上流応答は実行詳細で確認できます。",
     "Replay test": "再送テスト",
     "Replay this client request": "元のクライアント要求を再送",
     "View original client request": "クライアントの元の要求を見る",

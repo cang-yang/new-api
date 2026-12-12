@@ -545,6 +545,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const { t } = useTranslation()
   const viewerId = useAuthStore((s) => s.auth.user?.id)
   const [auditRequestId, setAuditRequestId] = useState<string | null>(null)
+  const [auditEntry, setAuditEntry] = useState<'final' | 'compare' | number>(
+    'final'
+  )
   const [testing, setTesting] = useState(false)
   const detailsRef = useRef<HTMLDivElement>(null)
   const entryRef = useRef<HTMLButtonElement>(null)
@@ -777,6 +780,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
           requestId={props.log.request_id}
           enabled
           requestPath={other?.request_path}
+          workflow={props.isAdmin ? draftReview : undefined}
+          entry={auditEntry}
         />
       )}
       <div
@@ -937,6 +942,19 @@ export function DetailsDialog(props: DetailsDialogProps) {
               </p>
             </div>
             <div className='flex flex-wrap items-center gap-2 sm:ml-auto'>
+              {draftReview?.outcome === 'reviewed' && (
+                <Button
+                  size='sm'
+                  variant='outline'
+                  onClick={() => {
+                    detailScroll.current = detailsRef.current?.scrollTop ?? 0
+                    setAuditEntry('compare')
+                    setAuditRequestId(props.log.request_id)
+                  }}
+                >
+                  {t('Compare draft')}
+                </Button>
+              )}
               <Button
                 size='sm'
                 variant='outline'
@@ -951,6 +969,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 className='shrink-0'
                 onClick={() => {
                   detailScroll.current = detailsRef.current?.scrollTop ?? 0
+                  setAuditEntry('final')
                   setAuditRequestId(props.log.request_id)
                 }}
               >
@@ -1021,7 +1040,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
             )}
             <DetailRow
               label={t('Result')}
-              value={t(`review_outcome_${draftReview.outcome}`)}
+              value={[
+                t(`review_outcome_${draftReview.outcome}`),
+                draftReview.decision &&
+                  t(`review_reason_${draftReview.decision.reason}`),
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             />
             {draftReview.attempts.map((a) => {
               const ref = draftReview[a.stage]
@@ -1029,16 +1054,40 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 <DetailRow
                   key={`${a.stage}-${a.attempt}`}
                   label={`${a.stage === 'draft' ? t('Draft channel') : t('Review channel')} · ${a.attempt}`}
-                  value={[
-                    `#${ref.channel_id}`,
-                    ref.model,
-                    typeof a.elapsed_ms === 'number' && `${a.elapsed_ms} ms`,
-                    t(`review_attempt_${a.outcome}`),
-                    a.status && `HTTP ${a.status}`,
-                    a.rule,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')}
+                  value={
+                    <span className='flex flex-wrap items-center gap-2'>
+                      {[
+                        `#${ref.channel_id}`,
+                        ref.model,
+                        typeof a.elapsed_ms === 'number' &&
+                          `${a.elapsed_ms} ms`,
+                        t(`review_attempt_${a.outcome}`),
+                        a.upstream_status &&
+                          `${t('Upstream response')} · HTTP ${a.upstream_status}`,
+                        a.status && `${t('Stage status')} ${a.status}`,
+                        a.reason &&
+                          `${t('Reason')}: ${t(`audit_reason_${a.reason}`, { defaultValue: a.reason })}`,
+                        a.rule,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                      {showBodyAudit && !!a.audit_id && (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          onClick={() => {
+                            detailScroll.current =
+                              detailsRef.current?.scrollTop ?? 0
+                            if (!a.audit_id) return
+                            setAuditEntry(a.audit_id)
+                            setAuditRequestId(props.log.request_id)
+                          }}
+                        >
+                          {t('Attempt response')}
+                        </Button>
+                      )}
+                    </span>
+                  }
                 />
               )
             })}

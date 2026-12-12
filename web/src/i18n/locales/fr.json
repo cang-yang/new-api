@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Accepted draft": "A · Brouillon retenu",
+    "Compare draft": "Comparer au brouillon",
+    "Review output": "B · Révision",
+    "Final reply": "Réponse finale au client",
+    "Compare responses": "Comparer les réponses amont",
+    "Full text": "Lire les deux textes",
+    "Unchanged text": "Afficher le texte inchangé",
+    "Replace selected passage": "Révision du passage sélectionné",
+    "Stage status": "Code de l’étape",
+    "Stage output was not captured. The upstream response is available in execution details if recorded.": "Le texte traité n’a pas été enregistré. Consultez les détails pour voir si la réponse amont est disponible.",
     "Replay test": "Tester la requête",
     "Replay this client request": "Rejouer la requête client",
     "View original client request": "Voir la requête client originale",

@@ -123,7 +123,18 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 		}
 	}()
 	n := 0
+	type stageEvidence struct {
+		draftreview.Attempt
+		UpstreamStatus int    `json:"upstream_status,omitempty"`
+		AuditID        int64  `json:"audit_id,omitempty"`
+		OutputID       string `json:"output_id,omitempty"`
+	}
+	var auditIDs []int64
+	var httpStatuses []int
 	run, err := p.Run(ctx, func(ctx context.Context, s draftreview.Stage, material string) (draftreview.Reply, *draftreview.Failure) {
+		idx := len(auditIDs)
+		auditIDs = append(auditIDs, 0) // local failures have no transport
+		httpStatuses = append(httpStatuses, 0)
 		if old, ok := pending[s]; ok {
 			old.finish(false)
 			delete(pending, s)
@@ -196,6 +207,11 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 		st.info.ForcePreConsume = true
 		st.ctx.Set(common.RequestIdKey, st.info.RequestId)
 		service.LinkCompositeBodyAudit(c, st.ctx)
+		defer service.RefreshBodyAuditAdaptationSnapshot(st.ctx, st.info)
+		defer func() {
+			auditIDs[idx] = service.CompositeAuditAttemptID(st.ctx)
+			httpStatuses[idx] = service.CompositeUpstreamStatus(st.ctx)
+		}()
 		st.ctx.Set("composite_stage_log", true)
 		pending[s] = reviewReceipt{st, service.HoldStageSettlement(st.ctx)}
 		if bill := relay.PrepareRequestBilling(st.ctx, st.info); bill != nil {
@@ -217,6 +233,10 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 			apiErr = service.NormalizeViolationFeeError(apiErr)
 			service.ChargeViolationFeeIfNeeded(st.ctx, st.info, apiErr)
 			status := apiErr.StatusCode
+			reason := st.ctx.GetString("composite_failure_reason")
+			if reason == "" {
+				reason = "relay_error"
+			}
 			terminal := apiErr.GetErrorCode() == service.ContentMatch || apiErr.GetErrorCode() == service.ContentUnavailable || apiErr.GetErrorCode() == types.ErrorCodePromptBlocked || service.IsViolationFeeCode(apiErr.GetErrorCode()) || status == http.StatusForbidden || status == http.StatusUnauthorized || service.HasCSAMViolationMarker(apiErr)
 			if apiErr.GetErrorCode() == service.ContentMatch {
 				for _, ev := range service.RequestPolicy(st.ctx).Events() {
@@ -226,18 +246,25 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 					}
 				}
 			}
-			return draftreview.Reply{}, &draftreview.Failure{Cause: apiErr, Status: status, Terminal: terminal, RetryAfter: workflowRetryDelay(st.ctx.GetString("composite_retry_after")), Retryable: !terminal && !types.IsSkipRetryError(apiErr) && !operation_setting.IsAlwaysSkipRetryCode(apiErr.GetErrorCode()) && !operation_setting.IsAlwaysSkipRetryStatusCode(status) && operation_setting.ShouldRetryByStatusCode(status)}
+			return draftreview.Reply{}, &draftreview.Failure{Cause: apiErr, Reason: reason, Status: status, Terminal: terminal, RetryAfter: workflowRetryDelay(st.ctx.GetString("composite_retry_after")), Retryable: !terminal && !types.IsSkipRetryError(apiErr) && !operation_setting.IsAlwaysSkipRetryCode(apiErr.GetErrorCode()) && !operation_setting.IsAlwaysSkipRetryStatusCode(status) && operation_setting.ShouldRetryByStatusCode(status)}
 		}
 		reply, e := st.response()
 		if e != nil {
-			return draftreview.Reply{}, &draftreview.Failure{Cause: e}
+			return draftreview.Reply{}, &draftreview.Failure{Cause: e, Reason: "invalid_stage_response"}
 		}
 		if s == draftreview.Draft && draftOnlyRequest(req) {
 			reply.Opaque = true
 		}
 		return reply, nil
 	})
-	diagnostic := gin.H{"outcome": run.Outcome, "decision": run.Decision, "attempts": run.Attempts, "draft": cfg.Draft, "review": cfg.Review, "dispatches": dispatches}
+	attempts := make([]stageEvidence, len(run.Attempts))
+	for i, attempt := range run.Attempts {
+		attempts[i] = stageEvidence{Attempt: attempt, AuditID: auditIDs[i], UpstreamStatus: httpStatuses[i]}
+		if stage := pending[attempt.Stage].s; attempt.Outcome == "accepted" && stage != nil {
+			attempts[i].OutputID = service.CaptureAcceptedStage(stage.ctx, stage.writer.body.Bytes())
+		}
+	}
+	diagnostic := gin.H{"outcome": run.Outcome, "decision": run.Decision, "partial": cfg.Rules.ReplaceCapture, "attempts": attempts, "draft": cfg.Draft, "review": cfg.Review, "dispatches": dispatches}
 	c.Set("draft_review_diagnostic", diagnostic)
 	for _, at := range run.Attempts {
 		ref := cfg.Draft
