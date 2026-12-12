@@ -12,6 +12,7 @@ import (
 	"maps"
 	"math"
 	"math/big"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -105,6 +106,7 @@ type presetMacroContext struct {
 	requestContext  context.Context
 	historyTail     []int
 	registrySync    []int
+	registrySystems []int
 	chatOffsets     []int
 	user            string
 	char            string
@@ -551,6 +553,14 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 			}
 		}
 		compiled.Messages = append(compiled.Messages, item.message)
+		if config.ScriptRuntime == "spreset-v1" && item.source == "chat_history" && item.message.Role == "system" {
+			// A merged prompt can inherit its first item's source. Only mark
+			// intact client messages, never mixed lore or preset instructions.
+			id, parseErr := strconv.Atoi(item.historyID)
+			if parseErr == nil && id >= 0 && id < len(chat) && reflect.DeepEqual(item.message.Content, chat[id].Content) {
+				macro.registrySystems = append(macro.registrySystems, index)
+			}
+		}
 		trace.Messages = append(trace.Messages, PresetMessageSource{Index: index, Role: item.message.Role, Source: item.source, Identifier: item.id})
 	}
 	if len(compiled.Messages) == 0 {

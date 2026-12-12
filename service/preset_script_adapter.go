@@ -232,7 +232,16 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 				requestHost.User, requestHost.Char = macro.user, macro.char
 			}
 		}
-		if err := applyPresetRequestScriptWithHost(script, request, deadline, &requestHost); err != nil {
+		var registrySystems []int
+		if response.historyMode == registryMode && macro != nil && !settings.ChatSquash.Enabled && strings.Contains(script, "isValidWiChunk") {
+			registrySystems = macro.registrySystems
+			if requestHost.HistoryEnd > 0 {
+				// Only the prefix retained its offsets after isolating native tools.
+				end, _ := slices.BinarySearch(registrySystems, macro.historyTail[0])
+				registrySystems = registrySystems[:end]
+			}
+		}
+		if err := applyPresetRequestScriptWithHost(script, request, deadline, &requestHost, registrySystems); err != nil {
 			return nil, nil, err
 		}
 		host.Metadata, host.MetadataLimit = requestHost.Metadata, requestHost.MetadataLimit
@@ -606,11 +615,13 @@ func validatePresetClientToolContractWithMode(original, compiled *dto.GeneralOpe
 }
 
 func applyPresetRequestScript(script string, request *dto.GeneralOpenAIRequest, deadline time.Time) error {
-	return applyPresetRequestScriptWithHost(script, request, deadline, nil)
+	return applyPresetRequestScriptWithHost(script, request, deadline, nil, nil)
 }
 
-func applyPresetRequestScriptWithHost(script string, request *dto.GeneralOpenAIRequest, deadline time.Time, host *presetDataHost) error {
-	encoded, err := common.Marshal(request)
+func applyPresetRequestScriptWithHost(script string, request *dto.GeneralOpenAIRequest, deadline time.Time, host *presetDataHost, registrySystems []int) error {
+	hookRequest := *request
+	marker := protectRegistrySystems(&hookRequest, registrySystems)
+	encoded, err := common.Marshal(&hookRequest)
 	if err != nil {
 		return err
 	}
@@ -631,6 +642,16 @@ func applyPresetRequestScriptWithHost(script string, request *dto.GeneralOpenAIR
 	}, &after, deadline, host)
 	if err != nil {
 		return presetScriptHookError("FinalRequestProcessing", err)
+	}
+	if marker != "" {
+		// Both strings are JSON-safe, including inside nested tool transcripts.
+		// Restore before comparing fields and enforcing normal tool ownership.
+		for key, value := range after {
+			after[key] = bytes.ReplaceAll(value, []byte(marker), []byte("<"))
+		}
+		if host != nil {
+			host.Metadata = bytes.ReplaceAll(host.Metadata, []byte(marker), []byte("<"))
+		}
 	}
 	var selection *presetScriptToolSelection
 	if host != nil {

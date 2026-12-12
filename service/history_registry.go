@@ -2,6 +2,8 @@ package service
 
 import (
 	_ "embed"
+	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -14,6 +16,58 @@ var registryHistorySource string
 
 const registryMode = "world_registry"
 const registryLastMessage = "<<<|catgodml|setLastMessage:"
+
+// The registry's lore filter treats these delimiters as evidence that a
+// whole chunk is stale generated text. In a gateway they may instead be
+// literal examples in the client's system instructions. Quote only the
+// opening angle in the hook's private view, not the immutable client data.
+var registryLoreTag = regexp.MustCompile(`</?game>|<options>|</summary>`)
+
+func protectRegistrySystems(request *dto.GeneralOpenAIRequest, offsets []int) string {
+	var marker string
+	quote := func(text string) string {
+		if !registryLoreTag.MatchString(text) {
+			return text
+		}
+		if marker == "" {
+			marker = common.GetUUID()
+			request.Messages = slices.Clone(request.Messages)
+		}
+		return registryLoreTag.ReplaceAllStringFunc(text, func(tag string) string { return marker + tag[1:] })
+	}
+	for _, i := range offsets {
+		if i >= len(request.Messages) || request.Messages[i].Role != "system" {
+			continue
+		}
+		switch content := request.Messages[i].Content.(type) {
+		case string:
+			if quoted := quote(content); quoted != content {
+				request.Messages[i].SetStringContent(quoted)
+			}
+		case []any:
+			var parts []any
+			for j, raw := range content {
+				part, ok := raw.(map[string]any)
+				if !ok || part["type"] != "text" && part["type"] != "input_text" {
+					continue
+				}
+				text, _ := part["text"].(string)
+				if quoted := quote(text); quoted != text {
+					if parts == nil {
+						parts = slices.Clone(content)
+					}
+					part = maps.Clone(part)
+					part["text"] = quoted
+					parts[j] = part
+				}
+			}
+			if parts != nil {
+				request.Messages[i].Content = parts
+			}
+		}
+	}
+	return marker
+}
 
 // Registry scripts serialize the conversation into their own tool transcript.
 // Leave native business turns to reconcilePresetClientTools. Only remove

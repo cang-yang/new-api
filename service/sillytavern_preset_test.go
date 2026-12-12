@@ -329,6 +329,41 @@ eventOn(tavern_events.GENERATION_STARTED,()=>{
 	require.Equal(t, active, len(presetTavernSessions))
 }
 
+func TestRegistryKeepsClientSystemTagsSeparateFromLore(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{
+		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:'soliumbra_reply',parameters:{type:'object',properties:{game_content:{type:'string'}}}}`}},
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request,client})=>{
+// catgod_oracle init_world: the registry treats system messages in history as lore.
+const isValidWiChunk = s => !['<game>', '</game>', '<options>', '</summary>'].some(tag => JSON.stringify(s).includes(tag));
+if(!client.messages[0].content.includes('<game>')) throw Error("changed client view");
+if(request.messages.at(-1).content!=='task <game>') throw Error("changed user input");
+request.messages=request.messages.filter(m=>m.role!=='system'||isValidWiChunk(m.content));
+return request}`},
+	})
+	cfg.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: "soliumbra_reply", ArgumentPointer: new("/game_content"), OutputKind: "text"}}}
+	cfg.Preset = []byte(strings.Replace(string(cfg.Preset), "Reply using the declared format.", "preset <game>example</game>", 1))
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{
+		{Role: "system", Content: "before <game>example</game> after"},
+		{Role: "system", Content: "other <options> and </summary>"},
+		{Role: "system", Content: []any{map[string]any{"type": "text", "text": "tag </game> here"}}},
+		{Role: "user", Content: "task <game>"},
+	}}
+	original, err := common.Marshal(req)
+	require.NoError(t, err)
+	got, _, err := CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.NoError(t, err)
+	assert.Equal(t, req.Messages, got.Messages)
+	after, err := common.Marshal(req)
+	require.NoError(t, err)
+	assert.Equal(t, original, after)
+
+	// Unrelated scripts remain free to filter their inputs.
+	cfg.Preset = []byte(strings.ReplaceAll(string(cfg.Preset), "catgod_oracle", "other"))
+	got, _, err = CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.NoError(t, err)
+	assert.Equal(t, req.Messages[3:], got.Messages)
+}
+
 func TestAdaptationHistoryToolPairsSurviveArchiveWindow(t *testing.T) {
 	cfg := scriptPresetConfig(t, map[string]any{
 		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:'soliumbra_reply',parameters:{type:'object',properties:{game_content:{type:'string'}}}}`}},
@@ -1747,6 +1782,28 @@ func TestSillyTavernScriptRuntimeRealPreset(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.ReplySources, 1)
 	config.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: report.ReplySources}
+	t.Run("registry_system_tags", func(t *testing.T) {
+		const system = "PRE_NNN <game>TEST_NNN</game> POST_NNN"
+		req := &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{
+			{Role: "system", Content: system}, {Role: "user", Content: "TEXT_NNN"},
+		}}
+		for _, draft := range []string{"", "DRAFT_NNN"} {
+			got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), req, SillyTavernContext{ReviewMaterial: draft}, false)
+			require.NoError(t, err)
+			var registry string
+			for _, m := range got.Request.Messages {
+				if m.Role == "tool" && strings.HasPrefix(m.StringContent(), registryPrefix) {
+					registry = m.StringContent()
+				}
+			}
+			require.NotEmpty(t, registry)
+			assert.Equal(t, 1, strings.Count(registry, system))
+			if draft != "" {
+				assert.Equal(t, 1, strings.Count(registry, draft))
+			}
+			req.Messages = append(req.Messages, dto.Message{Role: "assistant", Content: "previous reply"}, dto.Message{Role: "user", Content: "follow-up"})
+		}
+	})
 	result, trace, err := CompileSillyTavernPreset(config, &dto.GeneralOpenAIRequest{
 		Model: "example", Messages: []dto.Message{{Role: "user", Content: "Hello."}},
 	}, SillyTavernContext{})
