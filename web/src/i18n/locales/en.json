@@ -1,5 +1,6 @@
 {
   "translation": {
+    "audit_reason_conflicting_preset_replies": "The preset returned conflicting replies; no unique response could be delivered",
     "Accepted draft": "A · Accepted draft",
     "Compare draft": "Compare with draft",
     "Review output": "B · Review output",

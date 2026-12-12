@@ -117,6 +117,9 @@ func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Chann
 	// Do not carry over a parent's body storage, script runtime, log capture,
 	// channel credentials, cached client requirements or delayed settlement.
 	child.Keys = nil
+	if material != "" {
+		child.Set("draft_review_has_material", true)
+	}
 	for _, k := range []constant.ContextKey{constant.ContextKeyRequestStartTime, constant.ContextKeyTokenId, constant.ContextKeyTokenGroup, constant.ContextKeyTokenKey, constant.ContextKey("token_name"), constant.ContextKeyTokenUnlimited, constant.ContextKeyUserId, constant.ContextKeyUserName, constant.ContextKeyUserSetting, constant.ContextKeyUserQuota, constant.ContextKeyUserStatus, constant.ContextKeyUserGroup, constant.ContextKeyUsingGroup, constant.ContextKeyLanguage, constant.ContextKeyTokenModelLimitEnabled, constant.ContextKeyTokenModelLimit} {
 		if v, ok := common.GetContextKey(parent, k); ok {
 			common.SetContextKey(child, k, v)

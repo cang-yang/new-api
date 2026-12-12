@@ -1,5 +1,6 @@
 {
   "translation": {
+    "audit_reason_conflicting_preset_replies": "預設傳回不一致的回覆，無法確定唯一交付結果",
     "Accepted draft": "A 初稿",
     "Compare draft": "比較初稿",
     "Review output": "B 複審原稿",

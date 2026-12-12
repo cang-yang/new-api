@@ -18,6 +18,7 @@ type presetToolTextCall struct {
 	last      map[string]any
 	lastFrame int
 	text      string
+	emitText  bool
 	choice    string
 	id        string
 }
@@ -34,20 +35,27 @@ func restorePresetToolText(body []byte, stream bool, config *dto.SillyTavernTool
 	}
 	return restorePresetToolCalls(body, stream, map[string]bool{config.Name: true}, false,
 		func(calls []*presetToolTextCall) (string, error) {
-			var arguments map[string]any
-			if err := common.UnmarshalPreservingNumbers([]byte(calls[0].arguments.String()), &arguments); err != nil {
-				return "", fmt.Errorf("invalid tool text arguments")
+			var result string
+			for i, call := range calls {
+				var arguments map[string]any
+				if err := common.UnmarshalPreservingNumbers([]byte(call.arguments.String()), &arguments); err != nil {
+					return "", fmt.Errorf("invalid tool text arguments")
+				}
+				text, ok := arguments[config.Argument].(string)
+				if !ok {
+					return "", fmt.Errorf("tool text argument must be a string")
+				}
+				if i > 0 && result != text {
+					return "", errConflictingPresetReplies
+				}
+				result = text
 			}
-			text, ok := arguments[config.Argument].(string)
-			if !ok {
-				return "", fmt.Errorf("tool text argument must be a string")
-			}
-			return text, nil
+			return result, nil
 		}, deadline)
 }
 
 // Batch formatters see all owned calls in a choice, in first-appearance order.
-// Non-batched declarative transports retain their original emission behavior.
+// Declarative transports compare only the configured visible field.
 func restorePresetToolCalls(body []byte, stream bool, owned map[string]bool, batch bool, format func([]*presetToolTextCall) (string, error), deadline time.Time) ([]byte, error) {
 	return projectPresetToolCalls(body, stream, owned, batch, nil, format, deadline)
 }
@@ -197,11 +205,11 @@ func projectPresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 		if len(state.tools) != targeted {
 			return nil, fmt.Errorf("reply transport cannot mix preset replies with client tools")
 		}
-		if !batch && targeted != 1 {
-			return nil, fmt.Errorf("reply transport requires exactly one configured call")
-		}
 		if state.finish == "length" || state.finish == "content_filter" || state.refused || stream && (!done || state.finish == "") {
 			return nil, fmt.Errorf("reply transport requires a complete, non-refused response")
+		}
+		if targeted > 1 && (state.finish != "tool_calls" && state.finish != "stop") {
+			return nil, fmt.Errorf("repeated reply tools require a completed response")
 		}
 		choiceHasTransport[choiceKey] = true
 	}
@@ -218,10 +226,7 @@ func projectPresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 		if !owned[call.name.String()] {
 			continue
 		}
-		groupKey := key
-		if batch {
-			groupKey = call.choice
-		}
+		groupKey := call.choice
 		if len(groups[groupKey]) == 0 {
 			groupOrder = append(groupOrder, groupKey)
 		}
@@ -267,7 +272,7 @@ func projectPresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 				last = call
 			}
 		}
-		last.text = text
+		last.text, last.emitText = text, true
 	}
 	// Walk in wire order, not map order, so multiple text calls remain ordered.
 	emitted := map[string]bool{}
@@ -306,7 +311,7 @@ func projectPresetToolCalls(body []byte, stream bool, owned map[string]bool, bat
 				}
 				choiceHasTransport[choiceKey] = true
 				// Emit at the final fragment, after the complete arguments exist.
-				if !emitted[key] && call.lastFrame == frameIndex {
+				if call.emitText && !emitted[key] && call.lastFrame == frameIndex {
 					message["content"] = call.text
 					emitted[key] = true
 				}

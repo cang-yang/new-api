@@ -269,6 +269,32 @@ func TestDraftReviewFullChannelReplyBoundary(t *testing.T) {
 	require.NotContains(t, req, "outside")
 }
 
+func TestDraftReviewMaterialIsNotReplayedByHistoryScripts(t *testing.T) {
+	var settings dto.ChannelOtherSettings
+	require.NoError(t, common.Unmarshal([]byte(`{"sillytavern_preset":{"script_runtime":"spreset-v1","preset":{"prompts":[{"identifier":"chatHistory","marker":true}],"prompt_order":[{"order":[{"identifier":"chatHistory","enabled":true}]}],"extensions":{"SPreset":{"FinalRequestProcessing":{"enabled":true,"script":"({request}) => { const current = request.messages[request.messages.length-1].content; request.messages = [{role:'system', content:'initial:'+current},{role:'user',content:'sync:'+current}]; return request; }"}}}}}}`), &settings))
+	ch := &model.Channel{Id: 1, Name: "fixture", Type: constant.ChannelTypeOpenAI, Models: "m", Key: "test", Group: "default"}
+	ch.SetOtherSettings(settings)
+	for _, extra := range []string{"", `,"_sillytavern_context":{"chat_history":[{"role":"user","content":"effective history"}]}`} {
+		in := `{"model":"m","messages":[{"role":"user","content":"original task"}]` + extra + `}`
+		parent, _ := gin.CreateTestContext(httptest.NewRecorder())
+		parent.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(in))
+		st, err := prepareDraftStage(parent, t.Context(), ch, []byte(in), "m", "B review artifact")
+		require.NoError(t, err)
+		req := st.info.Request.(*dto.GeneralOpenAIRequest)
+		raw, err := common.Marshal(req.Messages)
+		require.NoError(t, err)
+		require.Equal(t, 1, strings.Count(string(raw), "B review artifact"))
+		require.Equal(t, "B review artifact", req.Messages[len(req.Messages)-1].Content)
+		expected := "original task"
+		if extra != "" {
+			expected = "effective history"
+		}
+		require.Contains(t, string(raw), "initial:"+expected)
+		require.Contains(t, string(raw), "sync:"+expected)
+		st.close()
+	}
+}
+
 func TestDraftReviewStreamToolMetadata(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)

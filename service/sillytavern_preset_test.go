@@ -622,6 +622,90 @@ func toolNames(tools []dto.ToolCallRequest) []string {
 	return names
 }
 
+func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
+	config := scriptPresetConfig(t, map[string]any{
+		"ToolBindings":        map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:"manuscript",parameters:{type:"object",properties:{article:{type:"string"},note:{type:"string"}}}}`}},
+		"OutputPreprocessing": map[string]any{"consumeToolCalls": true, "toolCallFormatter": map[string]any{"enabled": true, "script": `({calls}) => calls[0].arguments.note + "<article>" + calls[0].arguments.article + "</article>"`}},
+	})
+	config.ReplyAdapter = &dto.ReplyAdapter{Version: 2, RequireContainer: true, Containers: []dto.ReplyContainer{{Name: "manuscript", Formatter: true, OutputKind: "text"}}}
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "original task"}}}
+	for _, tc := range []struct {
+		name, second string
+		conflict     bool
+	}{
+		{"same visible text", "edited manuscript", false}, {"different visible text", "second edition", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			compiled, trace, err := CompileSillyTavernPreset(config, req, SillyTavernContext{SinglePrivateReply: true, ReviewMaterial: &dto.Message{Role: "user", Content: "isolated draft to review"}})
+			require.NoError(t, err)
+			require.Equal(t, new(false), compiled.ParallelTooCalls)
+			require.Nil(t, req.ParallelTooCalls)
+			raw, err := common.Marshal(compiled)
+			require.NoError(t, err)
+			require.Equal(t, 1, strings.Count(string(raw), "isolated draft to review"))
+			require.Equal(t, "isolated draft to review", compiled.Messages[len(compiled.Messages)-1].Content)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			requirements, err := SnapshotClientRequirements(req)
+			require.NoError(t, err)
+			c.Set(ClientRequirementsKey, requirements)
+			AttachPresetScriptResponse(c, trace)
+			defer ClosePresetScriptResponse(c)
+			cleanup := &dto.ResponseTextFilter{Mode: "tag_extract", StartTag: "<article>", EndTag: "</article>", MissingMatch: "error"}
+			require.NoError(t, SealClientRequirements(requirements, compiled, cleanup, trace.ScriptResponse))
+			filter := BeginResponseTextFilterWithPreset(c, cleanup, config, "m")
+			require.NotNil(t, filter)
+			body := `{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"one","type":"function","function":{"name":"manuscript","arguments":"{\"article\":\"edited manuscript\",\"note\":\"private-one\"}"}},{"id":"two","type":"function","function":{"name":"manuscript","arguments":"{\"article\":\"` + tc.second + `\",\"note\":\"private-two\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":10}}`
+			_, err = filter.WriteString(body)
+			require.NoError(t, err)
+			err = filter.Finish(c, true)
+			if tc.conflict {
+				require.ErrorIs(t, err, errConflictingPresetReplies)
+				require.Equal(t, "conflicting_preset_replies", ResponseProcessingFailureStage(err))
+				require.Empty(t, rec.Body.String())
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, "edited manuscript", gjson.Get(rec.Body.String(), "choices.0.message.content").String())
+			assert.Equal(t, "stop", gjson.Get(rec.Body.String(), "choices.0.finish_reason").String())
+			assert.EqualValues(t, 10, gjson.Get(rec.Body.String(), "usage.total_tokens").Int())
+			assert.NotContains(t, rec.Body.String(), "private-")
+			assert.NotContains(t, rec.Body.String(), "tool_calls")
+		})
+	}
+}
+
+func TestRepeatedDeclaredTextRepliesKeepClientToolBoundary(t *testing.T) {
+	config := &dto.SillyTavernToolText{Enabled: true, Name: "private_reply", Argument: "body"}
+	for _, tc := range []struct {
+		name, first, second, arg, finish string
+		wantError, untouched             bool
+	}{
+		{"matching text", "private_reply", "private_reply", `{"body":"draft","note":"other"}`, "tool_calls", false, false},
+		{"conflicting text", "private_reply", "private_reply", `{"body":"other"}`, "tool_calls", true, false},
+		{"missing text", "private_reply", "private_reply", `{}`, "tool_calls", true, false},
+		{"incomplete response", "private_reply", "private_reply", `{"body":"draft"}`, "length", true, false},
+		{"mixed ownership", "private_reply", "client_action", `{"body":"draft"}`, "tool_calls", true, false},
+		{"two real client calls", "client_action", "client_action", `{"body":"draft"}`, "tool_calls", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"a","type":"function","function":{"name":%q,"arguments":"{\"body\":\"draft\"}"}},{"id":"b","type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":%q}]}`, tc.first, tc.second, tc.arg, tc.finish))
+			result, err := restorePresetToolText(body, false, config, time.Time{})
+			if tc.wantError {
+				require.Error(t, err)
+				require.Empty(t, result)
+			} else if tc.untouched {
+				require.NoError(t, err)
+				require.Equal(t, body, result)
+			} else {
+				require.NoError(t, err)
+				require.Equal(t, "draft", gjson.GetBytes(result, "choices.0.message.content").String())
+				require.False(t, gjson.GetBytes(result, "choices.0.message.tool_calls").Exists())
+			}
+		})
+	}
+}
+
 func TestPresetProtocolTextResponseProjection(t *testing.T) {
 	config := scriptPresetConfig(t, map[string]any{"ToolBindings": map[string]any{
 		"reply": map[string]any{"enabled": true, "code": `return {name:"game_reply", parameters:{type:"object",properties:{think_nya:{type:"string"},game_content:{type:"string"}},required:["think_nya","game_content"]}, action:async()=>{throw new Error("must not run")}};`},

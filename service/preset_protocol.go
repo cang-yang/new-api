@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -642,60 +644,99 @@ func (p *presetProtocolPlan) restoreTerminal(response *PresetScriptResponse, bod
 	}
 	response.usedDirectText = len(direct) > 0
 	return projectPresetToolCalls(body, stream, owned, true, direct, func(calls []*presetToolTextCall) (string, error) {
-		if len(calls) != 1 {
-			return "", fmt.Errorf("preset protocol final response requires exactly one terminal tool call")
+		if len(calls) == 1 {
+			return p.projectTerminalCall(response, calls[0], stream, deadline)
 		}
-		var decoded any
-		if err := common.UnmarshalPreservingNumbers([]byte(calls[0].arguments.String()), &decoded); err != nil || common.GetJsonType([]byte(calls[0].arguments.String())) != "object" {
-			return "", fmt.Errorf("preset protocol terminal arguments must be a complete JSON object")
-		}
-		// An explicit response_argument is an operator contract stored with the
-		// preset, so it always wins over heuristics and text formatters.
-		container, declared := p.containers[calls[0].name.String()]
-		if !declared {
-			return "", fmt.Errorf("upstream returned a history-only tool instead of a reply")
-		}
-		if declared && container.ArgumentPointer != nil || p.responseArgument != "" {
-			var value any
-			var err error
-			if declared {
-				value, err = replyPointer(decoded, *container.ArgumentPointer)
-			} else {
-				value, err = presetProtocolArgument(decoded, p.responseArgument)
+		for _, call := range calls {
+			name := call.name.String()
+			if name != calls[0].name.String() || !owned[name] || p.visible[name] {
+				return "", errConflictingPresetReplies
 			}
+		}
+		if !stream && len(choices) == 1 && p.containers[calls[0].name.String()].ArgumentPointer == nil && presetProtocolHasResponseFormatter(response) {
+			return "", errCompareDeliveredReplies
+		}
+		if len(calls) > 8 && p.containers[calls[0].name.String()].ArgumentPointer == nil {
+			return "", errConflictingPresetReplies
+		}
+		// Only compare repeated emissions of the SAME private source in this
+		// choice. Do not guess a winner or execute a business tool.
+		var result string
+		var accepted presetDataHost
+		for i, call := range calls {
+			probe := *response
+			if response.dataHost != nil {
+				host := *response.dataHost
+				probe.dataHost = &host // formatter writes are staged, not applied for each duplicate
+			}
+			text, err := p.projectTerminalCall(&probe, call, stream, deadline)
 			if err != nil {
 				return "", err
 			}
-			if p.contract == presetProtocolContractJSON {
-				value, err = presetProtocolJSONArgument(value)
-				if err != nil {
-					return "", err
+			if i == 0 {
+				result = text
+				if probe.dataHost != nil {
+					accepted = *probe.dataHost
 				}
-				return encodePresetProtocolProjection(value)
+			} else if text != result || probe.dataHost != nil && !bytes.Equal(accepted.Metadata, probe.dataHost.Metadata) {
+				return "", errConflictingPresetReplies
 			}
-			if text, ok := value.(string); ok {
-				return text, nil
-			}
-			return "", fmt.Errorf("reply text field must be a string")
 		}
-		if presetProtocolHasResponseFormatter(response) {
-			text, err := response.formatOwnedCalls(calls, stream, deadline)
+		if response.dataHost != nil {
+			*response.dataHost = accepted
+		}
+		return result, nil
+	}, deadline)
+}
+
+var errConflictingPresetReplies = errors.New("preset returned conflicting terminal replies")
+var errCompareDeliveredReplies = errors.New("repeated private replies require delivery comparison")
+
+func (p *presetProtocolPlan) projectTerminalCall(response *PresetScriptResponse, call *presetToolTextCall, stream bool, deadline time.Time) (string, error) {
+	var decoded any
+	if err := common.UnmarshalPreservingNumbers([]byte(call.arguments.String()), &decoded); err != nil || common.GetJsonType([]byte(call.arguments.String())) != "object" {
+		return "", fmt.Errorf("preset protocol terminal arguments must be a complete JSON object")
+	}
+	// An explicit response_argument is an operator contract stored with the
+	// preset, so it always wins over heuristics and text formatters.
+	container, declared := p.containers[call.name.String()]
+	if !declared {
+		return "", fmt.Errorf("upstream returned a history-only tool instead of a reply")
+	}
+	if container.ArgumentPointer != nil {
+		value, err := replyPointer(decoded, *container.ArgumentPointer)
+		if err != nil {
+			return "", err
+		}
+		if p.contract == presetProtocolContractJSON {
+			value, err = presetProtocolJSONArgument(value)
 			if err != nil {
 				return "", err
 			}
-			if p.contract == presetProtocolContractJSON {
-				var decoded any
-				if err := common.UnmarshalPreservingNumbers([]byte(text), &decoded); err != nil {
-					return "", fmt.Errorf("preset protocol toolCallFormatter must return valid JSON for a JSON contract")
-				}
-				if _, err := presetProtocolJSONArgument(decoded); err != nil {
-					return "", err
-				}
-			}
+			return encodePresetProtocolProjection(value)
+		}
+		if text, ok := value.(string); ok {
 			return text, nil
 		}
-		return "", fmt.Errorf("preset protocol response projection requires response_argument or toolCallFormatter")
-	}, deadline)
+		return "", fmt.Errorf("reply text field must be a string")
+	}
+	if presetProtocolHasResponseFormatter(response) {
+		text, err := response.formatOwnedCalls([]*presetToolTextCall{call}, stream, deadline)
+		if err != nil {
+			return "", err
+		}
+		if p.contract == presetProtocolContractJSON {
+			var decoded any
+			if err := common.UnmarshalPreservingNumbers([]byte(text), &decoded); err != nil {
+				return "", fmt.Errorf("preset protocol toolCallFormatter must return valid JSON for a JSON contract")
+			}
+			if _, err := presetProtocolJSONArgument(decoded); err != nil {
+				return "", err
+			}
+		}
+		return text, nil
+	}
+	return "", fmt.Errorf("preset protocol response projection requires response_argument or toolCallFormatter")
 }
 
 // Only a named, private, single-string container has a lossless mapping from

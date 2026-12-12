@@ -1,5 +1,6 @@
 {
   "translation": {
+    "audit_reason_conflicting_preset_replies": "Ответы пресета различаются: невозможно выбрать единственный результат",
     "Accepted draft": "A · Принятый черновик",
     "Compare draft": "Сравнить с черновиком",
     "Review output": "B · Редакция",

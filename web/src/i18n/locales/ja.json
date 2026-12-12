@@ -1,5 +1,6 @@
 {
   "translation": {
+    "audit_reason_conflicting_preset_replies": "プリセットの応答が一致せず、返す内容を特定できません",
     "Accepted draft": "A の採用原稿",
     "Compare draft": "初稿と比較",
     "Review output": "B の校正結果",

@@ -26,24 +26,26 @@ import (
 // A plain OpenAI client can omit it: incoming system messages remain generic
 // chat history and are never guessed to be a particular SillyTavern marker.
 type SillyTavernContext struct {
-	internalReplyOnly bool // compiler-owned; never decoded from client context
-	discoverSources   bool // inspection only; never grants runtime approval
-	scriptClient      *dto.GeneralOpenAIRequest
-	worldbookConfig   *dto.WorldbookConfig
-	worldbookPreview  *WorldbookPreview
-	worldbookSource   *dto.GeneralOpenAIRequest
-	User              string            `json:"user,omitempty"`
-	Char              string            `json:"char,omitempty"`
-	LastUserMessage   string            `json:"last_user_message,omitempty"`
-	Markers           map[string]string `json:"markers,omitempty"`
-	ChatHistory       []dto.Message     `json:"chat_history,omitempty"`
-	DialogueExamples  [][]dto.Message   `json:"dialogue_examples,omitempty"`
-	Variables         map[string]string `json:"variables,omitempty"`
-	GlobalVariables   map[string]string `json:"global_variables,omitempty"`
-	MacroValues       map[string]string `json:"macro_values,omitempty"`
-	ChatID            string            `json:"chat_id,omitempty"`
-	Input             *string           `json:"input,omitempty"`
-	Now               time.Time         `json:"-"`
+	ReviewMaterial     *dto.Message `json:"-"` // workflow-owned; appended only after scripts have assembled history
+	SinglePrivateReply bool         `json:"-"` // OpenAI wire adapter supports the single-call control
+	internalReplyOnly  bool         // compiler-owned; never decoded from client context
+	discoverSources    bool         // inspection only; never grants runtime approval
+	scriptClient       *dto.GeneralOpenAIRequest
+	worldbookConfig    *dto.WorldbookConfig
+	worldbookPreview   *WorldbookPreview
+	worldbookSource    *dto.GeneralOpenAIRequest
+	User               string            `json:"user,omitempty"`
+	Char               string            `json:"char,omitempty"`
+	LastUserMessage    string            `json:"last_user_message,omitempty"`
+	Markers            map[string]string `json:"markers,omitempty"`
+	ChatHistory        []dto.Message     `json:"chat_history,omitempty"`
+	DialogueExamples   [][]dto.Message   `json:"dialogue_examples,omitempty"`
+	Variables          map[string]string `json:"variables,omitempty"`
+	GlobalVariables    map[string]string `json:"global_variables,omitempty"`
+	MacroValues        map[string]string `json:"macro_values,omitempty"`
+	ChatID             string            `json:"chat_id,omitempty"`
+	Input              *string           `json:"input,omitempty"`
+	Now                time.Time         `json:"-"`
 }
 
 type PresetMessageSource struct {
@@ -643,6 +645,10 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 		if err := protocolPlan.applyRequest(compiled); err != nil {
 			return nil, trace, err
 		}
+		name := presetToolChoiceName(compiled.ToolChoice)
+		if _, private := protocolPlan.containers[name]; context.SinglePrivateReply && private && len(protocolPlan.visible) == 0 && compiled.ParallelTooCalls == nil {
+			compiled.ParallelTooCalls = new(false)
+		}
 		if len(compiled.Messages) > before {
 			for index := range trace.Messages {
 				trace.Messages[index].Index++
@@ -657,6 +663,13 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 	slices.Sort(trace.Warnings)
 	if trace.Mode == "exact" && len(macro.warnings) > 0 {
 		return nil, trace, fmt.Errorf("exact SillyTavern mode cannot resolve every preset macro: %s", strings.Join(trace.Warnings, "; "))
+	}
+	if material := context.ReviewMaterial; material != nil {
+		if len(compiled.Messages) >= 4096 {
+			return nil, trace, fmt.Errorf("review material exceeded the message limit")
+		}
+		compiled.Messages = append(compiled.Messages, *material)
+		trace.Messages = append(trace.Messages, PresetMessageSource{Index: len(compiled.Messages) - 1, Role: "user", Source: "workflow_review_material"})
 	}
 	delivered = true
 	return compiled, trace, nil

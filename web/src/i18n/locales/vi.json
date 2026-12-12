@@ -1,5 +1,6 @@
 {
   "translation": {
+    "audit_reason_conflicting_preset_replies": "Các phản hồi của cấu hình sẵn khác nhau, không thể chọn một kết quả duy nhất",
     "Accepted draft": "A · Bản nháp đã chọn",
     "Compare draft": "So với bản nháp",
     "Review output": "B · Bản hiệu đính",

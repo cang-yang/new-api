@@ -602,6 +602,11 @@ func applySelectedRequestTextRegex(c *gin.Context, request kitdto.Request, model
 				return nil, err
 			}
 			copied.Messages = context.ChatHistory
+			if c.GetBool("draft_review_has_material") {
+				// Explicit history replaces client messages, not our stage-local
+				// review task. Keep it in the input to the send-side rules.
+				copied.Messages = append(copied.Messages, chat.Messages[len(chat.Messages)-1])
+			}
 			request = copied
 		}
 	}
@@ -692,6 +697,23 @@ func compileSelectedSillyTavernPreset(c *gin.Context, request kitdto.Request, wo
 		}
 		if context.ChatHistory != nil {
 			context.ChatHistory = chatRequest.Messages
+		}
+	}
+	context.SinglePrivateReply = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeOpenAI
+	if c.GetBool("draft_review_has_material") && preset != nil && preset.ScriptRuntime != "" {
+		// Scripts can duplicate their latest user input into generated history.
+		// Compile the real conversation, then deliver the review task once as a
+		// fresh user message. Cancellation still returns the complete stage input.
+		n := len(chatRequest.Messages)
+		if n == 0 || chatRequest.Messages[n-1].Role != "user" {
+			return nil, zero, fmt.Errorf("review material is missing from the stage request")
+		}
+		context.ReviewMaterial = &chatRequest.Messages[n-1]
+		base := *chatRequest
+		base.Messages = base.Messages[: n-1 : n-1]
+		chatRequest = &base
+		if context.ChatHistory != nil {
+			context.ChatHistory = base.Messages
 		}
 	}
 	scanRequest := chatRequest

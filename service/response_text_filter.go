@@ -82,6 +82,9 @@ type responseStageError struct {
 
 // Do not persist raw upstream content or user-provided script exception messages.
 func ResponseProcessingFailureStage(err error) string {
+	if errors.Is(err, errConflictingPresetReplies) {
+		return "conflicting_preset_replies"
+	}
 	var failure *responseStageError
 	if errors.As(err, &failure) {
 		return string(failure.stage)
@@ -542,8 +545,16 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 		return nil, newResponseStageError(FailureStageResponseRestore, err)
 	}
 	if w.scriptResponse != nil {
+		containerInput := prepared
 		prepared, err = w.scriptResponse.restoreTools(prepared, stream, w.deadline)
 		if err != nil {
+			if !stream && errors.Is(err, errCompareDeliveredReplies) {
+				result, compareErr := w.compareDeliveredReplies(containerInput)
+				if compareErr != nil {
+					w.recordStage(FailureStageResponseRestore, "failed", compareErr)
+				}
+				return result, compareErr
+			}
 			w.recordStage(FailureStageResponseRestore, "failed", err)
 			if w.stageMode(FailureStageResponseRestore) == FailureSafeRaw && w.rawResponseSafeForFallback() && !w.mandatoryRegex() && w.validateDelivery(body, stream) == nil {
 				w.recordStage(FailureStageResponseRestore, "fallback", nil)
@@ -669,6 +680,65 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 		return nil, newResponseStageError(FailureStageResponseValidation, err)
 	}
 	return filtered, nil
+}
+
+// A script formatter may include auxiliary fields that mandatory receive rules
+// later remove. Compare the actual validated deliveries, not that intermediate
+// text. Never run a stateful Tavern realm speculatively or execute a tool.
+func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte, error) {
+	var env map[string]any
+	if err := common.UnmarshalPreservingNumbers(body, &env); err != nil {
+		return nil, err
+	}
+	choices, _ := env["choices"].([]any)
+	fail := newResponseStageError(FailureStageResponseRestore, errConflictingPresetReplies)
+	if len(choices) != 1 || w.scriptResponse.tavern != nil {
+		return nil, fail
+	}
+	choice, _ := choices[0].(map[string]any)
+	msg, _ := choice["message"].(map[string]any)
+	calls, _ := msg["tool_calls"].([]any)
+	// The original, unsplit choice has already passed the transport checks for
+	// completeness, ownership, non-refusal, distinct IDs and absence of client calls.
+	if len(calls) < 2 || len(calls) > 8 {
+		return nil, fail
+	}
+	var accepted []byte
+	var metadata presetDataHost
+	for i, call := range calls {
+		if !w.deadline.IsZero() && time.Now().After(w.deadline) {
+			return nil, newResponseStageError(FailureStageResponseRestore, fmt.Errorf("reply comparison exceeded its deadline"))
+		}
+		msg["tool_calls"] = []any{call}
+		candidate, err := common.Marshal(env)
+		if err != nil {
+			return nil, err
+		}
+		probe := *w
+		script := *w.scriptResponse
+		probe.scriptResponse, probe.diagnostic = &script, nil
+		if script.dataHost != nil {
+			host := *script.dataHost
+			script.dataHost = &host
+		}
+		result, err := probe.processResponse(candidate, false)
+		if err != nil {
+			return nil, err
+		}
+		if i == 0 {
+			accepted = result
+			if script.dataHost != nil {
+				metadata = *script.dataHost
+			}
+		} else if !bytes.Equal(accepted, result) || script.dataHost != nil && !bytes.Equal(metadata.Metadata, script.dataHost.Metadata) {
+			return nil, fail
+		}
+	}
+	if w.scriptResponse.dataHost != nil {
+		*w.scriptResponse.dataHost = metadata
+	}
+	w.recordStage(FailureStageResponseRestore, "completed", nil, map[string]any{"identical_deliveries": len(calls)})
+	return accepted, nil
 }
 
 func (w *ResponseTextFilterWriter) mandatoryRegex() bool {

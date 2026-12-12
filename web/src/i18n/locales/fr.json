@@ -1,5 +1,6 @@
 {
   "translation": {
+    "audit_reason_conflicting_preset_replies": "Les réponses du préréglage divergent ; impossible de choisir une réponse unique",
     "Accepted draft": "A · Brouillon retenu",
     "Compare draft": "Comparer au brouillon",
     "Review output": "B · Révision",
