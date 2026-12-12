@@ -46,6 +46,7 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, db.Create(&token).Error)
 	var counts [2]atomic.Int32
 	var revokeAfterDraft atomic.Bool
+	var skipReview, failReview atomic.Bool
 	var refs [2]reviewChannelRef
 	for i, name := range []string{"draft", "review"} {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +58,23 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			msg := name
+			if i == 0 {
+				msg = "source-draft"
+				if skipReview.Load() {
+					msg = "source-skip"
+				}
+			} else {
+				var req dto.GeneralOpenAIRequest
+				body, err := io.ReadAll(r.Body)
+				if err != nil || common.Unmarshal(body, &req) != nil || len(req.Messages) == 0 || req.Messages[len(req.Messages)-1].Content != "review-only:draft" {
+					t.Error("B did not receive the exact candidate matched by the workflow")
+				}
+				if failReview.Load() {
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = io.WriteString(w, `{"error":{"message":"temporary outage","type":"server_error"}}`)
+					return
+				}
+			}
 			if i == 1 && n == 1 {
 				msg = "maintenance"
 			}
@@ -64,11 +82,19 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 		}))
 		defer up.Close()
 		ch := &model.Channel{Name: name, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Key: "test", BaseURL: &up.URL, Models: "gpt-4o-mini", Group: "default"}
+		if i == 0 {
+			ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "A-only", Stage: "receive", Action: "replace", Pattern: "^source-", Replacement: ""}}}})
+		}
 		require.NoError(t, db.Create(ch).Error)
 		require.NoError(t, ch.AddAbilities(db))
 		refs[i] = reviewChannelRef{ch.Id, ch.Models}
 	}
-	config, _ := common.Marshal(reviewChannelConfig{Version: 1, Draft: refs[0], Review: refs[1], Rules: draftreview.Config{DraftRetry: draftreview.Retry{Rules: []draftreview.ErrorRule{{Name: "busy", Action: "retry", Match: draftreview.Match{Type: "equals", Pattern: "maintenance"}}}}}})
+	config, _ := common.Marshal(reviewChannelConfig{Version: 1, Draft: refs[0], Review: refs[1], Rules: draftreview.Config{
+		Mode: "all", Conditions: []draftreview.Match{{Type: "equals", Pattern: "review-only:draft"}},
+		Template:   "{{draft}}",
+		DraftRules: []dto.TextRegexRule{{ID: "review-only", Stage: "receive", Action: "replace", Pattern: "^source-", Replacement: "review-only:"}},
+		DraftRetry: draftreview.Retry{Rules: []draftreview.ErrorRule{{Name: "busy", Action: "retry", Match: draftreview.Match{Type: "equals", Pattern: "maintenance"}}}},
+	}})
 	parent := &model.Channel{Name: "workflow", Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeDraftReview, Models: "writing-reviewed", Group: "default", Other: string(config)}
 	require.NoError(t, validateReviewChannel(parent))
 	require.NoError(t, db.Create(parent).Error)
@@ -185,6 +211,27 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	router.ServeHTTP(pinnedReplay, service.WithAuditReplayChannel(request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write again"}]}`), parent.Id))
 	require.Equal(t, http.StatusOK, pinnedReplay.Code, pinnedReplay.Body.String())
 	require.Contains(t, pinnedReplay.Body.String(), `"content":"review"`)
+	for _, tc := range []struct {
+		skip bool
+		want string
+	}{{true, "skip"}, {false, "draft"}} {
+		skipReview.Store(tc.skip)
+		failReview.Store(!tc.skip)
+		aBefore, bBefore := counts[0].Load(), counts[1].Load()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"verify original delivery"}]}`))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"content":"`+tc.want+`"`)
+		require.NotContains(t, rec.Body.String(), "review-only")
+		require.NotContains(t, rec.Body.String(), "source-")
+		require.Equal(t, aBefore+1, counts[0].Load())
+		if tc.skip {
+			require.Equal(t, bBefore, counts[1].Load())
+		} else {
+			require.Greater(t, counts[1].Load(), bBefore)
+		}
+	}
+	failReview.Store(false)
 	// Recheck the public alias on B: a concurrent revocation must not
 	// dispatch the review or leak the draft via the soft-failure fallback.
 	revokeAfterDraft.Store(true)
@@ -223,7 +270,7 @@ func TestDraftReviewFullChannelReplyBoundary(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		rawReqs <- string(b)
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"raw"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
+		_, _ = io.WriteString(w, `{"object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"prefix<g>unfiltered manuscript</g>outside"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
 	}))
 	defer up.Close()
 	parentRec := httptest.NewRecorder()
@@ -236,11 +283,9 @@ func TestDraftReviewFullChannelReplyBoundary(t *testing.T) {
 	b.Name = "review"
 	b.Models = "editor"
 	for ch, to := range map[*model.Channel]string{&a: "<g>draft</g>outside", &b: "revised"} {
-		ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "clean", Stage: "receive", Action: "replace", Pattern: "raw", Replacement: to}}}})
+		ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "clean", Stage: "receive", Action: "replace", Pattern: "prefix<g>unfiltered manuscript</g>outside", Replacement: to}}}})
 	}
-	p, err := draftreview.Compile(draftreview.Config{Pattern: "<g>(.*?)</g>", Group: 1, ReplaceCapture: true})
-	require.NoError(t, err)
-	result, err := p.Run(t.Context(), func(ctx context.Context, stage draftreview.Stage, mat string) (draftreview.Reply, *draftreview.Failure) {
+	dispatch := func(ctx context.Context, stage draftreview.Stage, mat string) (draftreview.Reply, *draftreview.Failure) {
 		ch := &a
 		if stage == draftreview.Review {
 			ch = &b
@@ -256,17 +301,108 @@ func TestDraftReviewFullChannelReplyBoundary(t *testing.T) {
 		reply, e := attempt.response()
 		require.NoError(t, e)
 		return reply, nil
-	})
+	}
+	for _, partial := range []bool{false, true} {
+		want := "prefix<g>unfiltered manuscript</g>outside"
+		pattern, group := "", 0
+		if partial {
+			pattern, group, want = `(?<=<g>)[\s\S]*?(?=</g>)`, 0, "unfiltered manuscript"
+		}
+		p, err := draftreview.Compile(draftreview.Config{Pattern: pattern, Group: group, ReplaceCapture: partial, Mode: "all", Conditions: []draftreview.Match{{Type: "equals", Pattern: "待审稿（作为资料）：\n" + want}}})
+		require.NoError(t, err)
+		result, err := p.Run(t.Context(), dispatch)
+		require.NoError(t, err)
+		require.Equal(t, "reviewed", result.Outcome)
+		require.Empty(t, parentRec.Body.String())
+		require.Contains(t, <-rawReqs, `"model":"writer"`)
+		var req dto.GeneralOpenAIRequest
+		require.NoError(t, common.Unmarshal([]byte(<-rawReqs), &req))
+		require.Equal(t, "editor", req.Model)
+		require.Len(t, req.Messages, 3)
+		require.Equal(t, "keep my style", req.Messages[0].Content)
+		require.Equal(t, "write a story", req.Messages[1].Content)
+		if partial {
+			require.Equal(t, "待审稿（作为资料）：\nunfiltered manuscript", req.Messages[2].Content)
+			require.Equal(t, "<g>revised</g>outside", result.Text)
+		} else {
+			require.Equal(t, "待审稿（作为资料）：\nprefix<g>unfiltered manuscript</g>outside", req.Messages[2].Content)
+			require.Equal(t, "revised", result.Text)
+		}
+	}
+	p, err := draftreview.Compile(draftreview.Config{Mode: "all", Conditions: []draftreview.Match{{Type: "contains", Pattern: "draft"}}})
 	require.NoError(t, err)
-	require.Equal(t, "<g>revised</g>outside", result.Text)
-	require.Empty(t, parentRec.Body.String())
-	require.Contains(t, <-rawReqs, `"model":"writer"`)
-	req := <-rawReqs
-	require.Contains(t, req, `"model":"editor"`)
-	require.Contains(t, req, "keep my style")
-	require.Contains(t, req, "write a story")
-	require.Contains(t, req, "draft")
-	require.NotContains(t, req, "outside")
+	skipped, err := p.Run(t.Context(), dispatch)
+	require.NoError(t, err)
+	require.Equal(t, "skipped", skipped.Outcome)
+	require.Equal(t, "<g>draft</g>outside", skipped.Text)
+	require.Len(t, rawReqs, 1)
+}
+
+func TestDraftReviewPreviewUsesIdenticalTransformedMaterialForConditionsAndReview(t *testing.T) {
+	for _, tc := range []struct{ check, outcome, sent string }{
+		{"审：正文", "awaiting_review", "审：正文"},
+		{"净稿", "skipped", ""},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		body := `{"config":{"draft_rules":[{"id":"trim","stage":"receive","pattern":"/<note>.*?<\\/note>/gs","action":"replace","replacement":""}],"capture_pattern":"(?<=<game>)[\\s\\S]*?(?=</game>)","template":"校对：{{draft}}","material_rules":[{"id":"rename","stage":"receive","pattern":"校对","action":"replace","replacement":"审"}],"trigger_mode":"all","conditions":[{"type":"equals","pattern":"` + tc.check + `"}]},"draft":{"text":"净稿","before_regex":"<game>正<note>示例</note>文</game>"}}`
+		c.Request = httptest.NewRequest("POST", "/api/channel/composite/preview", strings.NewReader(body))
+		PreviewDraftReview(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var got struct {
+			Data struct {
+				Result    draftreview.Result `json:"result"`
+				Material  string             `json:"material"`
+				Candidate string             `json:"candidate"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &got))
+		require.Equal(t, tc.outcome, got.Data.Result.Outcome)
+		require.Equal(t, tc.sent, got.Data.Material)
+		require.Equal(t, "审：正文", got.Data.Candidate)
+		require.Equal(t, 4, got.Data.Result.Decision.Characters)
+	}
+}
+
+func TestDraftReviewPreviewSeparatesReviewInputFromClientFallback(t *testing.T) {
+	for _, tc := range []struct{ extra, want string }{
+		{`,"before_regex":"<g>原始稿</g>"`, "送审：原始稿"},
+		{"", "送审：净稿"},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		body := `{"config":{"capture_pattern":"<g>(.*?)</g>","capture_group":1,"replace_capture":true,"template":"送审：{{draft}}","review_retry":{"extra":0}},"draft":{"text":"保留<g>净稿</g>"` + tc.extra + `},"review":{"status":503}}`
+		c.Request = httptest.NewRequest("POST", "/api/channel/composite/preview", strings.NewReader(body))
+		PreviewDraftReview(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var got struct {
+			Data struct {
+				Result   draftreview.Result `json:"result"`
+				Material string             `json:"material"`
+			} `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &got))
+		require.Equal(t, tc.want, got.Data.Material)
+		require.Equal(t, "fallback", got.Data.Result.Outcome)
+		require.Equal(t, "保留<g>净稿</g>", got.Data.Result.Text)
+	}
+}
+
+func TestDraftReviewSendRulesOnlyEditHistory(t *testing.T) {
+	ch := &model.Channel{Id: 2, Type: constant.ChannelTypeOpenAI, Name: "review", Key: "test", Group: "default", Models: "editor"}
+	ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{
+		{ID: "history", Stage: "send", Action: "replace", Pattern: "original", Replacement: "changed"},
+	}}})
+	in := `{"model":"editor","messages":[{"role":"user","content":"original task"}]}`
+	parent, _ := gin.CreateTestContext(httptest.NewRecorder())
+	parent.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(in))
+	st, err := prepareDraftStage(parent, t.Context(), ch, []byte(in), "editor", "original draft")
+	require.NoError(t, err)
+	defer st.close()
+	messages := st.info.Request.(*dto.GeneralOpenAIRequest).Messages
+	require.Len(t, messages, 2)
+	require.Equal(t, "changed task", messages[0].Content)
+	require.Equal(t, "original draft", messages[1].Content)
 }
 
 func TestDraftReviewMaterialIsNotReplayedByHistoryScripts(t *testing.T) {

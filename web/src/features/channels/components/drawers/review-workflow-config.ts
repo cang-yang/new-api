@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: AGPL-3.0-or-later */
 import { z } from 'zod'
 
+import { regexRuleSchema } from '../../lib/regex-rules'
+
 const refSchema = z.object({ channel_id: z.number().int(), model: z.string() })
 let sequence = 0
 export const nextRowId = () => `row-${Date.now().toString(36)}-${++sequence}`
@@ -26,6 +28,8 @@ const retrySchema = z.object({
     .default([]),
 })
 const ruleSchema = z.object({
+  draft_rules: z.array(regexRuleSchema).default([]),
+  material_rules: z.array(regexRuleSchema).default([]),
   trigger_mode: z.enum(['always', 'all', 'any']).default('always'),
   conditions: z.array(matchSchema).default([]),
   capture_pattern: z.string().default(''),

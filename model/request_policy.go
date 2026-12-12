@@ -11,9 +11,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/contentpolicy"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
@@ -209,7 +209,7 @@ func BuildRequestPolicy(options map[string]string) (*RequestPolicySnapshot, erro
 			patterns = append(patterns, rule.ValueRegex)
 		}
 		for _, pattern := range patterns {
-			if _, err := regexp.Compile(pattern); err != nil {
+			if _, err := dto.CompileRawRegex(pattern); err != nil {
 				return nil, fmt.Errorf("rule %q: %w", rule.Name, err)
 			}
 		}

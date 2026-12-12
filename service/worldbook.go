@@ -3,7 +3,6 @@ package service
 import (
 	"cmp"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,6 +73,7 @@ func CanSkipWorldbook(config *dto.WorldbookConfig, preset *dto.SillyTavernPreset
 type worldbookMatchBudget struct {
 	remaining int
 	exhausted bool
+	deadline  time.Time
 }
 
 // MatchWorldbook is shared by preview and the relay. All state belongs to this
@@ -221,7 +221,7 @@ func matchWorldbookWith(config *dto.WorldbookConfig, request *dto.GeneralOpenAIR
 		return cmp.Compare(b.entry.Priority, a.entry.Priority)
 	})
 	seenIDs, seenContent := map[string]bool{}, map[string]bool{}
-	work := worldbookMatchBudget{remaining: 32 << 20}
+	work := worldbookMatchBudget{remaining: 32 << 20, deadline: time.Now().Add(2 * time.Second)}
 	var included []string
 	budgetBlocks := map[string]bool{}
 	used := 0
@@ -512,26 +512,22 @@ func worldbookKeyMatches(key, text string, entry dto.WorldbookEntry, work *world
 	}
 	if work != nil {
 		cost := max(1, len(text))
-		if work.exhausted || cost > work.remaining {
+		if work.exhausted || cost > work.remaining || !work.deadline.IsZero() && time.Now().After(work.deadline) {
 			work.exhausted = true
 			return false
 		}
 		work.remaining -= cost
 	}
-	expression, err := dto.CompileWorldbookKey(key, entry.CaseSensitive)
+	expression, err := dto.CompileWorldbookPattern(key, entry.CaseSensitive, entry.WholeWords)
 	if err != nil {
 		return false
 	}
 	if expression != nil {
-		if entry.WholeWords {
-			// RE2 has no Unicode lookaround. Consuming an adjacent non-word
-			// character expresses existence of a bounded match in one scan.
-			expression, err = regexp.Compile(`(?:^|[^\p{L}\p{N}\p{M}_])(?:` + expression.String() + `)(?:$|[^\p{L}\p{N}\p{M}_])`)
-			if err != nil {
-				return false
-			}
+		matched, err := expression.MatchString(text)
+		if err != nil && work != nil {
+			work.exhausted = true
 		}
-		return expression.MatchString(text)
+		return err == nil && matched
 	}
 	if !entry.CaseSensitive {
 		key = strings.ToLower(key)

@@ -298,9 +298,13 @@ func TestWorldbookRegexAndValidation(t *testing.T) {
 	result, err := MatchWorldbook(config, &dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: "night\nmoon"}}})
 	require.NoError(t, err)
 	assert.Equal(t, "lore", result.Text)
-	config.Books[0].Entries[0].Keys = []string{"/moon/u"}
+	config.Books[0].Entries[0].Keys = []string{"/(?<=night\\n)moon(?=$)/u"}
+	result, err = MatchWorldbook(config, &dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "user", Content: "night\nmoon"}}})
+	require.NoError(t, err)
+	require.Equal(t, "lore", result.Text)
+	config.Books[0].Entries[0].Keys = []string{"/moon/z"}
 	assert.Error(t, config.Validate(), "unsupported regex flag accepted")
-	book, err := ImportWorldbook("invalid regex", []byte(`{"entries":[{"key":["/(?=moon)/"],"content":"lore"}]}`))
+	book, err := ImportWorldbook("invalid regex", []byte(`{"entries":[{"key":["/(?=moon/"],"content":"lore"}]}`))
 	require.NoError(t, err)
 	assert.Contains(t, book.Entries[0].Issues, "regex", "invalid imported regex must be blocked")
 }

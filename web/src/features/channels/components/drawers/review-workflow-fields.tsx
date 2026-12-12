@@ -17,12 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -30,6 +31,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { api } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
 
+import { RegexRuleList } from '../regex-rules-editor'
 import {
   nextRowId,
   readConfig,
@@ -291,7 +293,9 @@ export function ReviewWorkflowFields(p: {
   const { t } = useTranslation()
   const cfg = useMemo(() => readConfig(p.value), [p.value])
   const setCfg = (next: Config) => p.change(JSON.stringify(next))
+  const sampleId = useId()
   const [sample, setSample] = useState('')
+  const [beforeRegex, setBeforeRegex] = useState('')
   const [bSample, setBSample] = useState('')
   const [restore, setRestore] = useState(false)
   const [aStatus, setAStatus] = useState(200),
@@ -313,7 +317,11 @@ export function ReviewWorkflowFields(p: {
         (
           await api.post('/api/channel/composite/preview', {
             config: cfg?.rules,
-            draft: { text: sample, status: aStatus },
+            draft: {
+              text: sample,
+              before_regex: beforeRegex || undefined,
+              status: aStatus,
+            },
             review:
               bSample || bStatus !== 200
                 ? { text: bSample, status: bStatus }
@@ -325,7 +333,12 @@ export function ReviewWorkflowFields(p: {
         result: {
           outcome: string
           text: string
-          decision?: { characters: number; reason: string; matches?: boolean[] }
+          decision?: {
+            characters: number
+            reason: string
+            matches?: boolean[]
+            changes?: boolean[]
+          }
           attempts: {
             stage: string
             attempt: number
@@ -334,6 +347,7 @@ export function ReviewWorkflowFields(p: {
           }[]
         }
         material: string
+        candidate?: string
         excerpt?: { before: string; selected: string; after: string }
         reason?: string
       }
@@ -347,6 +361,9 @@ export function ReviewWorkflowFields(p: {
   }
   const rules = cfg?.rules
   if (!cfg || !rules) return <p role='alert'>{t('Invalid configuration')}</p>
+  const activeRules = [...rules.draft_rules, ...rules.material_rules].filter(
+    (rule) => !rule.disabled
+  )
   return (
     <section className='grid gap-5'>
       <p className='text-muted-foreground text-sm'>
@@ -376,8 +393,97 @@ export function ReviewWorkflowFields(p: {
           {t('Shared workflow alias warning')}
         </p>
       )}
+      <section
+        className='grid min-w-0 gap-3 border-t pt-4'
+        aria-label={t('Draft regex rules')}
+      >
+        <h3 className='text-sm font-semibold'>{t('Draft regex rules')}</h3>
+        <RegexRuleList
+          review
+          compact
+          rules={rules.draft_rules}
+          onChange={(draft_rules) => amend({ draft_rules })}
+        />
+      </section>
+      <details open={!!rules.capture_pattern || undefined}>
+        <summary>{t('Review a selected passage')}</summary>
+        <FieldGroup className='gap-3 py-3'>
+          <Field>
+            <FieldLabel htmlFor={`${sampleId}-capture`}>
+              {t('Capture pattern')}
+            </FieldLabel>
+            <Input
+              id={`${sampleId}-capture`}
+              value={rules.capture_pattern}
+              placeholder='(?<=<game>)[\s\S]*?(?=</game>)'
+              onChange={(e) =>
+                amend({
+                  capture_pattern: e.target.value,
+                  ...(!e.target.value && {
+                    replace_capture: false,
+                    capture_group: 0,
+                  }),
+                })
+              }
+            />
+            <p className='text-muted-foreground text-xs'>
+              {t('Review capture syntax')}
+            </p>
+          </Field>
+          {rules.capture_pattern && (
+            <>
+              <Label>
+                {t('Capture group')}
+                <Input
+                  type='number'
+                  min={0}
+                  value={rules.capture_group}
+                  onChange={(e) =>
+                    amend({ capture_group: Number(e.target.value) })
+                  }
+                />
+              </Label>
+              <Label>
+                <Switch
+                  checked={rules.replace_capture}
+                  onCheckedChange={(v) => amend({ replace_capture: v })}
+                />
+                {t('Replace only the captured passage')}
+              </Label>
+            </>
+          )}
+        </FieldGroup>
+      </details>
+      <Field>
+        <FieldLabel htmlFor={`${sampleId}-wrapper`}>
+          {t('Draft wrapper')}
+        </FieldLabel>
+        <Textarea
+          id={`${sampleId}-wrapper`}
+          value={rules.template}
+          placeholder={t('Default review template')}
+          onChange={(e) => amend({ template: e.target.value })}
+        />
+      </Field>
+      <section
+        className='grid min-w-0 gap-3'
+        aria-label={t('Review message regex rules')}
+      >
+        <h3 className='text-sm font-semibold'>
+          {t('Review message regex rules')}
+        </h3>
+        <RegexRuleList
+          review
+          compact
+          rules={rules.material_rules}
+          onChange={(material_rules) => amend({ material_rules })}
+        />
+      </section>
       <div className='grid gap-2 border-t pt-4'>
         <Label>{t('When to review')}</Label>
+        <p className='text-muted-foreground text-sm'>
+          {t('Review condition input')}
+        </p>
         <Choices
           label={t('When to review')}
           value={rules.trigger_mode}
@@ -447,57 +553,6 @@ export function ReviewWorkflowFields(p: {
         )}
       </div>
       <details>
-        <summary>{t('Review a selected passage')}</summary>
-        <div className='grid gap-2 py-2'>
-          <Label>
-            {t('Capture pattern')}
-            <Input
-              value={rules.capture_pattern}
-              placeholder='(?s)<game>(.*?)</game>'
-              onChange={(e) =>
-                amend({
-                  capture_pattern: e.target.value,
-                  ...(!e.target.value && {
-                    replace_capture: false,
-                    capture_group: 0,
-                  }),
-                })
-              }
-            />
-          </Label>
-          {rules.capture_pattern && (
-            <>
-              <Label>
-                {t('Capture group')}
-                <Input
-                  type='number'
-                  min={0}
-                  value={rules.capture_group}
-                  onChange={(e) =>
-                    amend({ capture_group: Number(e.target.value) })
-                  }
-                />
-              </Label>
-              <Label>
-                <Switch
-                  checked={rules.replace_capture}
-                  onCheckedChange={(v) => amend({ replace_capture: v })}
-                />
-                {t('Replace only the captured passage')}
-              </Label>
-            </>
-          )}
-          <Label>
-            {t('Draft wrapper')}
-            <Textarea
-              value={rules.template}
-              placeholder='{{draft}}'
-              onChange={(e) => amend({ template: e.target.value })}
-            />
-          </Label>
-        </div>
-      </details>
-      <details>
         <summary>{t('Failure handling')}</summary>
         <div className='grid gap-3 py-2'>
           <RetryFields
@@ -557,26 +612,48 @@ export function ReviewWorkflowFields(p: {
       </p>
       <details>
         <summary>{t('Try rules without calling a model')}</summary>
-        <Label>
-          {t('Final text from draft channel')}
-          <Textarea
-            value={sample}
-            onChange={(e) => {
-              setSample(e.target.value)
-              preview.reset()
-            }}
-          />
-        </Label>
-        <Label>
-          {t('Sample review reply')}
-          <Textarea
-            value={bSample}
-            onChange={(e) => {
-              setBSample(e.target.value)
-              preview.reset()
-            }}
-          />
-        </Label>
+        <FieldGroup className='gap-3 py-3'>
+          <Field>
+            <FieldLabel htmlFor={`${sampleId}-final`}>
+              {t('Final text from draft channel')}
+            </FieldLabel>
+            <Textarea
+              id={`${sampleId}-final`}
+              value={sample}
+              onChange={(e) => {
+                setSample(e.target.value)
+                preview.reset()
+              }}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${sampleId}-source`}>
+              {t('Draft before receive rules (optional)')}
+            </FieldLabel>
+            <Textarea
+              id={`${sampleId}-source`}
+              placeholder={t('Leave blank to use the same draft for both.')}
+              value={beforeRegex}
+              onChange={(e) => {
+                setBeforeRegex(e.target.value)
+                preview.reset()
+              }}
+            />
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${sampleId}-review`}>
+              {t('Sample review reply')}
+            </FieldLabel>
+            <Textarea
+              id={`${sampleId}-review`}
+              value={bSample}
+              onChange={(e) => {
+                setBSample(e.target.value)
+                preview.reset()
+              }}
+            />
+          </Field>
+        </FieldGroup>
         <div className='grid gap-3 sm:grid-cols-2'>
           {(['A', 'B'] as const).map((stage) => (
             <Label key={stage}>
@@ -614,6 +691,12 @@ export function ReviewWorkflowFields(p: {
                 <p>
                   {t(`review_reason_${preview.data.result.decision.reason}`)}
                 </p>
+                {preview.data.result.decision.changes?.map((changed, i) => (
+                  <p key={activeRules[i]?.id ?? i}>
+                    {activeRules[i]?.name || `${t('Regex rule')} ${i + 1}`} ·{' '}
+                    {changed ? t('Changed') : t('Unchanged')}
+                  </p>
+                ))}
                 {t('Character count')}:{' '}
                 {preview.data.result.decision.characters}
                 {preview.data.result.decision.matches?.map((hit, i) => (
@@ -624,7 +707,7 @@ export function ReviewWorkflowFields(p: {
                 ))}
               </div>
             )}
-            {preview.data.excerpt && (
+            {preview.data.excerpt && !!rules.capture_pattern && (
               <pre className='max-h-40 overflow-auto whitespace-pre-wrap'>
                 {preview.data.excerpt.before}
                 <mark>{preview.data.excerpt.selected}</mark>
@@ -637,11 +720,23 @@ export function ReviewWorkflowFields(p: {
                 {t(`review_attempt_${a.outcome}`)} {a.rule}
               </p>
             ))}
-            <pre className='break-words whitespace-pre-wrap'>
-              {preview.data.result.text ||
-                preview.data.material ||
-                preview.data.reason}
-            </pre>
+            {(preview.data.candidate || preview.data.material) && (
+              <>
+                <strong>{t('Review candidate')}</strong>
+                <pre className='max-h-60 overflow-auto break-words whitespace-pre-wrap'>
+                  {preview.data.candidate || preview.data.material}
+                </pre>
+              </>
+            )}
+            {preview.data.result.text && (
+              <>
+                <strong>{t('Final reply')}</strong>
+                <pre className='max-h-60 overflow-auto break-words whitespace-pre-wrap'>
+                  {preview.data.result.text}
+                </pre>
+              </>
+            )}
+            {preview.data.reason && <p role='alert'>{preview.data.reason}</p>}
           </div>
         )}
         {preview.isError && <p role='alert'>{preview.error.message}</p>}

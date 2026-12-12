@@ -74,7 +74,6 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
     value: Record<string, unknown>
     baseline: string
   } | null>(null)
-  const [expandedRules, setExpandedRules] = useState<string[]>([])
   const importInput = useRef<HTMLInputElement>(null)
   const latestValue = useRef(props.value)
   latestValue.current = props.value
@@ -109,14 +108,6 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
   }
   const save = (next: RegexRulesConfig) =>
     props.onChange(JSON.stringify(next, null, 2))
-  const update = (index: number, rule: RegexRule) => {
-    if (config) {
-      save({
-        ...config,
-        rules: config.rules.map((r, i) => (i === index ? rule : r)),
-      })
-    }
-  }
   const executionSettings = (
     <div className='flex min-w-0 flex-col gap-4'>
       {(config || parsed) && (
@@ -271,129 +262,12 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
           {config.rules.length === 0 && (
             <EmptyState title={t('No regex rules')} className='min-h-24' />
           )}
-          {config.rules.map((rule, index) => (
-            <section
-              key={rule.id}
-              className='flex max-w-full min-w-0 flex-col gap-3 rounded-xl border p-4'
-              aria-label={t('Regex rule {{number}}', { number: index + 1 })}
-            >
-              <div className='flex flex-wrap items-center gap-2'>
-                <span className='mr-auto min-w-0 text-sm font-semibold break-all'>
-                  {index + 1}. {rule.name || t('Regex rule')}
-                </span>
-                {rule.source_script_id && (
-                  <Badge variant='outline' title={rule.source_script_id}>
-                    {t('Imported script')}
-                  </Badge>
-                )}
-                {props.compact && (
-                  <Badge variant='secondary'>
-                    {rule.stage === 'receive' ? t('Receive') : t('Send')}
-                  </Badge>
-                )}
-                <Switch
-                  aria-label={t('Enable rule')}
-                  checked={!rule.disabled}
-                  disabled={disabled}
-                  onCheckedChange={(checked) =>
-                    update(index, { ...rule, disabled: !checked })
-                  }
-                />
-                {([-1, 1] as const).map((offset) => (
-                  <Button
-                    key={offset}
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    disabled={
-                      disabled ||
-                      index + offset < 0 ||
-                      index + offset >= config.rules.length
-                    }
-                    onClick={() => {
-                      const rules = [...config.rules]
-                      ;[rules[index], rules[index + offset]] = [
-                        rules[index + offset],
-                        rules[index],
-                      ]
-                      save({ ...config, rules })
-                    }}
-                  >
-                    {offset === -1 ? t('Move rule up') : t('Move rule down')}
-                  </Button>
-                ))}
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  disabled={disabled}
-                  onClick={() =>
-                    save({
-                      ...config,
-                      rules: config.rules.filter((_, i) => i !== index),
-                    })
-                  }
-                >
-                  {t('Remove rule')}
-                </Button>
-              </div>
-              {props.compact ? (
-                <Accordion
-                  value={expandedRules.includes(rule.id) ? ['edit'] : []}
-                  onValueChange={(value) =>
-                    setExpandedRules((current) =>
-                      value.length
-                        ? [...current.filter((id) => id !== rule.id), rule.id]
-                        : current.filter((id) => id !== rule.id)
-                    )
-                  }
-                >
-                  <AccordionItem value='edit'>
-                    <AccordionTrigger>
-                      {t('Edit rule {{number}}', { number: index + 1 })}
-                    </AccordionTrigger>
-                    <AccordionContent>
-                      <RegexRuleFields
-                        rule={rule}
-                        disabled={disabled}
-                        onChange={(next) => update(index, next)}
-                      />
-                    </AccordionContent>
-                  </AccordionItem>
-                </Accordion>
-              ) : (
-                <RegexRuleFields
-                  rule={rule}
-                  disabled={disabled}
-                  onChange={(next) => update(index, next)}
-                />
-              )}
-            </section>
-          ))}
-          <Button
-            type='button'
-            variant='outline'
+          <RegexRuleList
+            rules={config.rules}
+            onChange={(rules) => save({ ...config, rules })}
+            compact={props.compact}
             disabled={disabled}
-            onClick={() => {
-              const ruleId = crypto.randomUUID()
-              setExpandedRules((current) => [...current, ruleId])
-              save({
-                ...config,
-                rules: [
-                  ...config.rules,
-                  {
-                    id: ruleId,
-                    stage: 'receive',
-                    action: 'replace',
-                    pattern: '',
-                    replacement: '',
-                  },
-                ],
-              })
-            }}
-          >
-            {t('Add regex rule')}
-          </Button>
+          />
           <Field>
             <FieldLabel htmlFor={`${id}-import`} className='sr-only'>
               {t('Import SillyTavern regex JSON')}
@@ -590,5 +464,143 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
         </AccordionItem>
       </Accordion>
     </section>
+  )
+}
+
+export function RegexRuleList(props: {
+  rules: RegexRule[]
+  onChange: (rules: RegexRule[]) => void
+  disabled?: boolean
+  compact?: boolean
+  review?: boolean
+}) {
+  const { t } = useTranslation()
+  const disabled = props.disabled
+  const [expandedRules, setExpandedRules] = useState<string[]>([])
+  const update = (index: number, rule: RegexRule) =>
+    props.onChange(props.rules.map((r, i) => (i === index ? rule : r)))
+  return (
+    <>
+      {' '}
+      {props.rules.map((rule, index) => (
+        <section
+          key={rule.id}
+          className='flex max-w-full min-w-0 flex-col gap-3 rounded-xl border p-4'
+          aria-label={t('Regex rule {{number}}', { number: index + 1 })}
+        >
+          <div className='flex flex-wrap items-center gap-2'>
+            <span className='mr-auto min-w-0 text-sm font-semibold break-all'>
+              {index + 1}. {rule.name || t('Regex rule')}
+            </span>
+            {rule.source_script_id && (
+              <Badge variant='outline' title={rule.source_script_id}>
+                {t('Imported script')}
+              </Badge>
+            )}
+            {props.compact && !props.review && (
+              <Badge variant='secondary'>
+                {rule.stage === 'receive' ? t('Receive') : t('Send')}
+              </Badge>
+            )}
+            <Switch
+              aria-label={t('Enable rule')}
+              checked={!rule.disabled}
+              disabled={disabled}
+              onCheckedChange={(checked) =>
+                update(index, { ...rule, disabled: !checked })
+              }
+            />
+            {([-1, 1] as const).map((offset) => (
+              <Button
+                key={offset}
+                type='button'
+                variant='outline'
+                size='sm'
+                disabled={
+                  disabled ||
+                  index + offset < 0 ||
+                  index + offset >= props.rules.length
+                }
+                onClick={() => {
+                  const rules = [...props.rules]
+                  ;[rules[index], rules[index + offset]] = [
+                    rules[index + offset],
+                    rules[index],
+                  ]
+                  props.onChange(rules)
+                }}
+              >
+                {offset === -1 ? t('Move rule up') : t('Move rule down')}
+              </Button>
+            ))}
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              disabled={disabled}
+              onClick={() =>
+                props.onChange(props.rules.filter((_, i) => i !== index))
+              }
+            >
+              {t('Remove rule')}
+            </Button>
+          </div>
+          {props.compact ? (
+            <Accordion
+              value={expandedRules.includes(rule.id) ? ['edit'] : []}
+              onValueChange={(value) =>
+                setExpandedRules((current) =>
+                  value.length
+                    ? [...current.filter((id) => id !== rule.id), rule.id]
+                    : current.filter((id) => id !== rule.id)
+                )
+              }
+            >
+              <AccordionItem value='edit'>
+                <AccordionTrigger>
+                  {t('Edit rule {{number}}', { number: index + 1 })}
+                </AccordionTrigger>
+                <AccordionContent>
+                  <RegexRuleFields
+                    review={props.review}
+                    rule={rule}
+                    disabled={disabled}
+                    onChange={(next) => update(index, next)}
+                  />
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+          ) : (
+            <RegexRuleFields
+              review={props.review}
+              rule={rule}
+              disabled={disabled}
+              onChange={(next) => update(index, next)}
+            />
+          )}
+        </section>
+      ))}
+      <Button
+        type='button'
+        variant='outline'
+        disabled={disabled || (props.review && props.rules.length >= 16)}
+        onClick={() => {
+          const ruleId = crypto.randomUUID()
+          setExpandedRules((current) => [...current, ruleId])
+          props.onChange([
+            ...props.rules,
+            {
+              id: ruleId,
+              stage: 'receive',
+              action: 'replace',
+              pattern: '',
+              replacement: '',
+            },
+          ])
+        }}
+      >
+        {t('Add regex rule')}
+      </Button>
+    </>
   )
 }

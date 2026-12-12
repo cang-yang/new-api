@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -388,19 +387,21 @@ func TestAdvancedCustomMatchPathForModelRegexRules(t *testing.T) {
 }
 
 func TestAdvancedCustomRouteModelRegexRulesAreCachedCompiled(t *testing.T) {
+	require.True(t, matchAdvancedCustomRouteModelRule(`re:(?<=^studio-)model(?!-test)`, "studio-model"))
+	require.False(t, matchAdvancedCustomRouteModelRule(`re:(?<=^studio-)model(?!-test)`, "studio-model-test"))
 	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-model"))
 
 	cached, ok := advancedCustomModelRegexCache.Load("^cache-probe-")
 	require.True(t, ok)
 	require.NotNil(t, cached)
-	_, isRegexp := cached.(*regexp.Regexp)
+	_, isRegexp := cached.(*UserRegex)
 	require.True(t, isRegexp)
 
 	// Invalid patterns never match and are cached as nil so they are not recompiled.
 	require.False(t, matchAdvancedCustomRouteModelRule("re:(", "anything"))
 	cached, ok = advancedCustomModelRegexCache.Load("(")
 	require.True(t, ok)
-	re, _ := cached.(*regexp.Regexp)
+	re, _ := cached.(*UserRegex)
 	require.Nil(t, re)
 
 	// Cached entries keep matching correctly on subsequent calls.

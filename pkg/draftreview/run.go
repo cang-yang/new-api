@@ -3,10 +3,13 @@ package draftreview
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/pkg/textregex"
 )
 
 type Stage string
@@ -16,12 +19,13 @@ const (
 	Review Stage = "review"
 )
 
-// The stage adapter must make at most one dispatch. Text is decoded after all
-// channel transforms. Opaque marks results (e.g. tool calls) that cannot be edited.
+// Text is the client-ready reply used for retries, merging and fallback.
+// BeforeRegex is the review source; nil means Text is unchanged.
 type Reply struct {
-	Text    string
-	Opaque  bool
-	Refused bool
+	Text        string
+	BeforeRegex *string `json:"-"`
+	Opaque      bool
+	Refused     bool
 }
 type Failure struct {
 	Reason     string // host-defined diagnostic only, never provider text
@@ -48,6 +52,60 @@ type Result struct {
 	Attempts []Attempt `json:"attempts"`
 }
 
+func applyReviewRules(text string, rules []textregex.Rule, d *Decision, deadline time.Time) (string, error) {
+	for i, rule := range rules {
+		if time.Now().After(deadline) {
+			return "", errors.New("review regex execution limit exceeded")
+		}
+		next, err := rule.Replace(text, TextLimit)
+		if err != nil {
+			return "", fmt.Errorf("review rule %d: %w", i+1, err)
+		}
+		d.Changes = append(d.Changes, next != text)
+		text = next
+	}
+	if len(text) > TextLimit || !utf8.ValidString(text) || strings.TrimSpace(text) == "" {
+		return "", errors.New("empty or oversized review input")
+	}
+	return text, nil
+}
+
+func (p *Plan) prepareReview(a Reply) (Decision, error) {
+	source := a.Text
+	if a.BeforeRegex != nil {
+		source = *a.BeforeRegex
+	}
+	if len(source) > TextLimit || !utf8.ValidString(source) || strings.TrimSpace(source) == "" {
+		return Decision{Reason: "review_source_unavailable"}, errors.New("could not read the original draft")
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	d := Decision{}
+	source, err := applyReviewRules(source, p.draftRules, &d, deadline)
+	if err != nil {
+		d.Reason = "review_regex_failed"
+		return d, err
+	}
+	selection := p.selectPassage(source)
+	d.Start, d.End, d.Source = selection.Start, selection.End, source
+	if selection.Reason != "" {
+		d.Reason = selection.Reason
+		if selection.Reason == "review_regex_failed" {
+			return d, errors.New("review capture failed")
+		}
+		return d, nil
+	}
+	material := strings.Replace(p.template, "{{draft}}", source[d.Start:d.End], 1)
+	material, err = applyReviewRules(material, p.materialRules, &d, deadline)
+	if err != nil {
+		d.Reason = "review_regex_failed"
+		return d, err
+	}
+	decision, err := p.evaluateCandidate(material)
+	decision.Start, decision.End = d.Start, d.End
+	decision.Source, decision.Candidate, decision.Changes = source, material, d.Changes
+	return decision, err
+}
+
 func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 	result := Result{Outcome: "failed"}
 	a, f := p.runStage(ctx, Draft, "", p.a, send, &result)
@@ -59,22 +117,34 @@ func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 		result.Text = a.Text
 		return result, nil
 	}
-	d, err := p.Decide(a.Text)
-	if err != nil {
+	d, err := p.prepareReview(a)
+	result.Decision = &d
+	if err != nil && p.strict {
 		return result, err
 	}
-	result.Decision = &d
 	if !d.Review {
 		result.Outcome = "skipped"
 		result.Text = a.Text
 		return result, nil
 	}
-	part := a.Text
-	if p.partial {
-		part = part[d.Start:d.End]
+	// Only the merge target belongs to the client-ready copy. Never apply
+	// review-source offsets to a different string.
+	target := d
+	if p.partial && d.Source != a.Text {
+		target = p.selectPassage(a.Text)
+		if target.Reason == "missing_capture" && strings.TrimSpace(a.Text) == strings.TrimSpace(d.Source[d.Start:d.End]) {
+			target = Decision{End: len(a.Text)}
+		}
+		if target.Reason != "" {
+			d.Review, d.Reason = false, "review_source_unavailable"
+			if p.strict {
+				return result, errors.New("could not locate the replacement in the client draft")
+			}
+			result.Outcome, result.Text = "skipped", a.Text
+			return result, nil
+		}
 	}
-	material := strings.Replace(p.template, "{{draft}}", part, 1)
-	b, f := p.runStage(ctx, Review, material, p.b, send, &result)
+	b, f := p.runStage(ctx, Review, d.Candidate, p.b, send, &result)
 	if f != nil {
 		if e := ctx.Err(); e != nil {
 			return result, e
@@ -88,7 +158,7 @@ func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 	}
 	result.Text = b.Text
 	if p.partial {
-		if len(a.Text)-(d.End-d.Start)+len(b.Text) > TextLimit {
+		if len(a.Text)-(target.End-target.Start)+len(b.Text) > TextLimit {
 			if p.strict {
 				return result, errors.New("merged draft exceeds limit")
 			}
@@ -96,7 +166,7 @@ func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 			result.Text = a.Text
 			return result, nil
 		}
-		result.Text = a.Text[:d.Start] + b.Text + a.Text[d.End:]
+		result.Text = a.Text[:target.Start] + b.Text + a.Text[target.End:]
 	}
 	result.Outcome = "reviewed"
 	return result, nil
@@ -122,7 +192,12 @@ func (p *Plan) runStage(ctx context.Context, s Stage, material string, cfg retry
 				f = &Failure{Cause: errors.New("invalid final text"), Reason: "invalid_text"}
 			case !r.Opaque:
 				for _, rule := range cfg.rules {
-					if rule.match.matches(r.Text, 0) {
+					hit, matchErr := rule.match.matches(r.Text, 0)
+					if matchErr != nil {
+						f = &Failure{Cause: matchErr, Reason: "review_regex_failed"}
+						break
+					}
+					if hit {
 						entry.Rule = rule.name
 						if rule.action == "retry" {
 							f = &Failure{Cause: errors.New("final text matched an error rule"), Reason: "content_rule", Retryable: true, Status: 200}

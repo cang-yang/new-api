@@ -3,14 +3,14 @@ package service
 import (
 	"sync"
 
-	"github.com/MoeForge/moego/regexp"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 )
 
 // Chat→Responses upgrade policy is host routing logic (it decides *whether*
 // to convert, reading host settings), so it lives here, not in relayconvert.
 
-var chatResponsesRegexCache sync.Map // map[string]*regexp.Regexp
+var chatResponsesRegexCache sync.Map // map[string]*dto.UserRegex
 
 func matchAnyModelPattern(patterns []string, model string) bool {
 	if len(patterns) == 0 || model == "" {
@@ -22,7 +22,7 @@ func matchAnyModelPattern(patterns []string, model string) bool {
 		}
 		re, ok := chatResponsesRegexCache.Load(pattern)
 		if !ok {
-			compiled, err := regexp.Compile(pattern)
+			compiled, err := dto.CompileRawRegex(pattern)
 			if err != nil {
 				// Treat invalid patterns as non-matching to avoid breaking runtime traffic.
 				continue
@@ -30,7 +30,7 @@ func matchAnyModelPattern(patterns []string, model string) bool {
 			re = compiled
 			chatResponsesRegexCache.Store(pattern, re)
 		}
-		if re.(*regexp.Regexp).MatchString(model) {
+		if re.(*dto.UserRegex).Matches(model) {
 			return true
 		}
 	}

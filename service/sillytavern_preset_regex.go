@@ -1,14 +1,12 @@
 package service
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"time"
 
+	"github.com/QuantumNous/new-api/pkg/textregex"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/dlclark/regexp2/v2"
 )
@@ -31,7 +29,6 @@ type presetResponseRegex struct {
 	maxDepth     *int
 }
 
-var presetRegexCapture = regexp.MustCompile(`\$(\d+)|\$<([^>]+)>`)
 var presetRegexMatchMacro = regexp.MustCompile(`(?i)\{\{match\}\}`)
 
 // A strict active source must not be weakened by another source's fallback.
@@ -169,102 +166,5 @@ func compileChannelTextRegex(config *dto.ResponseTextFilter, model, stage string
 }
 
 func (r presetResponseRegex) replace(value string) (string, error) {
-	// Check every append, including individual captures: checking the final
-	// result after ReplaceFunc allows a small response to allocate gigabytes.
-	if len(value) > maxFilteredResponseBytes {
-		return "", errors.New("embedded regex input exceeds size limit")
-	}
-	deadline := time.Now().Add(200 * time.Millisecond)
-	workRemaining := 64 << 20
-	var result strings.Builder
-	previous := 0
-	match, err := r.pattern.FindStringMatch(value)
-	if err == nil && match == nil && r.missingError {
-		return "", errors.New("required text rule did not match")
-	}
-	if err == nil && match == nil && r.extract {
-		if r.missingEmpty {
-			return "", nil
-		}
-		return value, nil
-	}
-	for count := 0; match != nil && err == nil; count++ {
-		if count >= 100000 || time.Now().After(deadline) {
-			return "", errors.New("embedded regex execution limit exceeded")
-		}
-		start, length := match.ByteRange()
-		if !r.extract {
-			if err := appendPresetRegexText(&result, value[previous:start]); err != nil {
-				return "", err
-			}
-		}
-		previous = start + length
-		replacement := r.replaceBy
-		for replacement != "" {
-			workRemaining -= len(replacement)
-			if workRemaining < 0 || time.Now().After(deadline) {
-				return "", errors.New("embedded regex execution limit exceeded")
-			}
-			location := presetRegexCapture.FindStringIndex(replacement)
-			if location == nil {
-				if err := appendPresetRegexText(&result, replacement); err != nil {
-					return "", err
-				}
-				break
-			}
-			if err := appendPresetRegexText(&result, replacement[:location[0]]); err != nil {
-				return "", err
-			}
-			token := replacement[location[0]:location[1]]
-			replacement = replacement[location[1]:]
-			capture := ""
-			var group *regexp2.Group
-			if strings.HasPrefix(token, "$<") {
-				group = match.GroupByName(token[2 : len(token)-1])
-			} else if index, err := strconv.Atoi(token[1:]); err == nil {
-				group = match.GroupByNumber(index)
-			}
-			if group != nil {
-				captureStart, captureLength := group.ByteRange()
-				capture = value[captureStart : captureStart+captureLength]
-			}
-			if r.trimCapture {
-				capture = strings.TrimSpace(capture)
-			}
-			for _, trim := range r.trimStrings {
-				if trim != "" {
-					workRemaining -= len(capture) + len(trim)
-					if workRemaining < 0 || time.Now().After(deadline) {
-						return "", errors.New("embedded regex execution limit exceeded")
-					}
-					capture = strings.ReplaceAll(capture, trim, "")
-				}
-			}
-			if err := appendPresetRegexText(&result, capture); err != nil {
-				return "", err
-			}
-		}
-		if !r.global {
-			break
-		}
-		match, err = r.pattern.FindNextMatch(match)
-	}
-	if err != nil {
-		// regexp2 errors include input text and patterns; never expose those in logs.
-		return "", errors.New("embedded regex matching failed or timed out")
-	}
-	if !r.extract {
-		if err := appendPresetRegexText(&result, value[previous:]); err != nil {
-			return "", err
-		}
-	}
-	return result.String(), nil
-}
-
-func appendPresetRegexText(output *strings.Builder, value string) error {
-	if len(value) > maxFilteredResponseBytes-output.Len() {
-		return errors.New("embedded regex output exceeds size limit")
-	}
-	output.WriteString(value)
-	return nil
+	return (textregex.Rule{Pattern: r.pattern, Global: r.global, ReplaceBy: r.replaceBy, TrimStrings: r.trimStrings, Extract: r.extract, MissingEmpty: r.missingEmpty, MissingError: r.missingError, TrimCapture: r.trimCapture}).Replace(value, maxFilteredResponseBytes)
 }

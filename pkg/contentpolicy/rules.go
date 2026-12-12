@@ -95,7 +95,12 @@ func Compile(c Config) (*Policy, error) {
 			if r.Kind == "regex" {
 				re, err := regexp.Compile(r.Pattern)
 				if err != nil {
-					return nil, fmt.Errorf("%s：%w", r.Name, err)
+					// Preserve literal slashes in existing rules, but let lookarounds
+					// and backreferences use the bounded preset matcher.
+					r.preset, _, err = dto.CompileTextRegex("(?:" + r.Pattern + ")")
+					if err != nil {
+						return nil, fmt.Errorf("%s：%w", r.Name, err)
+					}
 				}
 				r.re = re
 			}
@@ -280,13 +285,15 @@ func (rs Rules) inspect(stage string, body []byte, preview bool, deadline time.T
 			case "field":
 				match = !validField(b, r.Pattern, r.FieldType)
 			case "regex":
-				if !preview {
-					match = r.re.Match(b)
+				if r.re != nil {
+					if !preview {
+						match = r.re.Match(b)
+					} else if loc := r.re.FindIndex(b); loc != nil {
+						start, end, match = loc[0], loc[1], true
+					}
 					break
 				}
-				if loc := r.re.FindIndex(b); loc != nil {
-					start, end, match = loc[0], loc[1], true
-				}
+				fallthrough
 			case "preset_regex":
 				// In addition to the shared preset compiler's per-match timeout,
 				// do not start more expensive searches after the stage budget.

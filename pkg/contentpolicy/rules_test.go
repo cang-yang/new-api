@@ -27,6 +27,11 @@ func TestPresetFindSyntaxAndLegacyIsolation(t *testing.T) {
 	p, err = Compile(Config{Enabled: true, Rules: []Rule{r}})
 	require.NoError(t, err)
 	require.Empty(t, p.Select("m").Match("final", body))
+	r.Pattern = `(?<=状态：)维护`
+	p, err = Compile(Config{Enabled: true, Rules: []Rule{r}})
+	require.NoError(t, err)
+	require.Len(t, p.Select("m").Match("final", body), 1)
+	require.Equal(t, "维护", *p.Select("m").Preview("final", body)[0].Excerpt)
 	r.Kind, r.Pattern = "preset_regex", `/bad/z`
 	_, err = Compile(Config{Rules: []Rule{r}})
 	require.Error(t, err)
@@ -74,6 +79,10 @@ func TestEmptyAnswerAllowsTool(t *testing.T) {
 	}
 	r.Kind = "regex"
 	r.Pattern = "(?<=bad)"
+	p, err = Compile(Config{Enabled: true, Rules: []Rule{r}})
+	require.NoError(t, err)
+	require.Len(t, p.Select("m").Match("final", []byte(`{"choices":[{"message":{"content":"bad"}}]}`)), 1)
+	r.Pattern = "(?<=bad"
 	if _, err := Compile(Config{Rules: []Rule{r}}); err == nil {
 		t.Fatal("accepted invalid regex")
 	}

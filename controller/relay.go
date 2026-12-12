@@ -443,6 +443,8 @@ func deliverChannelAttempt(c *gin.Context, format types.RelayFormat, info *relay
 				c.Set("composite_failure_reason", service.ResponseProcessingFailureStage(err))
 			}
 			apiErr = types.NewError(err, types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+		} else if sink, ok := common.GetContextKeyType[*stageSink](c, draftReviewSourceSink); ok && apiErr == nil {
+			sink.beforeRegex = filter.BeforeReceiveRegex()
 		}
 	}
 	return apiErr, true
@@ -604,13 +606,30 @@ func applySelectedRequestTextRegex(c *gin.Context, request kitdto.Request, model
 			copied.Messages = context.ChatHistory
 			if c.GetBool("draft_review_has_material") {
 				// Explicit history replaces client messages, not our stage-local
-				// review task. Keep it in the input to the send-side rules.
+				// review task. Retain it separately from the filtered history.
 				copied.Messages = append(copied.Messages, chat.Messages[len(chat.Messages)-1])
 			}
 			request = copied
 		}
 	}
+	// The review message was already rewritten and checked by the composite.
+	// Apply B's send rules to history only, preserving the exact tested message.
+	var material *kitdto.Message
+	if chat, ok := request.(*kitdto.GeneralOpenAIRequest); ok && c.GetBool("draft_review_has_material") {
+		n := len(chat.Messages)
+		if n == 0 || chat.Messages[n-1].Role != "user" {
+			return nil, fmt.Errorf("missing review input")
+		}
+		material = &chat.Messages[n-1]
+		history := *chat
+		history.Messages = chat.Messages[: n-1 : n-1]
+		request = &history
+	}
 	compiled, err := service.ApplyRequestTextRegex(settings.ResponseTextFilter, settings.SillyTavernPreset, request, modelName)
+	if err == nil && material != nil {
+		chat := compiled.(*kitdto.GeneralOpenAIRequest)
+		chat.Messages = append(chat.Messages, *material)
+	}
 	if err != nil || compiled == request {
 		return compiled, err
 	}
@@ -700,7 +719,7 @@ func compileSelectedSillyTavernPreset(c *gin.Context, request kitdto.Request, wo
 		}
 	}
 	context.SinglePrivateReply = common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeOpenAI
-	if c.GetBool("draft_review_has_material") && preset != nil && preset.ScriptRuntime != "" {
+	if c.GetBool("draft_review_has_material") && preset != nil {
 		// Scripts can duplicate their latest user input into generated history.
 		// Compile the real conversation, then deliver the review task once as a
 		// fresh user message. Cancellation still returns the complete stage input.

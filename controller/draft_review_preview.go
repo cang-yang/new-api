@@ -15,8 +15,9 @@ import (
 // request logging, billing or model dispatch is needed to test delivery rules.
 func PreviewDraftReview(c *gin.Context) {
 	type sample struct {
-		Text   string `json:"text"`
-		Status int    `json:"status"`
+		Text        string  `json:"text"`
+		BeforeRegex *string `json:"before_regex"`
+		Status      int     `json:"status"`
 	}
 	var q struct {
 		Config draftreview.Config `json:"config"`
@@ -29,7 +30,7 @@ func PreviewDraftReview(c *gin.Context) {
 		return
 	}
 	for _, s := range []*sample{&q.Draft, q.Review} {
-		if s != nil && (len(s.Text) > draftreview.TextLimit || (s.Status != 0 && (s.Status < 200 || s.Status > 599))) {
+		if s != nil && (len(s.Text) > draftreview.TextLimit || s.BeforeRegex != nil && len(*s.BeforeRegex) > draftreview.TextLimit || (s.Status != 0 && (s.Status < 200 || s.Status > 599))) {
 			c.JSON(400, gin.H{"success": false, "message": "Invalid preview sample"})
 			return
 		}
@@ -54,15 +55,18 @@ func PreviewDraftReview(c *gin.Context) {
 		if s.Status >= 300 {
 			return draftreview.Reply{}, &draftreview.Failure{Cause: errors.New(http.StatusText(s.Status)), Status: s.Status, Retryable: operation_setting.ShouldRetryByStatusCode(s.Status) && !operation_setting.IsAlwaysSkipRetryStatusCode(s.Status)}
 		}
-		return draftreview.Reply{Text: s.Text}, nil
+		return draftreview.Reply{Text: s.Text, BeforeRegex: s.BeforeRegex}, nil
 	})
 	if needsReview {
 		r.Outcome = "awaiting_review"
 		r.Attempts = r.Attempts[:len(r.Attempts)-1]
 	}
 	data := gin.H{"result": r, "material": material}
-	if d := r.Decision; d != nil && d.End > d.Start && (d.Reason == "review" || d.Reason == "conditions_not_met") {
-		data["excerpt"] = gin.H{"before": q.Draft.Text[:d.Start], "selected": q.Draft.Text[d.Start:d.End], "after": q.Draft.Text[d.End:]}
+	if d := r.Decision; d != nil {
+		data["candidate"] = d.Candidate
+		if d.End > d.Start && d.End <= len(d.Source) && (d.Reason == "review" || d.Reason == "conditions_not_met") {
+			data["excerpt"] = gin.H{"before": d.Source[:d.Start], "selected": d.Source[d.Start:d.End], "after": d.Source[d.End:]}
+		}
 	}
 	if runErr != nil && !needsReview {
 		data["reason"] = runErr.Error()

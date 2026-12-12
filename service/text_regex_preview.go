@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -58,13 +57,22 @@ func PreviewTextRegex(config *dto.ResponseTextFilter, preset *dto.SillyTavernPre
 		return result, nil
 	}
 	if stage == "receive" && config != nil && config.Mode != "rules" {
-		match := regexp.MustCompile(config.Pattern).FindStringSubmatch(result.Output)
+		pattern, err := dto.CompileUserRegex(config.Pattern, false)
+		if err != nil {
+			return nil, err
+		}
+		match, found, err := pattern.Extract(result.Output)
+		if err != nil {
+			return fail(err)
+		}
 		before := result.Output
-		if len(match) >= 2 {
-			result.Output = match[1]
+		if found {
+			result.Output = match
 			if config.TrimCapture {
 				result.Output = strings.TrimSpace(result.Output)
 			}
+		} else if config.MissingMatch == "error" {
+			return fail(fmt.Errorf("required reply extraction did not match"))
 		} else if config.MissingMatch == "empty" {
 			result.Output = ""
 		}

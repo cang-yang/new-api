@@ -11,13 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/MoeForge/moego/regexp"
 	common2 "github.com/QuantumNous/new-api/common"
 	appconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -100,25 +100,25 @@ var passthroughSkipHeaderNamesLower = map[string]struct{}{
 	"sec-websocket-extensions": {},
 }
 
-var headerPassthroughRegexCache sync.Map // map[string]*regexp.Regexp
+var headerPassthroughRegexCache sync.Map // map[string]*dto.UserRegex
 
-func getHeaderPassthroughRegex(pattern string) (*regexp.Regexp, error) {
+func getHeaderPassthroughRegex(pattern string) (*dto.UserRegex, error) {
 	pattern = strings.TrimSpace(pattern)
 	if pattern == "" {
 		return nil, errors.New("empty regex pattern")
 	}
 	if v, ok := headerPassthroughRegexCache.Load(pattern); ok {
-		if re, ok := v.(*regexp.Regexp); ok {
+		if re, ok := v.(*dto.UserRegex); ok {
 			return re, nil
 		}
 		headerPassthroughRegexCache.Delete(pattern)
 	}
-	compiled, err := regexp.Compile(pattern)
+	compiled, err := dto.CompileRawRegex(pattern)
 	if err != nil {
 		return nil, err
 	}
 	actual, _ := headerPassthroughRegexCache.LoadOrStore(pattern, compiled)
-	if re, ok := actual.(*regexp.Regexp); ok {
+	if re, ok := actual.(*dto.UserRegex); ok {
 		return re, nil
 	}
 	return compiled, nil
@@ -205,7 +205,7 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 	hasClientRequest := !info.IsChannelTest && c != nil && c.Request != nil
 
 	passAll := false
-	var passthroughRegex []*regexp.Regexp
+	var passthroughRegex []*dto.UserRegex
 	if hasClientRequest {
 		for k := range headerOverrideSource {
 			key := strings.TrimSpace(strings.ToLower(k))
@@ -246,7 +246,11 @@ func processHeaderOverride(info *common.RelayInfo, c *gin.Context) (map[string]s
 			if !passAll {
 				matched := false
 				for _, re := range passthroughRegex {
-					if re.MatchString(name) {
+					ok, matchErr := re.MatchString(name)
+					if matchErr != nil {
+						return nil, types.NewError(matchErr, types.ErrorCodeChannelHeaderOverrideInvalid)
+					}
+					if ok {
 						matched = true
 						break
 					}

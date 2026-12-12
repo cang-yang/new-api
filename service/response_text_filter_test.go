@@ -225,6 +225,21 @@ func TestResponseTextFilterPreservesProtocolMetadata(t *testing.T) {
 	}
 }
 
+func TestRegexExtractionLookbehindPreviewAndDeliveryAgree(t *testing.T) {
+	config := &dto.ResponseTextFilter{Mode: "regex_extract", Pattern: `(?<=<game>)[\s\S]*?(?=</game>)`}
+	preview, err := PreviewTextRegex(config, nil, "model", "receive", "assistant", 0, "前<game>你好\n世界</game>后")
+	require.NoError(t, err)
+	require.Equal(t, "你好\n世界", preview.Output)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	w := BeginResponseTextFilter(c, config, "model")
+	require.NotNil(t, w)
+	_, err = w.WriteString(`{"choices":[{"index":0,"message":{"role":"assistant","content":"前<game>你好\n世界</game>后"},"finish_reason":"stop"}]}`)
+	require.NoError(t, err)
+	require.NoError(t, w.Finish(c, true))
+	require.JSONEq(t, `{"choices":[{"index":0,"message":{"role":"assistant","content":"你好\n世界"},"finish_reason":"stop"}]}`, rec.Body.String())
+}
+
 func TestResponseTextFilterSSEAcrossChunks(t *testing.T) {
 	config := &dto.ResponseTextFilter{Mode: "regex_extract", Pattern: `(?s)<主体>\s*(.*?)\s*</主体>`}
 	recorder := httptest.NewRecorder()

@@ -239,7 +239,7 @@ func TestWorldbookFailureHonorsSkipPolicy(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader("{}"))
 	config := &dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{{
 		ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{{
-			ID: "e", Enabled: true, Keys: []string{"/(?=moon)/"}, Content: "lore",
+			ID: "e", Enabled: true, Keys: []string{"/(?=moon/"}, Content: "lore",
 		}},
 	}}}
 	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{

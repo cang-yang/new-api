@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/config"
 )
 
@@ -81,7 +81,7 @@ const thinkingBlacklistRegexPrefix = "re:"
 type thinkingBlacklistCompiled struct {
 	source  string
 	exact   []string
-	regexes []*regexp.Regexp
+	regexes []*dto.UserRegex
 }
 
 var (
@@ -93,7 +93,7 @@ func thinkingBlacklistSourceKey(entries []string) string {
 	return strings.Join(entries, "\x00")
 }
 
-func compiledThinkingBlacklist() ([]string, []*regexp.Regexp) {
+func compiledThinkingBlacklist() ([]string, []*dto.UserRegex) {
 	entries := globalSettings.ThinkingModelBlacklist
 	key := thinkingBlacklistSourceKey(entries)
 
@@ -112,7 +112,7 @@ func compiledThinkingBlacklist() ([]string, []*regexp.Regexp) {
 	}
 
 	exact := make([]string, 0, len(entries))
-	var regexes []*regexp.Regexp
+	var regexes []*dto.UserRegex
 	for _, entry := range entries {
 		entry = strings.TrimSpace(entry)
 		if entry == "" {
@@ -124,7 +124,7 @@ func compiledThinkingBlacklist() ([]string, []*regexp.Regexp) {
 				common.SysError(common.LogText("invalid thinking_model_blacklist regex %q: pattern is empty", entry))
 				continue
 			}
-			re, err := regexp.Compile(pattern)
+			re, err := dto.CompileRawRegex(pattern)
 			if err != nil {
 				common.SysError(common.LogText("invalid thinking_model_blacklist regex %q: %v", entry, err))
 				continue
@@ -153,7 +153,7 @@ func ShouldPreserveThinkingSuffix(modelName string) bool {
 		return true
 	}
 	for _, re := range regexes {
-		if re.MatchString(target) {
+		if re.Matches(target) {
 			return true
 		}
 	}

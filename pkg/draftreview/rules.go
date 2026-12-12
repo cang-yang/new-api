@@ -1,5 +1,5 @@
-// Package draftreview evaluates a channel's final client-visible text, not its
-// upstream JSON envelope. The same compiled plan serves previews and delivery.
+// Package draftreview prepares and evaluates the exact review message once.
+// The same compiled plan serves previews and delivery.
 package draftreview
 
 import (
@@ -9,6 +9,9 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/QuantumNous/new-api/pkg/textregex"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
 const TextLimit = 1 << 20
@@ -35,20 +38,22 @@ type Retry struct {
 }
 
 type Config struct {
-	Pattern           string  `json:"capture_pattern,omitempty"`
-	Group             int     `json:"capture_group,omitempty"`
-	Mode              string  `json:"trigger_mode,omitempty"`
-	Conditions        []Match `json:"conditions,omitempty"`
-	ReplaceCapture    bool    `json:"replace_capture,omitempty"`
-	Template          string  `json:"template,omitempty"`
-	DraftRetry        Retry   `json:"draft_retry"`
-	ReviewRetry       *Retry  `json:"review_retry,omitempty"`
-	FailOnReviewError bool    `json:"fail_on_review_error,omitempty"`
+	Pattern           string              `json:"capture_pattern,omitempty"`
+	Group             int                 `json:"capture_group,omitempty"`
+	Mode              string              `json:"trigger_mode,omitempty"`
+	Conditions        []Match             `json:"conditions,omitempty"`
+	ReplaceCapture    bool                `json:"replace_capture,omitempty"`
+	Template          string              `json:"template,omitempty"`
+	DraftRules        []dto.TextRegexRule `json:"draft_rules,omitempty"`
+	MaterialRules     []dto.TextRegexRule `json:"material_rules,omitempty"`
+	DraftRetry        Retry               `json:"draft_retry"`
+	ReviewRetry       *Retry              `json:"review_retry,omitempty"`
+	FailOnReviewError bool                `json:"fail_on_review_error,omitempty"`
 }
 
 type matcher struct {
 	Match
-	re *regexp.Regexp
+	re *dto.UserRegex
 }
 
 func compileMatcher(m Match, errorRule bool) (matcher, error) {
@@ -59,16 +64,15 @@ func compileMatcher(m Match, errorRule bool) (matcher, error) {
 		}
 		return out, nil
 	}
-	if len(m.Pattern) == 0 || len(m.Pattern) > 2048 {
-		return out, errors.New("pattern must be between 1 and 2048 bytes")
+	if len(m.Pattern) == 0 || len(m.Pattern) > 16<<10 {
+		return out, errors.New("pattern must be between 1 and 16384 bytes")
 	}
-	pattern := regexp.QuoteMeta(m.Pattern)
 	switch m.Type {
 	case "regex":
-		pattern = m.Pattern
-	case "equals":
-		pattern = `\A` + regexp.QuoteMeta(strings.TrimSpace(m.Pattern)) + `\z`
-	case "contains":
+		var err error
+		out.re, err = dto.CompileUserRegex(m.Pattern, m.IgnoreCase)
+		return out, err
+	case "equals", "contains":
 	case "not_contains":
 		if errorRule {
 			return out, errors.New("negative error match is not supported")
@@ -76,34 +80,40 @@ func compileMatcher(m Match, errorRule bool) (matcher, error) {
 	default:
 		return out, errors.New("unsupported match type")
 	}
-	if m.IgnoreCase {
-		pattern = "(?i:" + pattern + ")"
-	}
-	var err error
-	out.re, err = regexp.Compile(pattern)
-	return out, err
+	return out, nil
 }
-func (m matcher) matches(text string, count int) bool {
+func (m matcher) matches(text string, count int) (bool, error) {
 	if m.Type == "length" {
 		switch m.Op {
 		case "gt":
-			return count > m.Value
+			return count > m.Value, nil
 		case "gte":
-			return count >= m.Value
+			return count >= m.Value, nil
 		case "lt":
-			return count < m.Value
+			return count < m.Value, nil
 		default:
-			return count <= m.Value
+			return count <= m.Value, nil
 		}
 	}
+	if m.re != nil {
+		return m.re.MatchString(text)
+	}
+	pattern := m.Pattern
 	if m.Type == "equals" {
-		text = strings.TrimSpace(text)
+		text, pattern = strings.TrimSpace(text), strings.TrimSpace(pattern)
+		if m.IgnoreCase {
+			return strings.EqualFold(text, pattern), nil
+		}
+		return text == pattern, nil
 	}
-	hit := m.re.MatchString(text)
+	if m.IgnoreCase {
+		text, pattern = strings.ToLower(text), strings.ToLower(pattern)
+	}
+	hit := strings.Contains(text, pattern)
 	if m.Type == "not_contains" {
-		return !hit
+		return !hit, nil
 	}
-	return hit
+	return hit, nil
 }
 
 type rule struct {
@@ -151,12 +161,13 @@ func compileRetry(cfg Retry) (retryPlan, error) {
 }
 
 type Plan struct {
-	group                int
-	capture              *regexp.Regexp
-	conditions           []matcher
-	any, partial, strict bool
-	template             string
-	a, b                 retryPlan
+	group                     int
+	capture                   *dto.UserRegex
+	draftRules, materialRules []textregex.Rule
+	conditions                []matcher
+	any, partial, strict      bool
+	template                  string
+	a, b                      retryPlan
 }
 
 func Compile(cfg Config) (*Plan, error) {
@@ -168,14 +179,14 @@ func Compile(cfg Config) (*Plan, error) {
 		return nil, errors.New("template requires one {{draft}} placeholder")
 	}
 	if cfg.Pattern != "" {
-		if len(cfg.Pattern) > 2048 {
-			return nil, errors.New("capture pattern exceeds 2048 bytes")
+		if len(cfg.Pattern) > 16<<10 {
+			return nil, errors.New("capture pattern exceeds 16384 bytes")
 		}
-		re, err := regexp.Compile(cfg.Pattern)
+		re, err := dto.CompileUserRegex(cfg.Pattern, false)
 		if err != nil {
 			return nil, fmt.Errorf("capture pattern: %w", err)
 		}
-		if cfg.Group < 0 || cfg.Group > re.NumSubexp() {
+		if !re.HasGroup(cfg.Group) {
 			return nil, errors.New("capture group does not exist")
 		}
 		p.capture = re
@@ -203,6 +214,14 @@ func Compile(cfg Config) (*Plan, error) {
 		p.conditions = append(p.conditions, m)
 	}
 	var err error
+	p.draftRules, err = compileReviewRules(cfg.DraftRules)
+	if err != nil {
+		return nil, fmt.Errorf("draft rules: %w", err)
+	}
+	p.materialRules, err = compileReviewRules(cfg.MaterialRules)
+	if err != nil {
+		return nil, fmt.Errorf("review message rules: %w", err)
+	}
 	p.a, err = compileRetry(cfg.DraftRetry)
 	if err != nil {
 		return nil, fmt.Errorf("draft retry: %w", err)
@@ -217,6 +236,40 @@ func Compile(cfg Config) (*Plan, error) {
 	return p, nil
 }
 
+var matchMacro = regexp.MustCompile(`(?i)\{\{match\}\}`)
+
+func compileReviewRules(rows []dto.TextRegexRule) ([]textregex.Rule, error) {
+	if len(rows) > 16 {
+		return nil, errors.New("at most 16 rules per step")
+	}
+	compiled := make([]textregex.Rule, 0, len(rows))
+	ids := map[string]bool{}
+	for i, row := range rows {
+		if ids[row.ID] {
+			return nil, fmt.Errorf("rule %d: duplicate ID", i+1)
+		}
+		ids[row.ID] = true
+		if row.Stage == "" {
+			row.Stage = "receive"
+		}
+		if row.Stage != "receive" || len(row.Roles) > 0 || row.MinDepth != nil || row.MaxDepth != nil || row.SourceScriptID != "" || row.SourcePresetID != "" {
+			return nil, fmt.Errorf("rule %d: only review text is available", i+1)
+		}
+		if err := row.Validate(); err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		if row.Disabled {
+			continue
+		}
+		re, global, err := dto.CompileTextRegex(row.Pattern)
+		if err != nil {
+			return nil, fmt.Errorf("rule %d: %w", i+1, err)
+		}
+		compiled = append(compiled, textregex.Rule{Pattern: re, Global: global, ReplaceBy: matchMacro.ReplaceAllLiteralString(row.Replacement, "$0"), Extract: row.Action == "extract", MissingEmpty: row.MissingMatch == "empty", MissingError: row.MissingMatch == "error", TrimCapture: row.TrimCapture, TrimStrings: row.TrimStrings})
+	}
+	return compiled, nil
+}
+
 type Decision struct {
 	Review     bool   `json:"review"`
 	Reason     string `json:"reason"`
@@ -224,42 +277,61 @@ type Decision struct {
 	Matches    []bool `json:"matches,omitempty"`
 	Start      int    `json:"start_byte"`
 	End        int    `json:"end_byte"`
+	Candidate  string `json:"-"`
+	Source     string `json:"-"`
+	Changes    []bool `json:"changes,omitempty"`
 }
 
-func (p *Plan) Decide(text string) (Decision, error) {
+func (p *Plan) selectPassage(text string) Decision {
 	d := Decision{End: len(text)}
-	if len(text) > TextLimit || !utf8.ValidString(text) {
-		return d, errors.New("invalid or oversized draft")
-	}
-	if strings.TrimSpace(text) == "" {
-		return d, errors.New("empty draft")
-	}
 	if p.capture != nil {
-		loc := p.capture.FindAllStringSubmatchIndex(text, 2)
+		loc, err := p.capture.Ranges(text, p.group, 2)
+		if err != nil {
+			d.Reason = "review_regex_failed"
+			return d
+		}
 		switch len(loc) {
 		case 0:
 			d.Reason = "missing_capture"
-			return d, nil
+			return d
 		case 2:
 			d.Reason = "multiple_captures"
-			return d, nil
+			return d
 		}
-		s, e := loc[0][2*p.group], loc[0][2*p.group+1]
+		s, e := loc[0][0], loc[0][1]
 		if s < 0 || strings.TrimSpace(text[s:e]) == "" {
 			d.Reason = "empty_capture"
-			return d, nil
+			return d
 		}
 		d.Start, d.End = s, e
 	}
-	part := text[d.Start:d.End]
-	for _, r := range part {
+	return d
+}
+
+// Decide previews one raw draft using the same sequence as a live review.
+func (p *Plan) Decide(text string) (Decision, error) {
+	return p.prepareReview(Reply{Text: text})
+}
+
+func (p *Plan) evaluateCandidate(text string) (Decision, error) {
+	if len(text) > TextLimit || !utf8.ValidString(text) {
+		return Decision{}, errors.New("invalid or oversized draft")
+	}
+	if strings.TrimSpace(text) == "" {
+		return Decision{}, errors.New("empty draft")
+	}
+	d := Decision{End: len(text)}
+	for _, r := range text {
 		if !unicode.IsSpace(r) {
 			d.Characters++
 		}
 	}
 	d.Review = !p.any
 	for _, m := range p.conditions {
-		hit := m.matches(part, d.Characters)
+		hit, err := m.matches(text, d.Characters)
+		if err != nil {
+			return Decision{Reason: "review_regex_failed"}, err
+		}
 		d.Matches = append(d.Matches, hit)
 		if p.any {
 			d.Review = d.Review || hit

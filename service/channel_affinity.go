@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/ojson"
-	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
@@ -39,7 +38,7 @@ var (
 	channelAffinityUsageCacheStatsOnce  sync.Once
 	channelAffinityUsageCacheStatsCache *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
 
-	channelAffinityRegexCache sync.Map // map[string]*regexp.Regexp
+	channelAffinityRegexCache sync.Map // map[string]*dto.UserRegex
 )
 
 type channelAffinityMeta struct {
@@ -257,14 +256,14 @@ func matchAnyRegexCached(patterns []string, s string) bool {
 		}
 		re, ok := channelAffinityRegexCache.Load(pattern)
 		if !ok {
-			compiled, err := regexp.Compile(pattern)
+			compiled, err := dto.CompileRawRegex(pattern)
 			if err != nil {
 				continue
 			}
 			re = compiled
 			channelAffinityRegexCache.Store(pattern, re)
 		}
-		if re.(*regexp.Regexp).MatchString(s) {
+		if re.(*dto.UserRegex).Matches(s) {
 			return true
 		}
 	}

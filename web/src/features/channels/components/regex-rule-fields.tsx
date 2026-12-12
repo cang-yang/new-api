@@ -44,6 +44,7 @@ export function RegexRuleFields(props: {
   rule: RegexRule
   onChange: (rule: RegexRule) => void
   disabled?: boolean
+  review?: boolean
 }) {
   const { t } = useTranslation()
   const id = useId()
@@ -60,31 +61,33 @@ export function RegexRuleFields(props: {
         />
       </Field>
       <div className='grid gap-3 sm:grid-cols-2'>
-        <Field>
-          <FieldLabel htmlFor={`${id}-stage`}>{t('Direction')}</FieldLabel>
-          <Select
-            disabled={props.disabled}
-            value={rule.stage}
-            onValueChange={(value) =>
-              props.onChange({
-                ...rule,
-                stage: value as RegexRule['stage'],
-              })
-            }
-            items={[
-              { value: 'receive', label: t('Receive') },
-              { value: 'send', label: t('Send') },
-            ]}
-          >
-            <SelectTrigger id={`${id}-stage`} className='w-full'>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='receive'>{t('Receive')}</SelectItem>
-              <SelectItem value='send'>{t('Send')}</SelectItem>
-            </SelectContent>
-          </Select>
-        </Field>
+        {!props.review && (
+          <Field>
+            <FieldLabel htmlFor={`${id}-stage`}>{t('Direction')}</FieldLabel>
+            <Select
+              disabled={props.disabled}
+              value={rule.stage}
+              onValueChange={(value) =>
+                props.onChange({
+                  ...rule,
+                  stage: value as RegexRule['stage'],
+                })
+              }
+              items={[
+                { value: 'receive', label: t('Receive') },
+                { value: 'send', label: t('Send') },
+              ]}
+            >
+              <SelectTrigger id={`${id}-stage`} className='w-full'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='receive'>{t('Receive')}</SelectItem>
+                <SelectItem value='send'>{t('Send')}</SelectItem>
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
         <Field>
           <FieldLabel htmlFor={`${id}-action`}>{t('Action')}</FieldLabel>
           <Select
@@ -151,7 +154,7 @@ export function RegexRuleFields(props: {
           </AccordionTrigger>
           <AccordionContent>
             <FieldGroup className='mt-3 gap-3'>
-              {rule.stage === 'send' && (
+              {!props.review && rule.stage === 'send' && (
                 <Field>
                   <FieldLabel>{t('Message roles')}</FieldLabel>
                   <div className='flex flex-wrap gap-3'>
@@ -187,34 +190,36 @@ export function RegexRuleFields(props: {
                   </div>
                 </Field>
               )}
-              <div className='grid gap-3 sm:grid-cols-2'>
-                {(['min_depth', 'max_depth'] as const).map((key) => (
-                  <Field key={key}>
-                    <FieldLabel htmlFor={`${id}-${key}`}>
-                      {key === 'min_depth'
-                        ? t('Minimum depth')
-                        : t('Maximum depth')}
-                    </FieldLabel>
-                    <Input
-                      id={`${id}-${key}`}
-                      type='number'
-                      min={0}
-                      step={1}
-                      disabled={props.disabled}
-                      value={rule[key] ?? ''}
-                      onChange={(e) =>
-                        props.onChange({
-                          ...rule,
-                          [key]:
-                            e.target.value === ''
-                              ? undefined
-                              : Number(e.target.value),
-                        })
-                      }
-                    />
-                  </Field>
-                ))}
-              </div>
+              {!props.review && (
+                <div className='grid gap-3 sm:grid-cols-2'>
+                  {(['min_depth', 'max_depth'] as const).map((key) => (
+                    <Field key={key}>
+                      <FieldLabel htmlFor={`${id}-${key}`}>
+                        {key === 'min_depth'
+                          ? t('Minimum depth')
+                          : t('Maximum depth')}
+                      </FieldLabel>
+                      <Input
+                        id={`${id}-${key}`}
+                        type='number'
+                        min={0}
+                        step={1}
+                        disabled={props.disabled}
+                        value={rule[key] ?? ''}
+                        onChange={(e) =>
+                          props.onChange({
+                            ...rule,
+                            [key]:
+                              e.target.value === ''
+                                ? undefined
+                                : Number(e.target.value),
+                          })
+                        }
+                      />
+                    </Field>
+                  ))}
+                </div>
+              )}
               <Field>
                 <FieldLabel htmlFor={`${id}-missing`}>
                   {t('When nothing matches')}

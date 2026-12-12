@@ -226,9 +226,8 @@ func (f *ResponseTextFilter) Validate() error {
 		if f.Pattern == "" || len(f.Pattern) > 1024 {
 			return fmt.Errorf("response_text_filter pattern must be 1-1024 bytes")
 		}
-		re, err := regexp.Compile(f.Pattern)
-		if err != nil || re.NumSubexp() < 1 {
-			return fmt.Errorf("response_text_filter pattern requires a valid capture group")
+		if _, err := CompileUserRegex(f.Pattern, false); err != nil {
+			return fmt.Errorf("response_text_filter: %w", err)
 		}
 	default:
 		return fmt.Errorf("response_text_filter mode must be tag_extract or regex_extract")
@@ -505,14 +504,14 @@ func matchAdvancedCustomRouteModel(models []string, model string) bool {
 // matching runs on the request hot path (distributor affinity, ability filtering,
 // channel cache filtering, adaptor resolve), so patterns must not be recompiled per
 // request. Invalid patterns are cached as nil to avoid recompiling them as well.
-var advancedCustomModelRegexCache sync.Map // pattern string -> *regexp.Regexp (nil when invalid)
+var advancedCustomModelRegexCache sync.Map // pattern string -> *UserRegex (nil when invalid)
 
-func compileAdvancedCustomModelRegex(pattern string) *regexp.Regexp {
+func compileAdvancedCustomModelRegex(pattern string) *UserRegex {
 	if cached, ok := advancedCustomModelRegexCache.Load(pattern); ok {
-		re, _ := cached.(*regexp.Regexp)
+		re, _ := cached.(*UserRegex)
 		return re
 	}
-	re, err := regexp.Compile(pattern)
+	re, err := CompileRawRegex(pattern)
 	if err != nil {
 		re = nil
 	}
@@ -529,7 +528,7 @@ func matchAdvancedCustomRouteModelRule(rule string, model string) bool {
 		return false
 	}
 	re := compileAdvancedCustomModelRegex(pattern)
-	return re != nil && re.MatchString(model)
+	return re != nil && re.Matches(model)
 }
 
 func matchAdvancedCustomIncomingPath(configuredPath string, requestPath string) bool {
@@ -717,7 +716,7 @@ func validateAdvancedCustomRouteModelRule(index int, incomingPath string, model 
 	if pattern == "" {
 		return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is empty for incoming_path %s: %s", index, incomingPath, model)
 	}
-	if _, err := regexp.Compile(pattern); err != nil {
+	if _, err := CompileRawRegex(pattern); err != nil {
 		return fmt.Errorf("advanced_custom.advanced_routes[%d].models regex is invalid for incoming_path %s: %s", index, incomingPath, model)
 	}
 	return nil

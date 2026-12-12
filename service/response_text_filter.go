@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -57,7 +56,7 @@ type ResponseTextFilterWriter struct {
 	skipOutput       bool
 	skipChoices      map[string]bool
 	config           dto.ResponseTextFilter
-	pattern          *regexp.Regexp
+	pattern          *dto.UserRegex
 	regexes          []presetResponseRegex
 	hasFilter        bool
 	toolText         *dto.SillyTavernToolText
@@ -276,7 +275,11 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 		w.config = *config
 	}
 	if hasFilter && setupErr == nil {
-		w.pattern = regexp.MustCompile(config.Pattern)
+		var err error
+		w.pattern, err = dto.CompileUserRegex(config.Pattern, false)
+		if err != nil {
+			w.transformErr = newResponseStageError(FailureStageRegex, err)
+		}
 	}
 	c.Writer = w
 	return w
@@ -528,6 +531,16 @@ func (w *ResponseTextFilterWriter) Finish(c *gin.Context, success bool) error {
 	return err
 }
 
+// BeforeReceiveRegex returns the unwrapped response after output scripts and
+// before receive rules. Only read it after Finish succeeds, for draft review.
+// Without receive rules the stage's normal output is already the source.
+func (w *ResponseTextFilterWriter) BeforeReceiveRegex() []byte {
+	if !w.hasFilter && len(w.regexes) == 0 {
+		return nil
+	}
+	return w.checkpoint
+}
+
 // processResponse runs restore, validation and transformation in the fixed
 // order and tags any failure with its pipeline stage.
 func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]byte, error) {
@@ -575,7 +588,6 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 			"body_bytes": len(prepared),
 		})
 	}
-	w.checkpoint = prepared
 	states, err := responseChoices(prepared, stream)
 	if err != nil {
 		return nil, newResponseStageError(FailureStageResponseValidation, err)
@@ -703,7 +715,7 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 	if len(calls) < 2 || len(calls) > 8 {
 		return nil, fail
 	}
-	var accepted []byte
+	var accepted, beforeRegex []byte
 	var metadata presetDataHost
 	for i, call := range calls {
 		if !w.deadline.IsZero() && time.Now().After(w.deadline) {
@@ -727,6 +739,7 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 		}
 		if i == 0 {
 			accepted = result
+			beforeRegex = probe.checkpoint
 			if script.dataHost != nil {
 				metadata = *script.dataHost
 			}
@@ -737,6 +750,9 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 	if w.scriptResponse.dataHost != nil {
 		*w.scriptResponse.dataHost = metadata
 	}
+	// Keep the source paired with the accepted candidate, never the unsplit
+	// upstream tool envelope. Publish it only after all deliveries agree.
+	w.checkpoint = beforeRegex
 	w.recordStage(FailureStageResponseRestore, "completed", nil, map[string]any{"identical_deliveries": len(calls)})
 	return accepted, nil
 }
@@ -813,10 +829,14 @@ func (w *ResponseTextFilterWriter) transform(text string) (string, bool) {
 	}
 	matched := false
 	if w.hasFilter {
-		match := w.pattern.FindStringSubmatch(text)
-		if len(match) >= 2 {
+		match, found, err := w.pattern.Extract(text)
+		if err != nil {
+			w.transformErr = newResponseStageError(FailureStageRegex, err)
+			return original, false
+		}
+		if found {
 			matched = true
-			text = match[1]
+			text = match
 			if w.config.TrimCapture {
 				text = strings.TrimSpace(text)
 			}

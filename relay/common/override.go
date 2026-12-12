@@ -14,6 +14,8 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/pkg/textregex"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	kitreasoning "github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/samber/lo"
@@ -23,18 +25,18 @@ var negativeIndexRegexp = regexp.MustCompile(`\.(-\d+)`)
 
 // Param override rules are re-parsed for every request, so compiled patterns are
 // shared by pattern text instead of being stored on the parsed operations.
-var paramOverrideRegexCache sync.Map // map[string]*regexp.Regexp
+var paramOverrideRegexCache sync.Map // map[string]*dto.UserRegex
 
-func getParamOverrideRegex(pattern string) (*regexp.Regexp, error) {
+func getParamOverrideRegex(pattern string) (*dto.UserRegex, error) {
 	if cached, ok := paramOverrideRegexCache.Load(pattern); ok {
-		return cached.(*regexp.Regexp), nil
+		return cached.(*dto.UserRegex), nil
 	}
-	compiled, err := regexp.Compile(pattern)
+	compiled, err := dto.CompileRawRegex(pattern)
 	if err != nil {
 		return nil, err
 	}
 	actual, _ := paramOverrideRegexCache.LoadOrStore(pattern, compiled)
-	return actual.(*regexp.Regexp), nil
+	return actual.(*dto.UserRegex), nil
 }
 
 const (
@@ -773,7 +775,7 @@ func (condition *ConditionOperation) compareGjsonValues(jsonValue, targetValue o
 		if err != nil {
 			return false, fmt.Errorf("invalid regex pattern: %w", err)
 		}
-		return re.MatchString(jsonValue.String()), nil
+		return re.MatchString(jsonValue.String())
 	case "gt":
 		return compareNumeric(jsonValue, targetValue, "gt")
 	case "gte":
@@ -1943,11 +1945,19 @@ func regexReplaceStringValue(doc *ojson.Doc, path, pattern, replacement string) 
 	if pattern == "" {
 		return fmt.Errorf("regex pattern is required")
 	}
-	re, err := getParamOverrideRegex(pattern)
+	// Keep Go expansion semantics for existing operations, including ${name}.
+	if re, err := regexp.Compile(pattern); err == nil {
+		return doc.Set(path, re.ReplaceAllString(current.String(), replacement))
+	}
+	re, _, err := dto.CompileTextRegex("(?:" + pattern + ")")
 	if err != nil {
 		return err
 	}
-	return doc.Set(path, re.ReplaceAllString(current.String(), replacement))
+	value, err := (textregex.Rule{Pattern: re, Global: true, ReplaceBy: replacement}).Replace(current.String(), 16<<20)
+	if err != nil {
+		return err
+	}
+	return doc.Set(path, value)
 }
 
 type pruneObjectsOptions struct {

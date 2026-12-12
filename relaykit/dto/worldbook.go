@@ -3,7 +3,6 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -187,9 +186,13 @@ func (c *WorldbookConfig) Validate() error {
 	return nil
 }
 
-// CompileWorldbookKey returns nil for plain keys. Slash expressions use RE2;
+// CompileWorldbookKey returns nil for plain keys. Slash expressions use the shared compiler;
 // global matching has no effect on a boolean trigger and is safely ignored.
-func CompileWorldbookKey(key string, caseSensitive bool) (*regexp.Regexp, error) {
+func CompileWorldbookKey(key string, caseSensitive bool) (*UserRegex, error) {
+	return CompileWorldbookPattern(key, caseSensitive, false)
+}
+
+func CompileWorldbookPattern(key string, caseSensitive, wholeWords bool) (*UserRegex, error) {
 	if !strings.HasPrefix(key, "/") {
 		return nil, nil
 	}
@@ -207,16 +210,19 @@ func CompileWorldbookKey(key string, caseSensitive bool) (*regexp.Regexp, error)
 			if !strings.ContainsRune(flags, flag) {
 				flags += string(flag)
 			}
-		case 'g':
+		case 'g', 'u':
 		default:
 			return nil, fmt.Errorf("unsupported worldbook regex flag %q", flag)
 		}
 	}
 	pattern := key[1:end]
+	if wholeWords {
+		pattern = `(?:^|[^\p{L}\p{N}\p{M}_])(?:` + pattern + `)(?:$|[^\p{L}\p{N}\p{M}_])`
+	}
 	if flags != "" {
 		pattern = "(?" + flags + ")" + pattern
 	}
-	expression, err := regexp.Compile(pattern)
+	expression, err := CompileRawRegex(pattern)
 	if err != nil {
 		return nil, fmt.Errorf("invalid worldbook regex: %w", err)
 	}

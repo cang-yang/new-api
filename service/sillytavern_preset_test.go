@@ -667,6 +667,7 @@ func TestRepeatedReviewTransportComparesActualClientDeliveries(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, "edited manuscript", gjson.Get(rec.Body.String(), "choices.0.message.content").String())
+			assert.Equal(t, "private-one<article>edited manuscript</article>", gjson.GetBytes(filter.BeforeReceiveRegex(), "choices.0.message.content").String())
 			assert.Equal(t, "stop", gjson.Get(rec.Body.String(), "choices.0.finish_reason").String())
 			assert.EqualValues(t, 10, gjson.Get(rec.Body.String(), "usage.total_tokens").Int())
 			assert.NotContains(t, rec.Body.String(), "private-")
@@ -865,6 +866,7 @@ func TestPresetProtocolProjectionRunsBeforeReceiveRegex(t *testing.T) {
 	_, err = filter.WriteString(`{"choices":[{"index":0,"message":{"tool_calls":[{"id":"reply-1","type":"function","function":{"name":"game_reply","arguments":"{\"game_content\":\"<game>visible body</game>\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"total_tokens":7}}`)
 	require.NoError(t, err)
 	require.NoError(t, filter.Finish(context, true))
+	assert.Equal(t, "<game>visible body</game>", gjson.GetBytes(filter.BeforeReceiveRegex(), "choices.0.message.content").String())
 	assert.Equal(t, "visible body", gjson.Get(recorder.Body.String(), "choices.0.message.content").String())
 	assert.NotContains(t, recorder.Body.String(), "game_reply")
 	assert.NotContains(t, recorder.Body.String(), "<game>")

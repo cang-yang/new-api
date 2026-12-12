@@ -25,11 +25,14 @@ import (
 
 type jsonRaw = json.RawMessage
 
+const draftReviewSourceSink = "draft_review_source_sink"
+
 // A stage sink never wraps the real HTTP writer, including its flush and
 // hijack paths. The size limit applies before buffering, not after encoding.
 type stageSink struct {
 	h                 http.Header
 	body              bytes.Buffer
+	beforeRegex       []byte
 	status            int
 	written, overflow bool
 }
@@ -119,6 +122,8 @@ func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Chann
 	child.Keys = nil
 	if material != "" {
 		child.Set("draft_review_has_material", true)
+	} else {
+		child.Set(draftReviewSourceSink, sink)
 	}
 	for _, k := range []constant.ContextKey{constant.ContextKeyRequestStartTime, constant.ContextKeyTokenId, constant.ContextKeyTokenGroup, constant.ContextKeyTokenKey, constant.ContextKey("token_name"), constant.ContextKeyTokenUnlimited, constant.ContextKeyUserId, constant.ContextKeyUserName, constant.ContextKeyUserSetting, constant.ContextKeyUserQuota, constant.ContextKeyUserStatus, constant.ContextKeyUserGroup, constant.ContextKeyUsingGroup, constant.ContextKeyLanguage, constant.ContextKeyTokenModelLimitEnabled, constant.ContextKeyTokenModelLimit} {
 		if v, ok := common.GetContextKey(parent, k); ok {
@@ -161,6 +166,22 @@ func (s *preparedDraftStage) response() (draftreview.Reply, error) {
 	if w.overflow || w.status != http.StatusOK || s.ctx.GetBool("composite_forced_stream") || strings.HasPrefix(w.h.Get("Content-Type"), "text/event-stream") {
 		return draftreview.Reply{}, errors.New("stage did not return a complete chat response")
 	}
+	reply, err := decodeStageReply(w.body.Bytes())
+	if err != nil || reply.Opaque || w.beforeRegex == nil || bytes.Equal(w.beforeRegex, w.body.Bytes()) {
+		return reply, err
+	}
+	// Only a single completed assistant text is eligible for the review
+	// template. An unusable source must not invalidate an otherwise valid A.
+	source, sourceErr := decodeStageReply(w.beforeRegex)
+	if sourceErr != nil || source.Opaque {
+		reply.BeforeRegex = new("")
+	} else {
+		reply.BeforeRegex = &source.Text
+	}
+	return reply, nil
+}
+
+func decodeStageReply(body []byte) (draftreview.Reply, error) {
 	var env struct {
 		Error   jsonRaw `json:"error"`
 		Choices []struct {
@@ -173,7 +194,7 @@ func (s *preparedDraftStage) response() (draftreview.Reply, error) {
 			} `json:"message"`
 		} `json:"choices"`
 	}
-	if e := common.Unmarshal(w.body.Bytes(), &env); e != nil || len(env.Choices) == 0 || len(env.Error) > 0 && string(env.Error) != "null" {
+	if e := common.Unmarshal(body, &env); e != nil || len(env.Choices) == 0 || len(env.Error) > 0 && string(env.Error) != "null" {
 		return draftreview.Reply{}, errors.New("invalid stage chat response")
 	}
 	for _, ch := range env.Choices {
