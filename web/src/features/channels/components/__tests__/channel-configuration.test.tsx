@@ -266,6 +266,48 @@ function useWideScreen() {
   } as DOMRect)
 }
 
+test('a composite channel uses the native editor and saves its routing and notes without provider settings', async () => {
+  const user = userEvent.setup()
+  editingChannel.type = 64
+  editingChannel.other = JSON.stringify({
+    version: 1,
+    draft: { channel_id: 7, model: 'draft' },
+    review: { channel_id: 8, model: 'review' },
+    rules: {},
+  })
+  const update = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  expect(screen.queryByText('API Base URL')).not.toBeInTheDocument()
+  await user.click(
+    screen.getByRole('tab', { name: /Draft and review channel/ })
+  )
+  expect(await screen.findByText('When to review')).toBeVisible()
+  expect(screen.queryByText('Worldbook')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('tab', { name: /Routing Strategy/ }))
+  fireEvent.change(screen.getByLabelText('Priority'), {
+    target: { value: '4' },
+  })
+  await user.click(screen.getByRole('tab', { name: /Other Settings/ }))
+  await user.type(screen.getByLabelText('Tag'), 'writing')
+  await user.type(screen.getByLabelText('Remark'), 'Reviewed')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(update).toHaveBeenCalled())
+  const payload = update.mock.calls[0][1]
+  expect(payload).toMatchObject({
+    id: 42,
+    type: 64,
+    tag: 'writing',
+    remark: 'Reviewed',
+    priority: 4,
+    previous_workflow: editingChannel.other,
+  })
+  expect(payload).not.toHaveProperty('setting')
+  expect(payload).not.toHaveProperty('key')
+})
+
 test('changing built-in providers updates server-provided URL placeholders without replacing the draft address', async () => {
   const user = userEvent.setup()
   render(<ConfigurationHarness />)

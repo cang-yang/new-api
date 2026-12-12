@@ -10,6 +10,7 @@
     "Target does not accept {{model}}. Choose a model for this run.": "Канал не поддерживает {{model}}. Выберите модель для этого запуска.",
     "Run once on {{channel}}": "Запустить в {{channel}} один раз",
     "Original key is no longer available": "Исходный ключ или аккаунт недоступен",
+    "workflow_test_no_client_key": "У теста из консоли нет клиентского API-ключа. Можно посмотреть запрос или снова запустить тест канала.",
     "Original key cannot use this group": "Группа недоступна исходному ключу",
     "Target channel does not accept the selected client model": "Канал не принимает выбранную модель",
     "Requests with hosted tools cannot be replayed on another channel": "Запросы с серверными инструментами нельзя повторять в другом канале",

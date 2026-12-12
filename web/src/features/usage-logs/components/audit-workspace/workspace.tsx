@@ -53,13 +53,17 @@ export function AuditWorkspace(props: {
     (s) => s.auth.user?.role === ROLE.SUPER_ADMIN
   )
   const notSent = audit.trace?.client_terminal_kind === 'not_sent'
+  const publicBoundary = notSent || audit.trace?.outcome === 'composite'
   const hasClient =
     audit.client_response_status > 0 ||
     audit.client_response_body_size > 0 ||
     audit.client_response_complete
   const sources = [
     { id: 'result', label: t('Reply') },
-    { id: 'request', label: notSent ? t('Client Request') : t('Sent Request') },
+    {
+      id: 'request',
+      label: publicBoundary ? t('Client Request') : t('Sent Request'),
+    },
     { id: 'execution', label: t('Execution details') },
   ]
   const responseStatus = hasClient
@@ -83,7 +87,7 @@ export function AuditWorkspace(props: {
         incomplete: !audit.client_response_complete,
       }
     : undefined
-  const request: AuditCapture = notSent
+  const request: AuditCapture = publicBoundary
     ? {
         body: audit.original_request?.body ?? '',
         size: audit.original_request?.size,
@@ -239,7 +243,7 @@ export function AuditWorkspace(props: {
             capture={request}
             requestPath={props.requestPath}
             emptyMessage={
-              notSent
+              publicBoundary
                 ? t('The original client request was not captured.')
                 : undefined
             }
@@ -252,6 +256,7 @@ export function AuditWorkspace(props: {
             clientStatus={audit.client_response_status}
             upstreamStatus={audit.response_status}
             upstreamNotSent={notSent}
+            composite={audit.trace?.outcome === 'composite'}
             requestPath={props.requestPath}
           />
         )}

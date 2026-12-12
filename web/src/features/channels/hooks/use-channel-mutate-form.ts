@@ -30,7 +30,11 @@ import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { createChannel, getChannel, updateChannel } from '../api'
-import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
+import {
+  CHANNEL_TYPE_DRAFT_REVIEW,
+  ERROR_MESSAGES,
+  SUCCESS_MESSAGES,
+} from '../constants'
 import {
   transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
@@ -72,6 +76,22 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
     mutationFn: async (
       data: ChannelFormValues
     ): Promise<{ messageKey: string; channelId?: number }> => {
+      // A workflow owns channel identity and routing, never provider credentials.
+      const workflow =
+        data.type === CHANNEL_TYPE_DRAFT_REVIEW
+          ? {
+              type: data.type,
+              name: data.name.trim(),
+              models: data.models,
+              group: data.group.join(','),
+              tag: data.tag?.trim() || '',
+              remark: data.remark || '',
+              test_model: data.test_model || '',
+              priority: data.priority,
+              weight: data.weight,
+              other: data.other,
+            }
+          : null
       if (props.isEditing && props.currentRow) {
         // Re-read instead of trusting the cached channel list. Preserve the
         // local edits if another editor saved since this form was loaded.
@@ -116,22 +136,38 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
               }
             : payload
 
-        const response = await updateChannel(props.currentRow.id, {
-          ...payloadWithKeyMode,
-          ...(canEditSensitive && props.baselineChannel?.adaptation_digest
-            ? { adaptation_digest: props.baselineChannel.adaptation_digest }
-            : {}),
-          ...(canEditSensitive && props.isMultiKeyChannel
-            ? { multi_key_mode: data.multi_key_type }
-            : {}),
-        })
+        const response = await updateChannel(
+          props.currentRow.id,
+          workflow
+            ? {
+                ...workflow,
+                previous_workflow: props.baselineChannel?.other,
+              }
+            : {
+                ...payloadWithKeyMode,
+                ...(canEditSensitive && props.baselineChannel?.adaptation_digest
+                  ? {
+                      adaptation_digest:
+                        props.baselineChannel.adaptation_digest,
+                    }
+                  : {}),
+                ...(canEditSensitive && props.isMultiKeyChannel
+                  ? { multi_key_mode: data.multi_key_type }
+                  : {}),
+              }
+        )
         if (!response.success) {
           throw createServerError(response, t(ERROR_MESSAGES.UPDATE_FAILED))
         }
         return { messageKey: SUCCESS_MESSAGES.UPDATED }
       }
 
-      const payload = transformFormDataToCreatePayload(data)
+      const payload = workflow
+        ? {
+            mode: 'single' as const,
+            channel: { ...workflow, status: data.status },
+          }
+        : transformFormDataToCreatePayload(data)
       const response = await createChannel(payload)
       if (!response.success) {
         throw createServerError(response, t(ERROR_MESSAGES.CREATE_FAILED))

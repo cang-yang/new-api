@@ -477,7 +477,12 @@ export function AuditReplayDialog(props: {
               </Button>
             </p>
           )}
-          {choices.data && (
+          {choices.data?.unavailable_reason && (
+            <p role='status'>
+              {t(readableReason(choices.data.unavailable_reason))}
+            </p>
+          )}
+          {choices.data && !choices.data.unavailable_reason && (
             <FieldGroup>
               <Field>
                 <FieldLabel htmlFor='replay-target'>

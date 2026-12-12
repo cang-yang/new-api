@@ -35,6 +35,7 @@ import type {
 } from '../../lib/channel-configuration'
 
 type ChannelConfigurationProps = {
+  composite?: boolean
   section: ChannelConfigurationSection
   onSectionChange: (section: ChannelConfigurationSection) => void
   statuses: Record<ChannelConfigurationSection, ChannelConfigurationStatus>
@@ -103,8 +104,16 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
   }, [props.section])
   const sections = [
     { id: 'connection', label: t('Connection & Models') },
-    { id: 'routing', label: t('Routing & Mapping') },
-    { id: 'request', label: t('Request & Response') },
+    {
+      id: 'routing',
+      label: props.composite ? t('Routing Strategy') : t('Routing & Mapping'),
+    },
+    {
+      id: 'request',
+      label: props.composite
+        ? t('Draft and review channel')
+        : t('Request & Response'),
+    },
     { id: 'other', label: t('Other Settings') },
   ] as const
 

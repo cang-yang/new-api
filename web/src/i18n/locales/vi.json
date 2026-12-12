@@ -10,6 +10,7 @@
     "Target does not accept {{model}}. Choose a model for this run.": "Kênh không hỗ trợ {{model}}. Chọn mô hình cho lần này.",
     "Run once on {{channel}}": "Phát lại một lần trên {{channel}}",
     "Original key is no longer available": "Khóa hoặc tài khoản gốc không còn khả dụng",
+    "workflow_test_no_client_key": "Lần thử trong bảng điều khiển không dùng khóa API của máy khách. Bạn có thể xem yêu cầu hoặc chạy lại từ mục kiểm tra kênh.",
     "Original key cannot use this group": "Khóa gốc không được dùng nhóm này",
     "Target channel does not accept the selected client model": "Kênh không chấp nhận mô hình đã chọn",
     "Requests with hosted tools cannot be replayed on another channel": "Không thể phát lại công cụ chạy phía máy chủ trên kênh khác",

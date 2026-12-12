@@ -247,6 +247,14 @@ func callAuditReplayHandler(t *testing.T, handler gin.HandlerFunc, requestId, pa
 	return envelope.Data
 }
 
+func TestAuditReplayMissingTraceIsAnUnavailableState(t *testing.T) {
+	setupAuditReplayControllerTest(t)
+	targets := callAuditReplayHandler(t, AuditReplayTargets, "no-such-trace", "")
+	require.Equal(t, "original_client_request_not_captured", targets["unavailable_reason"])
+	require.Empty(t, targets["channels"])
+	require.Empty(t, callAuditReplayHandler(t, AuditReplayHistory, "no-such-trace", "")["runs"])
+}
+
 func TestAuditReplayClientModeClearlyUnavailableWithoutOriginalCapture(t *testing.T) {
 	setupAuditReplayControllerTest(t)
 	trace := &model.AuditTrace{RequestId: "req-no-client", Source: "relay", Status: "succeeded"}

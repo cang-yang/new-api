@@ -146,6 +146,7 @@ import {
   CLAUDE_FIELD_PASSTHROUGH_TYPES,
   CHANNEL_STATUS_LABELS,
   CHANNEL_TYPE_NEW_API,
+  CHANNEL_TYPE_DRAFT_REVIEW,
   CHANNEL_TYPE_OLLAMA,
   CHANNEL_TYPE_OPTIONS,
   CHANNEL_TYPE_TASK_PLUGIN,
@@ -271,6 +272,8 @@ import { ChannelPluginConfigFields } from './channel-plugin-config-fields'
 import { ChannelProviderPicker } from './channel-provider-picker'
 import { ChannelRequestPluginsField } from './channel-request-plugins-field'
 import { PluginCredentialPanel } from './plugin-credential-panel'
+import { workflowReady } from './review-workflow-config'
+import { ReviewWorkflowFields } from './review-workflow-fields'
 import {
   ChannelApiAccessSection,
   ChannelAuthSection,
@@ -790,6 +793,7 @@ export function ChannelMutateDrawer({
   const keyMode = formValues.key_mode
   const currentGroups = formValues.group
   const currentType = formValues.type
+  const composite = currentType === CHANNEL_TYPE_DRAFT_REVIEW
   const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
     currentType
   )
@@ -868,7 +872,7 @@ export function ChannelMutateDrawer({
   }, [applyConnectionInfo, t])
 
   useEffect(() => {
-    if (!open || isEditing || showProviderPicker) {
+    if (!open || isEditing || showProviderPicker || composite) {
       setClipboardConnectionInfo(null)
       return
     }
@@ -891,7 +895,7 @@ export function ChannelMutateDrawer({
     return () => {
       cancelled = true
     }
-  }, [isEditing, open, showProviderPicker])
+  }, [isEditing, open, showProviderPicker, composite])
 
   // Helper computed values
   const isBatchMode =
@@ -1051,6 +1055,9 @@ export function ChannelMutateDrawer({
         )
         if (!plugin) return
         const previousKey = form.getValues('task_plugin_key')
+        if (form.getValues('type') === CHANNEL_TYPE_DRAFT_REVIEW) {
+          form.setValue('other', '', { shouldDirty: true })
+        }
         const previousPlugin = taskPluginOptionsQuery.data?.find(
           (item) => item.key === previousKey
         )
@@ -1096,6 +1103,12 @@ export function ChannelMutateDrawer({
           target.type === CHANNEL_TYPE_TASK_PLUGIN
         ) {
           return
+        }
+        if (
+          target.type === CHANNEL_TYPE_DRAFT_REVIEW ||
+          form.getValues('type') === CHANNEL_TYPE_DRAFT_REVIEW
+        ) {
+          form.setValue('other', '', { shouldDirty: true })
         }
         form.setValue('type', target.type, { shouldDirty: true })
         if (!isEditing && !providerTarget && !form.getValues('name').trim()) {
@@ -1877,6 +1890,19 @@ export function ChannelMutateDrawer({
     async (data: ChannelFormValues) => {
       if (isEditing && !channelData?.data) return
       if (!isEditing && (!providerTarget || !canEditSensitive)) return
+      if (data.type === CHANNEL_TYPE_DRAFT_REVIEW) {
+        if (!workflowReady(data.other ?? '')) {
+          setConfigurationSection('request')
+          toast.error(t('Please fix the highlighted fields before saving'))
+          return
+        }
+        try {
+          await channelMutation.mutateAsync(data)
+        } catch {
+          /* mutation displays the error */
+        }
+        return
+      }
       // Validate key is required when creating
       if (!isEditing && !pluginLogin && !data.key?.trim()) {
         form.setError('key', {
@@ -2571,26 +2597,28 @@ export function ChannelMutateDrawer({
         )}
       />
 
-      <FormField
-        control={form.control}
-        name='auto_ban'
-        render={({ field }) => (
-          <FormItem className='flex items-center justify-between'>
-            <div className='space-y-0.5'>
-              <FormLabel>{t('Auto Ban')}</FormLabel>
-              <FormDescription>
-                {t(FIELD_DESCRIPTIONS.AUTO_BAN)}
-              </FormDescription>
-            </div>
-            <FormControl>
-              <Switch
-                checked={field.value === 1}
-                onCheckedChange={(checked) => field.onChange(checked ? 1 : 0)}
-              />
-            </FormControl>
-          </FormItem>
-        )}
-      />
+      {!composite && (
+        <FormField
+          control={form.control}
+          name='auto_ban'
+          render={({ field }) => (
+            <FormItem className='flex items-center justify-between'>
+              <div className='space-y-0.5'>
+                <FormLabel>{t('Auto Ban')}</FormLabel>
+                <FormDescription>
+                  {t(FIELD_DESCRIPTIONS.AUTO_BAN)}
+                </FormDescription>
+              </div>
+              <FormControl>
+                <Switch
+                  checked={field.value === 1}
+                  onCheckedChange={(checked) => field.onChange(checked ? 1 : 0)}
+                />
+              </FormControl>
+            </FormItem>
+          )}
+        />
+      )}
     </div>
   )
 
@@ -3998,21 +4026,23 @@ export function ChannelMutateDrawer({
                         {t(FIELD_DESCRIPTIONS.MODELS)}
                       </FormDescription>
                     </div>
-                    <Button
-                      type='button'
-                      variant='outline'
-                      size='sm'
-                      onClick={() => setModelConfiguration({})}
-                      disabled={
-                        currentModelsArray.length === 0 &&
-                        !pluginExtensions.some(
-                          (plugin) => plugin.models.length > 0
-                        )
-                      }
-                    >
-                      <Settings className='mr-2 h-4 w-4' aria-hidden='true' />
-                      {t('Configure Models')}
-                    </Button>
+                    {!composite && (
+                      <Button
+                        type='button'
+                        variant='outline'
+                        size='sm'
+                        onClick={() => setModelConfiguration({})}
+                        disabled={
+                          currentModelsArray.length === 0 &&
+                          !pluginExtensions.some(
+                            (plugin) => plugin.models.length > 0
+                          )
+                        }
+                      >
+                        <Settings className='mr-2 h-4 w-4' aria-hidden='true' />
+                        {t('Configure Models')}
+                      </Button>
+                    )}
                   </div>
                   <FormControl>
                     <MultiSelect
@@ -4026,27 +4056,29 @@ export function ChannelMutateDrawer({
                       copyChipOnClick
                     />
                   </FormControl>
-                  <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
-                    <Route className='size-3.5 shrink-0' aria-hidden='true' />
-                    {mappingCount > 0 && (
-                      <span>
-                        {t('{{count}} model(s) redirected', {
-                          count: mappingCount,
-                        })}
-                      </span>
-                    )}
-                    <Button
-                      type='button'
-                      variant='link'
-                      size='sm'
-                      className='h-auto p-0 text-xs'
-                      onClick={() => setConfigurationSection('routing')}
-                    >
-                      {mappingCount > 0
-                        ? t('Edit mapping')
-                        : t('Set up model redirects')}
-                    </Button>
-                  </div>
+                  {!composite && (
+                    <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs'>
+                      <Route className='size-3.5 shrink-0' aria-hidden='true' />
+                      {mappingCount > 0 && (
+                        <span>
+                          {t('{{count}} model(s) redirected', {
+                            count: mappingCount,
+                          })}
+                        </span>
+                      )}
+                      <Button
+                        type='button'
+                        variant='link'
+                        size='sm'
+                        className='h-auto p-0 text-xs'
+                        onClick={() => setConfigurationSection('routing')}
+                      >
+                        {mappingCount > 0
+                          ? t('Edit mapping')
+                          : t('Set up model redirects')}
+                      </Button>
+                    </div>
+                  )}
                   {canBindTaskPlugin &&
                     canHavePluginExtensions &&
                     !showProviderPicker && (
@@ -5617,6 +5649,39 @@ export function ChannelMutateDrawer({
     )
   } else if (isChannelDetailLoading) {
     formContent = <ChannelEditorLoadingState />
+  } else if (composite) {
+    formContent = (
+      <ChannelConfiguration
+        composite
+        section={configurationSection}
+        onSectionChange={setConfigurationSection}
+        statuses={{
+          ...configuration.sections,
+          connection:
+            formValues.name.trim() &&
+            currentModelsArray.length &&
+            formValues.group.length
+              ? 'ready'
+              : 'idle',
+          request: workflowReady(formValues.other ?? '') ? 'ready' : 'idle',
+        }}
+        connection={basicSection}
+        models={modelsSection}
+        quickOptions={null}
+        routing={routingFields}
+        other={notesFields}
+        request={
+          <fieldset disabled={sensitiveLocked}>
+            <ReviewWorkflowFields
+              value={formValues.other ?? ''}
+              change={(v) => form.setValue('other', v, { shouldDirty: true })}
+              groups={formValues.group}
+              models={currentModelsArray}
+            />
+          </fieldset>
+        }
+      />
+    )
   } else {
     formContent = (
       <ChannelConfiguration
@@ -5780,6 +5845,7 @@ export function ChannelMutateDrawer({
                       className='min-w-0 shrink gap-2 sm:max-w-md'
                       disabled={
                         isSubmitting ||
+                        (isEditing && composite) ||
                         (!showProviderPicker &&
                           (!canEditSensitive ||
                             (isEditing && !channelData?.data)))
@@ -5815,7 +5881,7 @@ export function ChannelMutateDrawer({
                     </Button>
                   )}
                 </div>
-                {!isEditing && !showProviderPicker && (
+                {!isEditing && !composite && !showProviderPicker && (
                   <Button
                     type='button'
                     variant='outline'
@@ -5853,6 +5919,7 @@ export function ChannelMutateDrawer({
                   </SheetDescription>
                 </div>
                 {viewportWide &&
+                  !composite &&
                   !showProviderPicker &&
                   !channelError &&
                   !isChannelDetailLoading && (
@@ -5872,19 +5939,6 @@ export function ChannelMutateDrawer({
             </div>
           </SheetHeader>
 
-          {showProviderPicker &&
-            !isEditing &&
-            canEditSensitive && (
-              <div className='px-4 pt-2 sm:px-6'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  onClick={() => setOpen('create-composite')}
-                >
-                  {t('Draft and review channel')}
-                </Button>
-              </div>
-            )}
           {showProviderPicker && (
             <ChannelProviderPicker
               isCreating={!isEditing}
@@ -5914,30 +5968,35 @@ export function ChannelMutateDrawer({
             </Alert>
           )}
 
-          {!isEditing && !showProviderPicker && clipboardConnectionInfo && (
-            <Alert>
-              <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-                <span>{t('Connection info detected in clipboard')}</span>
-                <span className='flex shrink-0 gap-2'>
-                  <Button
-                    type='button'
-                    size='sm'
-                    onClick={() => applyConnectionInfo(clipboardConnectionInfo)}
-                  >
-                    {t('Fill in')}
-                  </Button>
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='sm'
-                    onClick={() => setClipboardConnectionInfo(null)}
-                  >
-                    {t('Ignore')}
-                  </Button>
-                </span>
-              </AlertDescription>
-            </Alert>
-          )}
+          {!isEditing &&
+            !composite &&
+            !showProviderPicker &&
+            clipboardConnectionInfo && (
+              <Alert>
+                <AlertDescription className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
+                  <span>{t('Connection info detected in clipboard')}</span>
+                  <span className='flex shrink-0 gap-2'>
+                    <Button
+                      type='button'
+                      size='sm'
+                      onClick={() =>
+                        applyConnectionInfo(clipboardConnectionInfo)
+                      }
+                    >
+                      {t('Fill in')}
+                    </Button>
+                    <Button
+                      type='button'
+                      variant='ghost'
+                      size='sm'
+                      onClick={() => setClipboardConnectionInfo(null)}
+                    >
+                      {t('Ignore')}
+                    </Button>
+                  </span>
+                </AlertDescription>
+              </Alert>
+            )}
 
           <Form {...form}>
             <form
@@ -5983,7 +6042,7 @@ export function ChannelMutateDrawer({
                 disabled={
                   isSubmitting ||
                   preparingPreset ||
-                  (!isEditing && !canEditSensitive) ||
+                  ((!isEditing || composite) && !canEditSensitive) ||
                   (isEditing && !channelData?.data)
                 }
               >

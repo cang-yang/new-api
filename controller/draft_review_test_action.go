@@ -48,7 +48,16 @@ func TestDraftReview(c *gin.Context) {
 		common.ApiError(c, errors.New("test account group does not have access to this workflow"))
 		return
 	}
-	body, _ := common.Marshal(gin.H{"model": channel.Models, "messages": []gin.H{{"role": "user", "content": q.Text}}})
+	models := channel.GetModels()
+	if len(models) == 0 {
+		common.ApiError(c, errors.New("no public model configured"))
+		return
+	}
+	name := models[0]
+	if channel.TestModel != nil && slices.Contains(models, *channel.TestModel) {
+		name = *channel.TestModel
+	}
+	body, _ := common.Marshal(gin.H{"model": name, "messages": []gin.H{{"role": "user", "content": q.Text}}})
 	rec := httptest.NewRecorder()
 	run, _ := gin.CreateTestContext(rec)
 	run.Request = httptest.NewRequestWithContext(c.Request.Context(), "POST", "/pg/chat/completions", bytes.NewReader(body))
@@ -61,7 +70,7 @@ func TestDraftReview(c *gin.Context) {
 	common.SetContextKey(run, constant.ContextKeyTokenGroup, group)
 	requestID := common.NewRequestId()
 	run.Set(common.RequestIdKey, requestID)
-	if er := middleware.SetupContextForSelectedChannel(run, channel, channel.Models); er != nil {
+	if er := middleware.SetupContextForSelectedChannel(run, channel, name); er != nil {
 		common.ApiError(c, er)
 		return
 	}

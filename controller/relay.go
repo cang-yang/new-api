@@ -172,6 +172,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeDraftReview {
+		service.BeginCompositeBodyAudit(c, relayInfo)
 		chat, ok := request.(*kitdto.GeneralOpenAIRequest)
 		if !ok || relayFormat != types.RelayFormatOpenAI || relayInfo.RelayMode != relayconstant.RelayModeChatCompletions || len(ingressSteps) != 0 {
 			newAPIError = types.NewErrorWithStatusCode(errors.New("this composite channel requires Chat Completions without request plugins"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())

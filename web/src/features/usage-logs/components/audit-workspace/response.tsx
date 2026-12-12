@@ -40,6 +40,7 @@ export function AuditResponse(props: {
   clientStatus: number
   upstreamStatus: number
   upstreamNotSent?: boolean
+  composite?: boolean
   requestPath?: string
 }) {
   const { t } = useTranslation()
@@ -99,7 +100,7 @@ export function AuditResponse(props: {
         <TabsList aria-label={t('Response inspection')} className='min-w-max'>
           <TabsTrigger value='readable'>{t('Readable content')}</TabsTrigger>
           <TabsTrigger value='raw'>{t('Raw data')}</TabsTrigger>
-          {!props.upstreamNotSent && (
+          {!props.upstreamNotSent && !props.composite && (
             <TabsTrigger value='compare'>
               {t('Compare with upstream')}
             </TabsTrigger>

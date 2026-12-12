@@ -29,6 +29,10 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	service.InitHttpClient()
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.Token{}, &model.Log{}, &model.UserSubscription{}))
+	require.NoError(t, db.AutoMigrate(&model.BodyAudit{}, &model.AuditTrace{}, &model.AuditAttempt{}, &model.AuditConfigSnapshot{}, &model.AuditBlob{}, &model.AuditWireSend{}))
+	audit, limit := constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB
+	constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB = true, 1
+	t.Cleanup(func() { constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB = audit, limit })
 	cache, logs, prices := common.MemoryCacheEnabled, common.LogConsumeEnabled, ratio_setting.ModelPrice2JSONString()
 	common.MemoryCacheEnabled, common.LogConsumeEnabled = false, true
 	t.Cleanup(func() {
@@ -38,13 +42,19 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o-mini":0.001}`))
 	u := model.User{Username: "draft-review-user", Group: "default", Status: common.UserStatusEnabled, Quota: 1000000}
 	require.NoError(t, db.Create(&u).Error)
-	token := model.Token{UserId: u.Id, Key: "unit-key", UnlimitedQuota: true, Status: common.TokenStatusEnabled}
+	token := model.Token{UserId: u.Id, Key: "unitkey", UnlimitedQuota: true, Status: common.TokenStatusEnabled, ExpiredTime: -1, ModelLimitsEnabled: true, ModelLimits: "writing-reviewed"}
 	require.NoError(t, db.Create(&token).Error)
 	var counts [2]atomic.Int32
+	var revokeAfterDraft atomic.Bool
 	var refs [2]reviewChannelRef
 	for i, name := range []string{"draft", "review"} {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			n := counts[i].Add(1)
+			if i == 0 && revokeAfterDraft.Swap(false) {
+				if err := db.Model(&token).Update("model_limits", "unrelated").Error; err != nil {
+					t.Error(err)
+				}
+			}
 			w.Header().Set("Content-Type", "application/json")
 			msg := name
 			if i == 1 && n == 1 {
@@ -64,21 +74,41 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, db.Create(parent).Error)
 	require.NoError(t, parent.AddAbilities(db))
 	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"writing-reviewed","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"write"}]}`))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Set(common.RequestIdKey, "parent-test")
-	for k, v := range map[constant.ContextKey]any{constant.ContextKeyUserId: u.Id, constant.ContextKeyUsingGroup: "default", constant.ContextKeyUserGroup: "default", constant.ContextKeyTokenGroup: "default", constant.ContextKeyOriginalModel: parent.Models, constant.ContextKeyUserQuota: u.Quota, constant.ContextKeyTokenId: token.Id, constant.ContextKeyTokenKey: token.Key, constant.ContextKeyTokenUnlimited: true} {
-		common.SetContextKey(c, k, v)
+	router := gin.New()
+	router.POST("/v1/chat/completions", func(c *gin.Context) { c.Set(common.RequestIdKey, common.NewRequestId()) }, middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+		c.Header("X-Test-Trace", c.GetString(common.RequestIdKey))
+		Relay(c, types.RelayFormatOpenAI)
+	})
+	request := func(body string) *http.Request {
+		r := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Authorization", "Bearer sk-"+token.Key)
+		return r
 	}
-	require.Nil(t, middleware.SetupContextForSelectedChannel(c, parent, parent.Models))
-	Relay(c, types.RelayFormatOpenAI)
+	router.ServeHTTP(rec, request(`{"model":"writing-reviewed","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"write"}]}`))
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	require.Contains(t, rec.Body.String(), `"content":"review"`)
 	require.NotContains(t, rec.Body.String(), "maintenance")
 	require.Equal(t, 1, strings.Count(rec.Body.String(), "[DONE]"))
 	require.EqualValues(t, 1, counts[0].Load())
 	require.EqualValues(t, 2, counts[1].Load())
+	trace, err := model.GetAuditTraceByRequestId(rec.Header().Get("X-Test-Trace"))
+	require.NoError(t, err)
+	require.Equal(t, "succeeded", trace.Status)
+	require.Equal(t, token.Id, trace.TokenId)
+	originalBody, err := model.GetAuditBlob(trace.OriginalRequestBlobId)
+	require.NoError(t, err)
+	require.Contains(t, string(originalBody.Body), `"model":"writing-reviewed"`)
+	clientReply, err := model.GetAuditBlob(trace.ClientResponseBlobId)
+	require.NoError(t, err)
+	require.Equal(t, rec.Body.String(), string(clientReply.Body))
+	attempts, err := model.ListAuditAttempts(trace.Id)
+	require.NoError(t, err)
+	require.Len(t, attempts, 3)
+	require.Equal(t, refs[0].ID, attempts[0].ChannelId)
+	require.Equal(t, refs[1].ID, attempts[2].ChannelId)
+	targets := callAuditReplayHandler(t, AuditReplayTargets, trace.RequestId, "")
+	require.EqualValues(t, parent.Id, targets["original_channel_id"])
 	var rows []model.Log
 	require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&rows).Error)
 	require.Len(t, rows, 1)
@@ -90,6 +120,11 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, db.First(&after, u.Id).Error)
 	require.Equal(t, rows[0].Quota, u.Quota-after.Quota)
 	require.Equal(t, 1, after.RequestCount)
+	denied := httptest.NewRecorder()
+	router.ServeHTTP(denied, request(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"write"}]}`))
+	require.Equal(t, http.StatusForbidden, denied.Code)
+	require.EqualValues(t, 1, counts[0].Load())
+	require.EqualValues(t, 2, counts[1].Load())
 	// The saved admin test uses the same workflow, with playground billing
 	// charged to the account rather than to an invented API token.
 	probe := httptest.NewRecorder()
@@ -100,10 +135,45 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	TestDraftReview(pc)
 	require.Contains(t, probe.Body.String(), `"success":true`, probe.Body.String())
 	require.Contains(t, probe.Body.String(), `"outcome":"reviewed"`)
+	var result struct {
+		Data struct {
+			RequestID string `json:"request_id"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(probe.Body.Bytes(), &result))
+	manual, err := model.GetAuditTraceByRequestId(result.Data.RequestID)
+	require.NoError(t, err)
+	require.Positive(t, manual.OriginalRequestBlobId)
+	require.Positive(t, manual.ClientResponseBlobId)
+	require.Zero(t, manual.TokenId)
+	require.Equal(t, "workflow_test_no_client_key", callAuditReplayHandler(t, AuditReplayTargets, manual.RequestId, "")["unavailable_reason"])
+	pinnedReplay := httptest.NewRecorder()
+	router.ServeHTTP(pinnedReplay, service.WithAuditReplayChannel(request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write again"}]}`), parent.Id))
+	require.Equal(t, http.StatusOK, pinnedReplay.Code, pinnedReplay.Body.String())
+	require.Contains(t, pinnedReplay.Body.String(), `"content":"review"`)
+	// Recheck the public alias on B: a concurrent revocation must not
+	// dispatch the review or leak the draft via the soft-failure fallback.
+	revokeAfterDraft.Store(true)
+	before := counts[1].Load()
+	revoked := httptest.NewRecorder()
+	router.ServeHTTP(revoked, request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write"}]}`))
+	require.Equal(t, http.StatusForbidden, revoked.Code, revoked.Body.String())
+	require.Equal(t, before, counts[1].Load())
+	require.NotContains(t, revoked.Body.String(), `"content":"draft"`)
 	// An outdated browser edit must not replace a newer routing definition.
 	original := parent.Other
 	parent.Other = strings.TrimSuffix(original, "}") + `,"edit_revision":"updated"}`
+	tag, remark, testModel := "writing", "editorial", "another-alias"
+	parent.Tag, parent.Remark, parent.TestModel = &tag, &remark, &testModel
+	parent.Models += "," + testModel
+	require.NoError(t, validateReviewChannel(parent))
 	require.NoError(t, parent.UpdateReviewWorkflow(original))
+	saved, err := model.GetChannelById(parent.Id, false)
+	require.NoError(t, err)
+	require.Equal(t, tag, *saved.Tag)
+	require.Equal(t, remark, *saved.Remark)
+	require.Equal(t, testModel, *saved.TestModel)
+	require.True(t, model.IsChannelEnabledForGroupModel("default", testModel, parent.Id))
 	require.ErrorIs(t, parent.UpdateReviewWorkflow(original), model.ErrReviewWorkflowChanged)
 }
 

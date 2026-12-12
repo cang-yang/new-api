@@ -19,7 +19,19 @@ func (ch *Channel) UpdateReviewWorkflow(previous string) error {
 		if current.Type != constant.ChannelTypeDraftReview || current.Other != previous {
 			return ErrReviewWorkflowChanged
 		}
-		q := tx.Model(&current).Where("other = ?", previous).Select("name", "models", "group", "priority", "weight", "other").Updates(ch)
+		fields := []string{"name", "models", "group", "priority", "weight", "other"}
+		if ch.Tag != nil {
+			fields = append(fields, "tag")
+		} else {
+			ch.Tag = current.Tag // old editors omit this field; keep routing tags in sync
+		}
+		if ch.Remark != nil {
+			fields = append(fields, "remark")
+		}
+		if ch.TestModel != nil {
+			fields = append(fields, "test_model")
+		}
+		q := tx.Model(&current).Where("other = ?", previous).Select(fields).Updates(ch)
 		if q.Error != nil {
 			return q.Error
 		}

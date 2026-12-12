@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 var compositeSlots = make(chan struct{}, 16)
@@ -68,8 +69,13 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
 	defer cancel()
 	channelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+	// Normal relays resolve "auto" while pricing. A composite checks child
+	// eligibility before pricing, so use the concrete group from the router.
+	if parent.UsingGroup == "auto" {
+		parent.UsingGroup = common.GetContextKeyString(c, constant.ContextKeyAutoGroup)
+	}
 	ch, err := model.GetChannelById(channelID, false)
-	if err != nil || ch.Type != constant.ChannelTypeDraftReview || ch.Status != common.ChannelStatusEnabled || ch.Models != parent.OriginModelName || !slices.Contains(ch.GetGroups(), parent.UsingGroup) {
+	if err != nil || ch.Type != constant.ChannelTypeDraftReview || ch.Status != common.ChannelStatusEnabled || !slices.Contains(ch.GetModels(), parent.OriginModelName) || !slices.Contains(ch.GetGroups(), parent.UsingGroup) {
 		return fail(errors.New("composite channel unavailable"), 503)
 	}
 	cfg, p, err := readReviewConfig(ch)
@@ -88,7 +94,9 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 		return fail(err, 400)
 	}
 	cc := service.GetChannelConstraints(c)
-	if _, pinned, _ := cc.ResolvedPin(); pinned || service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
+	pin, pinned, _ := cc.ResolvedPin()
+	replayPin := pinned && len(cc.Pins) == 1 && pin.Source == "audit_replay" && pin.ChannelId == channelID && service.AuditReplayChannel(c) == channelID
+	if pinned && !replayPin || service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
 		return fail(errors.New("channel pin or strict session is incompatible with a composite request"), 400)
 	}
 	structured := req.ResponseFormat != nil && (req.ResponseFormat.Type == "json_schema" || req.ResponseFormat.Type == "json_object")
@@ -124,41 +132,50 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 		if s == draftreview.Review {
 			ref = cfg.Review
 		}
-		terminate := func(reason string) (draftreview.Reply, *draftreview.Failure) {
-			return draftreview.Reply{}, &draftreview.Failure{Cause: errors.New(reason), Terminal: true}
+		localFailure := func(reason string, status int, terminal bool) (draftreview.Reply, *draftreview.Failure) {
+			code := types.ErrorCodeInvalidRequest
+			if status == http.StatusServiceUnavailable {
+				code = types.ErrorCodeGetChannelFailed
+			}
+			return draftreview.Reply{}, &draftreview.Failure{Cause: types.NewErrorWithStatusCode(errors.New(reason), code, status, types.ErrOptionWithSkipRetry()), Status: status, Terminal: terminal}
 		}
 		if parent.TokenId > 0 {
 			token, e := model.GetTokenByIds(parent.TokenId, parent.UserId)
-			if e != nil || token.Status != common.TokenStatusEnabled || (token.ExpiredTime > 0 && token.ExpiredTime <= time.Now().Unix()) || token.Key != parent.TokenKey {
-				return terminate("the request token is no longer authorized")
+			if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
+				return localFailure("could not verify the request token", http.StatusServiceUnavailable, true)
 			}
-			if token.ModelLimitsEnabled && (!middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), ref.Model) || !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), parent.OriginModelName)) {
-				return terminate("stage model access was revoked")
+			if e != nil || token.Status != common.TokenStatusEnabled || (token.ExpiredTime != -1 && token.ExpiredTime < time.Now().Unix()) || token.Key != parent.TokenKey {
+				return localFailure("the request token is no longer authorized", http.StatusUnauthorized, true)
+			}
+			// The public alias is the client's authorization boundary. The
+			// administrator, never the caller, selects the fixed A/B models.
+			if token.ModelLimitsEnabled && !middleware.TokenModelLimitAllows(token.GetModelLimitsMap(), parent.OriginModelName) {
+				return localFailure("workflow model access was revoked", http.StatusForbidden, true)
 			}
 		}
 		child, e := model.GetChannelById(ref.ID, true)
 		if e != nil || !reviewChildSupported(child) || child.Status != common.ChannelStatusEnabled || !slices.Contains(child.GetGroups(), parent.UsingGroup) || !model.IsChannelEnabledForGroupModel(parent.UsingGroup, ref.Model, ref.ID) {
-			return draftreview.Reply{}, &draftreview.Failure{Cause: errors.New("stage channel or model unavailable")}
+			return localFailure("stage channel or model unavailable", http.StatusServiceUnavailable, false)
 		}
 		frozen := snapshots[ref.ID]
 		if frozen == nil || frozen.Type != child.Type || frozen.Key != child.Key || frozen.ChannelInfo.IsMultiKey != child.ChannelInfo.IsMultiKey {
-			return draftreview.Reply{}, &draftreview.Failure{Cause: errors.New("stage credentials or provider changed during this request")}
+			return localFailure("stage credentials or provider changed during this request", http.StatusServiceUnavailable, false)
 		}
 		frozen.ChannelInfo = child.ChannelInfo // per-key suspension remains live
 		child = frozen
 		if ok, _ := model.ChannelSatisfiesFilters(child, ref.Model, cc.Filters); !ok {
-			return terminate("stage violates request channel constraints")
+			return localFailure("stage violates request channel constraints", http.StatusForbidden, true)
 		}
 		if c.GetBool(string(constant.ContextKeyTokenModelLimitEnabled)) {
 			limit, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
-			if !middleware.TokenModelLimitAllows(limit, ref.Model) {
-				return terminate("stage model not authorized for this token")
+			if !middleware.TokenModelLimitAllows(limit, parent.OriginModelName) {
+				return localFailure("workflow model not authorized for this token", http.StatusForbidden, true)
 			}
 		}
 		stageRules := model.ActiveContentRules(ref.Model).ForRequest(structured)
 		circuit := service.NewContentCircuit(stageRules, ref.Model, parent.RequestId)
 		if !circuit.Allow(c, ref.ID) {
-			return draftreview.Reply{}, &draftreview.Failure{Cause: errors.New("stage channel is cooling down")}
+			return localFailure("stage channel is cooling down", http.StatusServiceUnavailable, false)
 		}
 		defer circuit.Release(c)
 		stageRules = slices.Clone(stageRules)
@@ -178,6 +195,7 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 		st.info.RequestId = fmt.Sprintf("%s-%d", parent.RequestId, n)
 		st.info.ForcePreConsume = true
 		st.ctx.Set(common.RequestIdKey, st.info.RequestId)
+		service.LinkCompositeBodyAudit(c, st.ctx)
 		st.ctx.Set("composite_stage_log", true)
 		pending[s] = reviewReceipt{st, service.HoldStageSettlement(st.ctx)}
 		if bill := relay.PrepareRequestBilling(st.ctx, st.info); bill != nil {

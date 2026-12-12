@@ -138,6 +138,10 @@ func dispatchPinnedAuditReplay(handler http.Handler, request *http.Request, id i
 // History contains execution receipts, not prepared confirmations or stored credentials.
 func AuditReplayHistory(c *gin.Context) {
 	trace, err := model.GetAuditTraceByRequestId(c.Param("request_id"))
+	if errors.Is(err, gorm.ErrRecordNotFound) && c.Query("run") == "" {
+		common.ApiSuccess(c, gin.H{"runs": []model.AuditReplayGrant{}})
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -169,6 +173,10 @@ func AuditReplayHistory(c *gin.Context) {
 // An attempt must belong to the named trace; never accept an arbitrary blob ID.
 func ReadAuditReplayCapture(c *gin.Context) {
 	trace, err := model.GetAuditTraceByRequestId(c.Param("request_id"))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		common.ApiSuccess(c, nil)
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

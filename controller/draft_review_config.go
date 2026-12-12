@@ -70,8 +70,16 @@ func validateReviewChannel(ch *model.Channel) error {
 	if ch.Key != "" || !empty(ch.BaseURL) || !empty(ch.ModelMapping) || !empty(ch.StatusCodeMapping) || !empty(ch.ParamOverride) || !empty(ch.HeaderOverride) || !empty(ch.Setting) || ch.ChannelInfo.IsMultiKey || (ch.OtherSettings != "" && ch.OtherSettings != "{}") {
 		return errors.New("a composite channel cannot have credentials, provider settings, presets or overrides")
 	}
-	if strings.TrimSpace(ch.Name) == "" || strings.Contains(ch.Models, ",") || len(ch.GetModels()) != 1 || len(ch.Models) > 255 || strings.TrimSpace(ch.Models) != ch.Models || ch.Group == "" {
-		return errors.New("select one public model and a channel group")
+	if strings.TrimSpace(ch.Name) == "" || len(ch.GetModels()) == 0 || ch.Group == "" {
+		return errors.New("select a public model and a channel group")
+	}
+	for _, name := range strings.Split(ch.Models, ",") {
+		if name == "" || len(name) > 255 || strings.TrimSpace(name) != name {
+			return errors.New("invalid public model name")
+		}
+	}
+	if ch.TestModel != nil && *ch.TestModel != "" && !slices.Contains(ch.GetModels(), *ch.TestModel) {
+		return errors.New("test model must be one of the channel models")
 	}
 	for _, ref := range []reviewChannelRef{cfg.Draft, cfg.Review} {
 		child, e := model.GetChannelById(ref.ID, false)

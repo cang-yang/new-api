@@ -123,6 +123,9 @@ func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Chann
 		}
 	}
 	child.Set(common.RequestIdKey, parent.GetString(common.RequestIdKey))
+	if group := common.GetContextKeyString(parent, constant.ContextKeyAutoGroup); common.GetContextKeyString(parent, constant.ContextKeyUsingGroup) == "auto" && group != "" {
+		common.SetContextKey(child, constant.ContextKeyUsingGroup, group)
+	}
 	child.Writer = sink
 	child.Request = parent.Request.Clone(ctx)
 	child.Request.Body = io.NopCloser(bytes.NewReader(body))

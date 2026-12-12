@@ -46,7 +46,9 @@ export function AuditExecution(props: { audit: BodyAudit }) {
   const [part, setPart] = useState('overview')
   const [replayOpen, setReplayOpen] = useState(false)
   const [testOpen, setTestOpen] = useState(false)
-  const multiple = (props.audit.attempts?.length ?? 0) > 1
+  const count = props.audit.attempts?.length ?? 0
+  const multiple =
+    count > 1 || (count === 1 && props.audit.trace?.outcome === 'composite')
   const query = useQuery({
     queryKey: ['body-audit', props.audit.request_id, 'attempt-bodies'],
     queryFn: () => getBodyAudit(props.audit.request_id, true),

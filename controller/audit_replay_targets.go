@@ -14,6 +14,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
+	"gorm.io/gorm"
 )
 
 type replayTarget struct {
@@ -103,7 +104,14 @@ func originalReplayTargets(r *clientReplayResources, onlyID int) ([]replayTarget
 }
 
 func AuditReplayTargets(c *gin.Context) {
+	unavailable := func(reason string) {
+		common.ApiSuccess(c, gin.H{"channels": []replayTarget{}, "original_channel_id": 0, "model": "", "unavailable_reason": reason})
+	}
 	trace, err := model.GetAuditTraceByRequestId(c.Param("request_id"))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		unavailable("original_client_request_not_captured")
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -114,7 +122,7 @@ func AuditReplayTargets(c *gin.Context) {
 		return
 	}
 	if reason != "" {
-		common.ApiErrorMsg(c, reason)
+		unavailable(reason)
 		return
 	}
 	options, err := originalReplayTargets(r, 0)
@@ -123,6 +131,16 @@ func AuditReplayTargets(c *gin.Context) {
 		return
 	}
 	original := 0
+	if trace.Outcome == "composite" {
+		audit, e := model.GetBodyAuditByRequestId(trace.RequestId)
+		if e != nil && !errors.Is(e, gorm.ErrRecordNotFound) {
+			common.ApiError(c, e)
+			return
+		}
+		if e == nil {
+			original = audit.ChannelId
+		}
+	}
 	if trace.FinalAttemptId > 0 && trace.Status == "succeeded" && trace.ClientStatus >= 200 && trace.ClientStatus < 300 {
 		if a, err := model.GetAuditAttemptById(trace.FinalAttemptId); err == nil && a.TraceId == trace.Id {
 			original = a.ChannelId

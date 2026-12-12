@@ -10,6 +10,7 @@
     "Target does not accept {{model}}. Choose a model for this run.": "このチャネルは {{model}} に非対応です。今回使うモデルを選択してください。",
     "Run once on {{channel}}": "{{channel}} で一度再送",
     "Original key is no longer available": "元のキーまたはアカウントは利用できません",
+    "workflow_test_no_client_key": "コンソールのテストにはクライアントの API キーがありません。元のリクエストを確認するか、チャネルテストから再実行してください。",
     "Original key cannot use this group": "元のキーでこのグループは使用できません",
     "Target channel does not accept the selected client model": "チャネルは選択したモデルに非対応です",
     "Requests with hosted tools cannot be replayed on another channel": "サーバー側ツールの要求は別チャネルで再送できません",

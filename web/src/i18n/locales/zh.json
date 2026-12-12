@@ -10,6 +10,7 @@
     "Target does not accept {{model}}. Choose a model for this run.": "该渠道不支持 {{model}}。选择仅本次使用的客户端模型",
     "Run once on {{channel}}": "在 {{channel}} 重放一次",
     "Original key is no longer available": "原 Key 或所属账号当前不可用",
+    "workflow_test_no_client_key": "这是控制台测试，不是通过客户端 Key 发出的请求。可以查看原文；要再运行一次，请使用渠道测试。",
     "Original key cannot use this group": "原 Key 已不能使用这个分组",
     "Target channel does not accept the selected client model": "目标渠道不接受所选客户端模型",
     "Requests with hosted tools cannot be replayed on another channel": "含服务端执行工具的请求不能跨渠道重放",

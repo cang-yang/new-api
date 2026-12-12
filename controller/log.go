@@ -172,7 +172,7 @@ func GetBodyAudit(c *gin.Context) {
 	if traceErr == nil {
 		// A local failure has no provider-bound request. Expose the original
 		// separately so the UI never labels it as bytes sent upstream.
-		if trace.ClientTerminalKind == "not_sent" && len(attempts) == 0 && trace.OriginalRequestBlobId != 0 {
+		if (trace.Outcome == "composite" || trace.ClientTerminalKind == "not_sent" && len(attempts) == 0) && trace.OriginalRequestBlobId != 0 {
 			original, err := model.GetAuditBlob(trace.OriginalRequestBlobId)
 			if err != nil {
 				common.ApiError(c, err)

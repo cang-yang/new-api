@@ -17,7 +17,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG } from '../constants'
-import { CHANNEL_TYPE_DRAFT_REVIEW } from '../constants'
 import { useChannels } from './channels-provider'
 import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
 import { ChannelTestDialog } from './dialogs/channel-test-dialog'
@@ -30,7 +29,6 @@ import { OllamaModelsDialog } from './dialogs/ollama-models-dialog'
 import { TagBatchEditDialog } from './dialogs/tag-batch-edit-dialog'
 import { UpstreamUpdateDialog } from './dialogs/upstream-update-dialog'
 import { ChannelMutateDrawer } from './drawers/channel-mutate-drawer'
-import { ReviewChannelDrawer } from './drawers/review-channel-drawer'
 
 export function ChannelsDialogs() {
   const { open, setOpen, currentRow, upstream } = useChannels()
@@ -53,21 +51,8 @@ export function ChannelsDialogs() {
           />
         )}
       {/* Channel Create/Update Drawer */}
-      {(open === 'create-composite' ||
-        (open === 'update-channel' &&
-          currentRow?.type === CHANNEL_TYPE_DRAFT_REVIEW)) && (
-        <ReviewChannelDrawer
-          key={currentRow?.id ?? 'create'}
-          channel={open === 'update-channel' ? currentRow : null}
-          close={() => setOpen(null)}
-        />
-      )}
       <ChannelMutateDrawer
-        open={
-          open === 'create-channel' ||
-          (open === 'update-channel' &&
-            currentRow?.type !== CHANNEL_TYPE_DRAFT_REVIEW)
-        }
+        open={open === 'create-channel' || open === 'update-channel'}
         onOpenChange={(v) => !v && setOpen(null)}
         currentRow={open === 'update-channel' ? currentRow : null}
       />

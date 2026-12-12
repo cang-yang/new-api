@@ -387,6 +387,9 @@ func loadClientReplayResources(trace *model.AuditTrace) (*clientReplayResources,
 	if err != nil || route.IsAbs() || route.Host != "" || !strings.HasPrefix(route.Path, "/") {
 		return nil, "invalid_original_client_route", nil
 	}
+	if trace.TokenId == 0 && route.Path == "/pg/chat/completions" {
+		return nil, "workflow_test_no_client_key", nil
+	}
 	if !isReplayableAIPath(trace.Method, route.Path) {
 		return nil, "non_ai_or_side_effecting_path", nil
 	}

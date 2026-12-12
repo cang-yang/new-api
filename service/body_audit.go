@@ -86,10 +86,12 @@ type bodyAuditCapture struct {
 	attemptPersistOnce sync.Once
 	clientPersistOnce  sync.Once
 	info               *relaycommon.RelayInfo
+	composite          bool
 }
 
 const bodyAuditClientResponseKey = "body_audit_client_response"
 const bodyAuditCaptureKey = "body_audit_capture"
+const compositeTraceKey = "body_audit_composite_trace"
 
 type bodyAuditClientResponseCapture struct {
 	mu        sync.Mutex
@@ -149,6 +151,33 @@ func BeginBodyAuditClientResponse(c *gin.Context) {
 	}
 	c.Set(bodyAuditClientResponseKey, session)
 	c.Writer = writer
+}
+
+// BeginCompositeBodyAudit records the public boundary. Only its children open
+// upstream transports, so there is deliberately no fictitious parent attempt.
+func BeginCompositeBodyAudit(c *gin.Context, info *relaycommon.RelayInfo) {
+	value, _ := c.Get(bodyAuditClientResponseKey)
+	session, _ := value.(*bodyAuditClientResponseCapture)
+	if session == nil || info.RequestId == "" {
+		return
+	}
+	capture := &bodyAuditCapture{
+		requestId: info.RequestId, userId: info.UserId, channelId: c.GetInt("channel_id"),
+		modelName: info.OriginModelName, request: newLimitedAuditBuffer(0), response: newLimitedAuditBuffer(0), composite: true,
+	}
+	capture.beginClientTrace(c, c.Request, info)
+	session.mu.Lock()
+	session.capture = capture
+	session.mu.Unlock()
+	c.Set(compositeTraceKey, capture.traceId)
+}
+
+// Child contexts isolate all request bodies, writers and credentials. Only
+// the audit correlation ID is shared across this boundary.
+func LinkCompositeBodyAudit(parent, child *gin.Context) {
+	if id := parent.GetInt64(compositeTraceKey); id > 0 {
+		child.Set(compositeTraceKey, id)
+	}
 }
 
 func FinalizeBodyAuditClientResponse(c *gin.Context) {
@@ -397,7 +426,11 @@ func (capture *bodyAuditCapture) beginTrace(c *gin.Context, req *http.Request, i
 	if model.DB == nil || info == nil {
 		return
 	}
-	capture.beginClientTrace(c, req, info)
+	if id := c.GetInt64(compositeTraceKey); id > 0 {
+		capture.traceId = id
+	} else {
+		capture.beginClientTrace(c, req, info)
+	}
 	if capture.traceId == 0 {
 		return
 	}
@@ -796,18 +829,22 @@ func (capture *bodyAuditCapture) persistClientTrace(client *bodyAuditClientRespo
 		}
 		status := "succeeded"
 		terminalKind := "protocol_terminal"
-		if client.status < http.StatusOK || client.status >= http.StatusBadRequest || !client.complete || !capture.complete {
+		if client.status < http.StatusOK || client.status >= http.StatusBadRequest || !client.complete || !capture.composite && !capture.complete {
 			status = "failed"
 			terminalKind = "incomplete"
 		}
-		if capture.attemptId == 0 {
+		if capture.attemptId == 0 && !capture.composite {
 			status, terminalKind = "failed", "not_sent"
 		}
 		if err := model.FinalizeAuditTrace(capture.traceId, capture.attemptId, blob.Id, status, terminalKind); err != nil {
 			logger.LogError(nil, "failed to finalize audit trace: "+err.Error())
 		}
 		if capture.attemptId == 0 {
-			if err := model.UpdateAuditTraceResult(capture.traceId, client.status, "local_error"); err != nil {
+			origin := "local_error"
+			if capture.composite {
+				origin = "composite"
+			}
+			if err := model.UpdateAuditTraceResult(capture.traceId, client.status, origin); err != nil {
 				logger.LogError(nil, "failed to record local audit outcome: "+err.Error())
 			}
 		}

@@ -131,6 +131,7 @@ export async function previewBodyAuditReplay(
 }
 
 export interface ReplayTargets {
+  unavailable_reason?: string
   channels: {
     id: number
     name: string

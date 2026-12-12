@@ -10,6 +10,7 @@
     "Target does not accept {{model}}. Choose a model for this run.": "Ce canal ne prend pas en charge {{model}}. Choisissez un modèle pour cet essai.",
     "Run once on {{channel}}": "Exécuter une fois sur {{channel}}",
     "Original key is no longer available": "La clé ou le compte d’origine est indisponible",
+    "workflow_test_no_client_key": "Ce test depuis la console n’a pas de clé API cliente. Consultez la requête ou relancez le test depuis le canal.",
     "Original key cannot use this group": "Ce groupe est interdit à la clé originale",
     "Target channel does not accept the selected client model": "Modèle non pris en charge par le canal",
     "Requests with hosted tools cannot be replayed on another channel": "Impossible de rejouer des outils hébergés sur un autre canal",

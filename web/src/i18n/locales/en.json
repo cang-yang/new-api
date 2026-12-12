@@ -10,6 +10,7 @@
     "Target does not accept {{model}}. Choose a model for this run.": "Target does not accept {{model}}. Choose a model for this run.",
     "Run once on {{channel}}": "Run once on {{channel}}",
     "Original key is no longer available": "Original key is no longer available",
+    "workflow_test_no_client_key": "This console test has no client API key. You can inspect the request or run it again from the channel test.",
     "Original key cannot use this group": "Original key cannot use this group",
     "Target channel does not accept the selected client model": "Target channel does not accept the selected client model",
     "Requests with hosted tools cannot be replayed on another channel": "Requests with hosted tools cannot be replayed on another channel",
