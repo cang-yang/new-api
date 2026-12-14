@@ -185,6 +185,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	initialChannelID := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 	preparation, prepErr := prepareChannelAdaptation(c, relayInfo, request)
 	if prepErr != nil {
+		trace, _ := relayInfo.PresetAudit.(service.PresetCompileTrace)
+		c.Set("preparation_failure", service.DescribePreparationFailure(prepErr, trace.Diagnostics))
 		newAPIError = types.NewErrorWithStatusCode(prepErr, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		return
 	}
@@ -323,6 +325,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				relayInfo.Request = initialCompiledRequest
 			}
 			relayInfo.PresetAudit = initialPresetAudit
+			if trace, ok := initialPresetAudit.(service.PresetCompileTrace); ok {
+				relayInfo.PresetAudit = trace.ForAttempt(c)
+			}
 		}
 		selectedSettingsForScripts.SillyTavernPreset = initialOtherSettings.SillyTavernPreset
 		selectedSettingsForScripts.Worldbook = initialOtherSettings.Worldbook
@@ -559,8 +564,13 @@ func prepareChannelAdaptation(c *gin.Context, info *relaycommon.RelayInfo, reque
 	state.original = chat
 	result, err := compileSelectedChat(c, chat, *frozen)
 	if err != nil {
-		trace := service.PresetCompileTrace{Diagnostics: &service.AdaptationDiagnostic{}}
-		trace.Diagnostics.Record(string(service.AdaptationErrorStage(err)), "failed", "request preparation failed before upstream", nil)
+		trace := service.PresetCompileTrace{Diagnostics: result.Trace.Diagnostics}
+		if trace.Diagnostics == nil {
+			trace.Diagnostics = &service.AdaptationDiagnostic{}
+		}
+		if service.AdaptationErrorStage(err) != service.FailureStagePrecompile || len(trace.Diagnostics.Stages) == 0 {
+			trace.Diagnostics.Record(string(service.AdaptationErrorStage(err)), "failed", "request preparation failed before upstream", nil)
+		}
 		info.PresetAudit = trace
 		service.AttachAdaptationDiagnostic(c, trace.Diagnostics)
 		logger.LogError(c, fmt.Sprintf("request adaptation stopped before provider (channel=%d, stage=%s): %s",
@@ -611,6 +621,7 @@ func compileSelectedChat(c *gin.Context, request *kitdto.GeneralOpenAIRequest, s
 		}
 	}
 	context.ReviewMaterial = c.GetString(draftReviewMaterialKey)
+	context.AuditSendRules = constant.BodyAuditEnabled
 	if c.Request != nil {
 		context.RequestContext = c.Request.Context()
 	}

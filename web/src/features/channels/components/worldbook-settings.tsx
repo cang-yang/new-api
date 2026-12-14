@@ -39,6 +39,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { importWorldbook } from '../api'
+import { useChannelImport } from '../hooks/use-channel-import'
+import { adaptationBundleSignature } from '../lib/adaptation-lifecycle'
 import {
   createWorldbookConfig,
   parseWorldbook,
@@ -46,8 +48,10 @@ import {
   worldbookNeedsReview,
   worldbookSchema,
   type Worldbook,
+  type WorldbookEntry,
   type WorldbookConfig,
 } from '../lib/worldbook'
+import { ChannelImportProgress } from './channel-import-progress'
 import { ConfigurationExportButton } from './configuration-export-button'
 import { WorldbookEntryFields } from './worldbook-entry-fields'
 import { WorldbookEntryOverview } from './worldbook-entry-overview'
@@ -55,6 +59,7 @@ import { WorldbookPreview } from './worldbook-preview'
 
 type Props = {
   channelType?: number
+  defaultModel?: string
   scopeKey: string | number
   value: string
   presetValue?: string
@@ -66,6 +71,28 @@ type Props = {
 
 export function WorldbookSettings(props: Props) {
   return <ScopedWorldbookSettings key={props.scopeKey} {...props} />
+}
+
+// The import API regenerates IDs and may disable entries for review. Match
+// the stable data before attaching its diagnostics to the user's entries.
+function reviewIdentity(entry: WorldbookEntry, compareSource: boolean) {
+  return adaptationBundleSignature({
+    worldbook: {
+      name: entry.name,
+      content: entry.content,
+      keys: entry.keys,
+      secondary_keys: entry.secondary_keys,
+      secondary_logic: entry.secondary_logic,
+      constant: entry.constant,
+      case_sensitive: entry.case_sensitive,
+      whole_words: entry.whole_words,
+      priority: entry.priority,
+      prevent_recursion: entry.prevent_recursion ?? false,
+      injection_mode: entry.injection_mode ?? '',
+      injection_depth: entry.injection_depth ?? 0,
+      source: compareSource ? entry.source : undefined,
+    },
+  })
 }
 
 function ScopedWorldbookSettings(props: Props) {
@@ -86,31 +113,69 @@ function ScopedWorldbookSettings(props: Props) {
   >(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const conflict = open && baseline !== props.value
+  const operation = useChannelImport(!open || conflict || props.disabled)
   const review = useMutation({
-    mutationFn: async (book: Worldbook) => {
-      const refreshed = await importWorldbook(book.name, book)
+    mutationFn: async ({
+      book,
+      signal,
+    }: {
+      book: Worldbook
+      signal: AbortSignal
+    }) => {
+      const refreshed = await importWorldbook(book.name, book, signal)
+      if (signal.aborted) return
+      if (
+        book.entries.length !== refreshed.entries.length ||
+        book.entries.some((entry, index) => {
+          const compareSource = entry.source != null
+          return (
+            reviewIdentity(entry, compareSource) !==
+            reviewIdentity(refreshed.entries[index], compareSource)
+          )
+        })
+      ) {
+        throw new Error(
+          t(
+            'Recheck results do not match the worldbook. No entries were changed.'
+          )
+        )
+      }
       return {
-        ...refreshed,
-        id: book.id,
-        enabled: book.enabled,
-        required: book.required,
-        entries: refreshed.entries.map((entry, index) => ({
-          ...entry,
-          id: book.entries[index].id,
-          enabled: book.entries[index].enabled,
+        ...book,
+        warnings: refreshed.warnings,
+        entries: refreshed.entries.map((result, index) => ({
+          ...book.entries[index],
+          normalized_rules: result.normalized_rules,
+          issues: result.issues,
+          source: book.entries[index].source ?? result.source,
         })),
       }
     },
-    onSuccess: (next) => updateBook(next),
-    onError: (error) => handleServerError(error),
+    onSuccess: (next, { signal }) => {
+      if (!signal.aborted && next) updateBook(next)
+    },
+    onError: (error, { signal }) => {
+      if (!signal.aborted) handleServerError(error)
+    },
+    onSettled: (_data, _error, { signal }) => {
+      if (!signal.aborted) operation.finish(signal)
+    },
     meta: { errorToast: false },
   })
   const importFile = useMutation({
-    mutationFn: async (file: File) => {
+    mutationFn: async ({
+      file,
+      signal,
+    }: {
+      file: File
+      signal: AbortSignal
+    }) => {
       if (file.size > 6 * 1024 * 1024) {
         throw new Error(t('Worldbook files must be smaller than 6 MB.'))
       }
-      const data: unknown = JSON.parse(await file.text())
+      const contents = await file.text()
+      if (signal.aborted) return
+      const data: unknown = JSON.parse(contents)
       if (data && typeof data === 'object' && 'books' in data) {
         const restored = worldbookSchema.safeParse(data)
         if (!restored.success) throw new Error(t('Invalid worldbook settings'))
@@ -118,7 +183,8 @@ function ScopedWorldbookSettings(props: Props) {
       }
       const book = await importWorldbook(
         file.name.replace(/\.json$/i, ''),
-        data
+        data,
+        signal
       )
       const next = { ...draft, enabled: true, books: [...draft.books, book] }
       if (!worldbookSchema.safeParse(next).success) {
@@ -128,7 +194,8 @@ function ScopedWorldbookSettings(props: Props) {
       }
       return { next, book }
     },
-    onSuccess: (result) => {
+    onSuccess: (result, { signal }) => {
+      if (signal.aborted || !result) return
       if (result.restored) {
         setImportedConfig(result.restored)
         return
@@ -139,11 +206,19 @@ function ScopedWorldbookSettings(props: Props) {
       setBookID(book.id)
       setEntryID('')
     },
-    onError: (error) => handleServerError(error),
+    onError: (error, { signal }) => {
+      if (!signal.aborted) handleServerError(error)
+    },
+    onSettled: (_data, _error, { signal }) => {
+      if (!signal.aborted) operation.finish(signal)
+    },
     meta: { errorToast: false },
   })
-  const locked =
-    props.disabled || conflict || importFile.isPending || review.isPending
+  const locked = props.disabled || conflict || !!operation.pending
+  const loadFile = (file?: File) => {
+    if (!file || locked) return
+    importFile.mutate({ file, signal: operation.begin(file.name) })
+  }
   const book = draft.books.find((item) => item.id === bookID) ?? draft.books[0]
   const entry = book?.entries.find((item) => item.id === entryID)
   const valid = worldbookSchema.safeParse(draft).success
@@ -153,7 +228,7 @@ function ScopedWorldbookSettings(props: Props) {
       books: draft.books.map((item) => (item.id === next.id ? next : item)),
     })
   const close = () => {
-    if (importFile.isPending || review.isPending) return
+    operation.cancel()
     if (JSON.stringify(draft) !== initial) setConfirm('discard')
     else setOpen(false)
   }
@@ -231,23 +306,26 @@ function ScopedWorldbookSettings(props: Props) {
         contentHeight='min(70dvh, 760px)'
         bodyViewportClassName='overflow-hidden'
         bodyClassName='h-full'
+        footerClassName='flex-row flex-wrap items-center justify-end max-md:[&>button]:min-h-11'
         footer={
           <>
-            <p className='text-muted-foreground mr-auto text-xs'>
-              {t('Apply here, then save the channel to take effect.')}
-            </p>
-            <Button
-              type='button'
-              variant='outline'
-              disabled={importFile.isPending}
-              onClick={close}
-            >
-              {t('Cancel')}
-            </Button>
+            {operation.pending ? (
+              <ChannelImportProgress operation={operation.pending} />
+            ) : (
+              <>
+                <p className='text-muted-foreground mr-auto text-xs'>
+                  {t('Apply here, then save the channel to take effect.')}
+                </p>
+                <Button type='button' variant='outline' onClick={close}>
+                  {t('Cancel')}
+                </Button>
+              </>
+            )}
             <Button
               type='button'
               disabled={locked || !valid}
               onClick={() => {
+                if (locked || !valid) return
                 props.onChange(JSON.stringify(draft))
                 setOpen(false)
               }}
@@ -310,9 +388,7 @@ function ScopedWorldbookSettings(props: Props) {
                     onDragOver={(event) => event.preventDefault()}
                     onDrop={(event) => {
                       event.preventDefault()
-                      if (!locked && event.dataTransfer.files[0]) {
-                        importFile.mutate(event.dataTransfer.files[0])
-                      }
+                      loadFile(event.dataTransfer.files[0])
                     }}
                   >
                     <p className='text-muted-foreground text-xs'>
@@ -325,7 +401,7 @@ function ScopedWorldbookSettings(props: Props) {
                       onClick={() => fileInput.current?.click()}
                     >
                       <Upload className='size-4' aria-hidden='true' />
-                      {importFile.isPending
+                      {operation.pending?.kind === 'file'
                         ? t('Importing...')
                         : t('Import worldbook')}
                     </Button>
@@ -338,7 +414,7 @@ function ScopedWorldbookSettings(props: Props) {
                       onChange={(event) => {
                         const file = event.target.files?.[0]
                         event.target.value = ''
-                        if (file && !locked) importFile.mutate(file)
+                        loadFile(file)
                       }}
                     />
                   </div>
@@ -410,9 +486,14 @@ function ScopedWorldbookSettings(props: Props) {
                           type='button'
                           variant='outline'
                           disabled={locked}
-                          onClick={() => review.mutate(book)}
+                          onClick={() =>
+                            review.mutate({
+                              book,
+                              signal: operation.begin(book.name, 'check'),
+                            })
+                          }
                         >
-                          {review.isPending
+                          {operation.pending?.kind === 'check'
                             ? t('Checking…')
                             : t('Recheck imported entries')}
                         </Button>
@@ -755,6 +836,7 @@ function ScopedWorldbookSettings(props: Props) {
               )}
               {tab === 'preview' && (
                 <WorldbookPreview
+                  defaultModel={props.defaultModel}
                   channelType={props.channelType}
                   config={draft}
                   presetValue={props.presetValue}

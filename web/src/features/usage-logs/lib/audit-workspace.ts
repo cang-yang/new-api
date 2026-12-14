@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { TFunction } from 'i18next'
 
-import type { ReviewHistory } from '../types'
+import type { PreparationFailure, ReviewHistory } from '../types'
 import type {
   BodyAuditMediaItem,
   ParsedBodyAuditResponse,
@@ -26,11 +26,66 @@ import type {
 
 type ReviewAttempt = ReviewHistory['attempts'][number]
 
+export function preparationSummary(
+  t: TFunction,
+  failure: PreparationFailure
+): string {
+  const stages: Record<string, string> = {
+    preflight: t('Preflight'),
+    precompile: t('Send-side rules'),
+    regex: t('Receive-side rules'),
+    worldbook: t('Worldbook'),
+    preset: t('Preset'),
+    script: t('Preset script'),
+    tool_resolution: t('Reply source'),
+  }
+  const script = failure.script
+  const location =
+    script?.module_line && script.module_column
+      ? `${script.module_line}:${script.module_column}`
+      : ''
+  const rules =
+    failure.stage === 'regex'
+      ? failure.receive_rules?.rules
+      : failure.send_rules?.rules
+  const issue = Array.isArray(rules)
+    ? rules.find((rule) =>
+        ['required', 'invalid', 'failed', 'unsupported'].includes(rule?.status)
+      )
+    : undefined
+  const parts = [
+    t('Failed before sending upstream'),
+    Object.hasOwn(stages, failure.stage)
+      ? stages[failure.stage]
+      : t('Preparation failed'),
+  ]
+  if (issue) {
+    parts.push(
+      `${issue.source === 'preset' ? t('Preset') : t('Channel')} · ${t('Rule')} #${issue.order}`
+    )
+    if (issue.status === 'required') parts.push(t('Required match missing'))
+    if (issue.status === 'invalid') parts.push(t('Invalid data'))
+    if (issue.status === 'unsupported') {
+      parts.push(t('Unsupported preset macro'))
+    }
+  }
+  return [...parts, script?.hook, script?.kind, location]
+    .filter(Boolean)
+    .join(' · ')
+}
+
 export function reviewAttemptLabel(
   t: TFunction,
   attempt: ReviewAttempt,
   outcome?: string
 ) {
+  if (
+    attempt.stage === 'review' &&
+    attempt.outcome === 'accepted' &&
+    (outcome === 'fallback' || outcome === 'failed')
+  ) {
+    return t('review_attempt_not_delivered')
+  }
   if (attempt.outcome === 'accepted' && outcome && outcome !== 'failed') {
     if (attempt.stage === 'draft' && outcome === 'reviewed') {
       return t('review_attempt_source')
@@ -54,6 +109,22 @@ export function reviewAttemptReason(t: TFunction, attempt: ReviewAttempt) {
       t(`review_stop_${attempt.retry_stop}`, {
         defaultValue: attempt.retry_stop,
       }),
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+export function reviewAttemptDetails(t: TFunction, attempt: ReviewAttempt) {
+  if (attempt.preparation_failure) {
+    return preparationSummary(t, attempt.preparation_failure)
+  }
+  return [
+    attempt.upstream_status &&
+      `${t('Upstream response')} · HTTP ${attempt.upstream_status}`,
+    attempt.status && `${t('Stage status')} ${attempt.status}`,
+    (attempt.reason || attempt.retry_stop) &&
+      `${t('Reason')}: ${reviewAttemptReason(t, attempt)}`,
+    attempt.rule,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -94,6 +165,21 @@ export function objectValue(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
+}
+
+export function attemptSendRules(
+  value: unknown
+): Record<string, unknown> | undefined {
+  const stages = objectValue(value)?.stages
+  if (!Array.isArray(stages)) return
+  for (const entry of stages) {
+    const stage = objectValue(entry)
+    if (stage?.stage !== 'precompile') continue
+    const details = objectValue(stage.details)
+    if (details && Array.isArray(details.rules) && details.rules.length) {
+      return details
+    }
+  }
 }
 
 export function displayValue(value: unknown): string {

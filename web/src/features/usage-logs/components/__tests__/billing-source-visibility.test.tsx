@@ -24,7 +24,7 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -126,6 +126,49 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
   localStorage.clear()
+})
+
+test('a log remains open across a mobile layout switch but closes on loss of admin access', async () => {
+  const real = window.matchMedia
+  const listeners = new EventTarget()
+  let narrow = false
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    query === '(max-width: 640px)'
+      ? ({
+          ...real(query),
+          get matches() {
+            return narrow
+          },
+          addEventListener: listeners.addEventListener.bind(listeners),
+          removeEventListener: listeners.removeEventListener.bind(listeners),
+        } as MediaQueryList)
+      : real(query)
+  )
+  const user = userEvent.setup()
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+  })
+  await user.click(screen.getAllByTitle('Click to view full details')[0])
+  const dialog = await screen.findByRole('dialog')
+  act(() => {
+    narrow = true
+    listeners.dispatchEvent(new Event('change'))
+  })
+  expect(screen.getByRole('dialog')).toBe(dialog)
+  act(() =>
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'tester', role: ROLE.USER })
+  )
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  act(() =>
+    useAuthStore
+      .getState()
+      .auth.setUser({ id: 1, username: 'tester', role: ROLE.ADMIN })
+  )
+  expect(screen.queryByRole('dialog')).toBeNull()
 })
 
 test.each([{ enabledPlans: [] }, { enabledPlans: [false] }])(

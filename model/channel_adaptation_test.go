@@ -59,7 +59,7 @@ func TestChannelAdaptationLifecycle(t *testing.T) {
 				DB = oldDB
 				common.SetMainDatabaseType(oldType)
 				initCol()
-				require.NoError(t, db.Migrator().DropTable(&ChannelAdaptationVersion{}, &Channel{}, &Ability{}, &AuditAttempt{}, &AuditConfigSnapshot{}))
+				require.NoError(t, db.Migrator().DropTable(&ChannelAdaptationVersion{}, &Channel{}, &Ability{}, &AuditAttempt{}, &AuditConfigSnapshot{}, &SystemTask{}))
 				require.NoError(t, sqlDB.Close())
 			})
 			var engineVersion string
@@ -69,7 +69,7 @@ func TestChannelAdaptationLifecycle(t *testing.T) {
 			}
 			require.NoError(t, db.Raw(query).Scan(&engineVersion).Error)
 			t.Logf("database=%s version=%s", dialect, engineVersion)
-			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}))
+			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}, &SystemTask{}))
 			// The released schema has all Channel columns except this new flag.
 			// Populate it before upgrading; also exercise fresh version-table creation.
 			require.NoError(t, db.Migrator().DropColumn(&Channel{}, "AdaptationManaged"))
@@ -120,8 +120,14 @@ func TestChannelAdaptationLifecycle(t *testing.T) {
 			unchanged, err := GetChannelAdaptationState(t.Context(), channel.Id)
 			require.NoError(t, err)
 			assert.Equal(t, state, unchanged)
+			beforeActivation, err := GetLatestSyncRevisions()
+			require.NoError(t, err)
+			require.Zero(t, beforeActivation[SyncTopicChannels])
 			change("activate", nil, nil)
 			require.Nil(t, state.Draft)
+			revisions, err := GetLatestSyncRevisions()
+			require.NoError(t, err)
+			require.Positive(t, revisions[SyncTopicChannels])
 			frozen, err := FreezeChannelAdaptation(t.Context(), &cachedChannel)
 			require.NoError(t, err)
 			require.Contains(t, frozen.OtherSettings, `"adaptation_scope":"plain_chat_only"`)

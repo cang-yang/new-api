@@ -49,6 +49,18 @@ function Fixture() {
 }
 
 describe('searchable single selection', () => {
+  it('opens from the native trigger without emulating a second button role', async () => {
+    const user = userEvent.setup()
+    render(<Fixture />)
+    const trigger = screen.getByRole('button', { name: 'Provider' })
+    expect(trigger).not.toHaveAttribute('role', 'button')
+    await user.click(trigger)
+    expect(screen.getByRole('combobox')).toHaveAttribute(
+      'aria-expanded',
+      'true'
+    )
+  })
+
   it.each(['dialog', 'sheet'] as const)(
     'keeps the options closed when a %s autofocuses the input, then opens on click',
     async (container) => {

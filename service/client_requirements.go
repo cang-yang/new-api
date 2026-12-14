@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/tidwall/gjson"
 )
 
 type responseChoice struct {
@@ -466,55 +467,79 @@ func replyPointer(value any, pointer string) (any, error) {
 	return value, nil
 }
 
+// Resolve literal JSON Pointer tokens, not query expressions. A duplicated
+// property along the selected path is ambiguous and must not be rewritten.
+func replyTextSlot(root gjson.Result, path string) (gjson.Result, bool) {
+	if path == "" || dto.ValidateJSONPointer(path) != nil {
+		return gjson.Result{}, false
+	}
+	for token := range strings.SplitSeq(path[1:], "/") {
+		token = strings.ReplaceAll(strings.ReplaceAll(token, "~1", "/"), "~0", "~")
+		array := root.IsArray()
+		if !array && !root.IsObject() {
+			return gjson.Result{}, false
+		}
+		var slot gjson.Result
+		root.ForEach(func(key, value gjson.Result) bool {
+			if key.String() != token {
+				return true
+			}
+			if slot.Exists() {
+				slot = gjson.Result{}
+				return false
+			}
+			slot = value
+			return !array
+		})
+		if !slot.Exists() {
+			return gjson.Result{}, false
+		}
+		root = slot
+	}
+	return root, root.Type == gjson.String
+}
+
 func (w *ResponseTextFilterWriter) transformContent(text string) (string, bool) {
 	if !w.structured || len(w.config.JSONTextPointers) == 0 {
 		return w.transform(text)
 	}
-	var object map[string]any
-	if common.UnmarshalPreservingNumbers([]byte(text), &object) != nil || object == nil {
+	object := gjson.Parse(text)
+	if !object.IsObject() || !gjson.Valid(text) {
 		w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("JSON field processing requires an object"))
 		return text, false
 	}
+	var edits []jsonTextEdit
+	remaining := maxFilteredResponseBytes
 	for _, path := range w.config.JSONTextPointers {
-		value, err := replyPointer(object, path)
-		field, ok := value.(string)
-		if err != nil || !ok {
+		slot, ok := replyTextSlot(object, path)
+		if !ok {
 			w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("selected JSON text field is missing or is not text"))
 			return text, false
 		}
-		result, changed := w.transform(field)
+		result, changed := w.transform(slot.Str)
 		if w.transformErr != nil {
 			return text, false
 		}
-		if changed {
-			var parentPath, key string
-			last := strings.LastIndex(path, "/")
-			if last < 0 {
-				w.transformErr = fmt.Errorf("JSON root is not a text field")
-				return text, false
-			}
-			parentPath, key = path[:last], path[last+1:]
-			parent, err := replyPointer(object, parentPath)
-			if err != nil {
-				w.transformErr = err
-				return text, false
-			}
-			key = strings.ReplaceAll(strings.ReplaceAll(key, "~1", "/"), "~0", "~")
-			switch item := parent.(type) {
-			case map[string]any:
-				item[key] = result
-			case []any:
-				index, _ := strconv.Atoi(key)
-				item[index] = result
-			}
+		if !changed {
+			continue
 		}
+		encoded, err := common.Marshal(result)
+		remaining -= len(encoded)
+		if err != nil || remaining < 0 {
+			w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("filtered JSON response exceeds size limit"))
+			return text, false
+		}
+		edits = append(edits, jsonTextEdit{slot.Index, slot.Index + len(slot.Raw), encoded})
 	}
-	encoded, err := common.Marshal(object)
-	if err != nil {
-		w.transformErr = err
+	if len(edits) == 0 {
 		return text, false
 	}
-	return string(encoded), string(encoded) != text
+	encoded, err := rewriteJSONText([]byte(text), edits, maxFilteredResponseBytes)
+	if err != nil {
+		w.transformErr = newResponseStageError(FailureStageRegex, err)
+		return text, false
+	}
+	return string(encoded), true
 }
 
 // Transport restoration also needs choice-wide visibility before mutation.

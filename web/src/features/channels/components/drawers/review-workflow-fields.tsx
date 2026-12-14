@@ -21,6 +21,10 @@ import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import {
+  ReviewPreparation,
+  type ReviewDecision,
+} from '@/components/review-preparation'
 import { Button } from '@/components/ui/button'
 import { ComboboxInput } from '@/components/ui/combobox-input'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -333,10 +337,8 @@ export function ReviewWorkflowFields(p: {
         result: {
           outcome: string
           text: string
-          decision?: {
-            characters: number
+          decision?: ReviewDecision & {
             reason: string
-            matches?: boolean[]
             changes?: boolean[]
           }
           attempts: {
@@ -691,20 +693,32 @@ export function ReviewWorkflowFields(p: {
                 <p>
                   {t(`review_reason_${preview.data.result.decision.reason}`)}
                 </p>
-                {preview.data.result.decision.changes?.map((changed, i) => (
-                  <p key={activeRules[i]?.id ?? i}>
-                    {activeRules[i]?.name || `${t('Regex rule')} ${i + 1}`} ·{' '}
-                    {changed ? t('Changed') : t('Unchanged')}
-                  </p>
-                ))}
-                {t('Character count')}:{' '}
-                {preview.data.result.decision.characters}
-                {preview.data.result.decision.matches?.map((hit, i) => (
-                  <p key={rules.conditions[i]?.row_id}>
-                    {t('Rule')} {i + 1} ·{' '}
-                    {hit ? t('Matched') : t('Not matched')}
-                  </p>
-                ))}
+                {preview.data.result.decision.preparation ? (
+                  <ReviewPreparation
+                    decision={preview.data.result.decision}
+                    names={{
+                      draft: rules.draft_rules,
+                      material: rules.material_rules,
+                    }}
+                  />
+                ) : (
+                  <>
+                    {preview.data.result.decision.changes?.map((changed, i) => (
+                      <p key={activeRules[i]?.id ?? i}>
+                        {activeRules[i]?.name || `${t('Regex rule')} ${i + 1}`}{' '}
+                        · {changed ? t('Changed') : t('Unchanged')}
+                      </p>
+                    ))}
+                    {t('Character count')}:{' '}
+                    {preview.data.result.decision.characters}
+                    {preview.data.result.decision.matches?.map((hit, i) => (
+                      <p key={rules.conditions[i]?.row_id}>
+                        {t('Rule')} {i + 1} ·{' '}
+                        {hit ? t('Matched') : t('Not matched')}
+                      </p>
+                    ))}
+                  </>
+                )}
               </div>
             )}
             {preview.data.excerpt && !!rules.capture_pattern && (

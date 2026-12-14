@@ -586,6 +586,13 @@ func normalizePluginConfig(channel *model.Channel, plugin *jsplugin.LoadedPlugin
 
 // validateChannel 通用的渠道校验函数
 func validateChannel(channel *model.Channel, isAdd bool) error {
+	if err := validateChannelFields(channel, isAdd); err != nil {
+		return err
+	}
+	return service.ValidatePresetChange(context.Background(), channel.GetOtherSettings().SillyTavernPreset, nil)
+}
+
+func validateChannelFields(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
 	}
@@ -598,12 +605,7 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return common.NewMessage("Invalid channel settings format: {{error}}", map[string]any{"error": err.Error()})
 	}
 	if isAdd || channel.OtherSettings != "" {
-		// Validate before publishing. The cached, bounded source probe runs
-		// outside database write locks and never calls an upstream model.
 		if err := validateAdaptationCandidate(channel); err != nil {
-			return err
-		}
-		if err := service.ValidatePresetReplySources(channel.GetOtherSettings().SillyTavernPreset); err != nil {
 			return err
 		}
 	}
@@ -1275,7 +1277,7 @@ func UpdateChannel(c *gin.Context) {
 	baseURLFromPluginDefault := channel.Type == constant.ChannelTypeTaskPlugin &&
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
 	// 使用统一的校验函数
-	if err := validateChannel(&channel.Channel, false); err != nil {
+	if err := validateChannelFields(&channel.Channel, false); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1351,6 +1353,12 @@ func UpdateChannel(c *gin.Context) {
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
 		common.ApiErrorT(c, "Unauthorized, insufficient privileges")
 		return
+	}
+	if channel.OtherSettings != "" {
+		if err := service.ValidatePresetChange(c.Request.Context(), channel.GetOtherSettings().SillyTavernPreset, originChannel.GetOtherSettings().SillyTavernPreset); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 
 	// If the request explicitly specifies a new MultiKeyMode, apply it on top of the original info.
@@ -1704,7 +1712,7 @@ func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Chan
 		channel.SetSetting(channelSettings)
 	}
 
-	if err := validateChannel(channel, false); err != nil {
+	if err := validateChannelFields(channel, false); err != nil {
 		return nil, err
 	}
 	return channel, nil

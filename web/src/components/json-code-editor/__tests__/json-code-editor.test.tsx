@@ -23,6 +23,30 @@ import { describe, expect, test, vi } from 'vitest'
 import { JsonCodeEditor } from '../../json-code-editor'
 
 describe('JsonCodeEditor component', () => {
+  test('inline navigation keeps multiline indent shortcuts while standalone Tab still indents', async () => {
+    const user = userEvent.setup()
+    const value = '{\n"count": 1\n}'
+    const onChange = vi.fn()
+    const view = render(
+      <JsonCodeEditor value={value} onChange={onChange} tabNavigation />
+    )
+    const field = screen.getByRole('textbox') as HTMLTextAreaElement
+    field.focus()
+    field.select()
+    await user.keyboard('{Control>}[BracketRight]{/Control}')
+    expect(field).toHaveValue('  {\n  "count": 1\n  }')
+    field.select()
+    await user.keyboard('{Meta>}[BracketLeft]{/Meta}')
+    expect(field).toHaveValue(value)
+    view.rerender(<JsonCodeEditor value={value} onChange={onChange} />)
+    const standalone = screen.getByRole('textbox') as HTMLTextAreaElement
+    standalone.focus()
+    standalone.setSelectionRange(0, 0)
+    await user.tab()
+    expect(standalone).toHaveFocus()
+    expect(standalone).toHaveValue(`  ${value}`)
+  })
+
   test('long JSON stays in a bounded editor with wrapping toolbar controls', () => {
     const view = render(
       <JsonCodeEditor

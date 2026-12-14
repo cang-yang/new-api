@@ -64,7 +64,7 @@ const REDACTED = '[REDACTED]'
 const normalizeSensitiveKey = (key: string): string =>
   key.trim().toLowerCase().replaceAll('-', '_').replaceAll('.', '_')
 
-const isSensitiveKey = (key: string): boolean => {
+export const isSensitiveKey = (key: string): boolean => {
   const normalized = normalizeSensitiveKey(key)
   if (
     [

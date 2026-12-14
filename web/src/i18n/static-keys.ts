@@ -19,6 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // Preset import errors are stored as keys until the current file changes.
+  'Choose one JSON preset file',
+  'Choose a JSON preset file',
+  'Preset JSON must be smaller than 6 MB',
+  'Preset contains conflicting copies of the same regex rule.',
+  'Import a valid SillyTavern Chat Completion preset',
+  'Preset changed while importing. Import it again to keep the latest edits.',
   // Bounded channel processing summary: labels are selected by outcome.
   'Processed and written',
   'Written with optional steps skipped',

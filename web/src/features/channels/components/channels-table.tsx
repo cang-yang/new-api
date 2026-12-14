@@ -114,6 +114,7 @@ export function ChannelsTable() {
     priorityActionContainer,
   } = useChannels()
   const isMobile = useMediaQuery('(max-width: 640px)')
+  const shortViewport = useMediaQuery('(max-height: 550px)')
 
   const idSort = sorting[0]?.id === 'id'
 
@@ -522,9 +523,14 @@ export function ChannelsTable() {
         role='region'
         aria-label={t('Channels')}
         {...drag.rootEvents}
-        className='relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
+        className={cn(
+          'relative h-full min-h-0 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none',
+          shortViewport && 'overflow-y-auto overscroll-contain'
+        )}
       >
         <DataTablePage
+          fixedHeight={!shortViewport}
+          paginationInFooter={!shortViewport}
           table={table}
           columns={columns}
           isLoading={isLoading}

@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -59,6 +61,9 @@ type ResponseTextFilterWriter struct {
 	config           dto.ResponseTextFilter
 	pattern          *dto.UserRegex
 	regexes          []presetResponseRegex
+	receiveReport    *RuleReport
+	unsupportedMacro bool
+	extractEvidence  *RuleResult
 	hasFilter        bool
 	toolText         *dto.SillyTavernToolText
 	scriptResponse   *PresetScriptResponse
@@ -214,15 +219,28 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 	preset = (&AdaptationProfile{Preset: preset}).ActivePreset(model)
 	config = activeFilter(config, model)
 	normalized, setupErr := config.Normalized()
+	setupStage := FailureStageRegex
 	if setupErr == nil {
 		config = normalized
 	}
-	regexes, warnings := compileEffectivePresetTextRegex(preset, config, model, false)
-	channelRules, compileErr := compileChannelTextRegex(config, model, "receive")
+	var report *RuleReport
+	diagnostic := adaptationDiagnosticFromContext(c)
+	if constant.BodyAuditEnabled && diagnostic != nil {
+		report = &RuleReport{}
+	}
+	var extract *RuleResult
+	if config != nil && config.Mode != "rules" {
+		extract = report.add("channel", 1, "", "", "not_run")
+		if extract != nil && setupErr != nil {
+			extract.Status = "invalid"
+		}
+	}
+	channelRules, compileErr := compileChannelRules(config, model, "receive", report)
 	if compileErr != nil {
 		setupErr = compileErr
 	}
-	regexes = append(channelRules, regexes...)
+	imported, warnings, invalid := compilePresetRules(preset, config, model, false, report)
+	regexes := append(channelRules, imported...)
 	if len(warnings) > 0 {
 		logger.LogWarn(c, "Preset response regex compatibility validation failed; the entire rule chain follows the failure policy")
 	}
@@ -234,12 +252,14 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 		value, _ := c.Get("preset_script_response")
 		scriptResponse, _ = value.(*PresetScriptResponse)
 		if scriptResponse == nil || scriptResponse.fingerprint != presetScriptFingerprint(preset) {
+			setupStage = FailureStageScript
 			setupErr = fmt.Errorf("preset script response context is missing or belongs to another configuration")
 		}
 	}
 	if preset != nil && preset.ToolText != nil && preset.ToolText.Enabled {
 		toolText = preset.ToolText
 		if _, err := preset.ParseAndValidate(); err != nil {
+			setupStage = FailureStageToolResolution
 			setupErr = err
 		}
 	}
@@ -252,16 +272,18 @@ func BeginResponseTextFilterWithPreset(c *gin.Context, config *dto.ResponseTextF
 	}
 	w := &ResponseTextFilterWriter{ResponseWriter: c.Writer, regexes: regexes, hasFilter: hasFilter, toolText: toolText, scriptResponse: scriptResponse, status: c.Writer.Status()}
 	w.requirements = client
-	w.diagnostic = adaptationDiagnosticFromContext(c)
+	w.diagnostic, w.receiveReport, w.extractEvidence = diagnostic, report, extract
+	if config != nil {
+		w.config = *config
+	}
 	w.policy = responseFailurePolicy(preset, config, model, false)
-	if len(warnings) > 0 {
+	if len(warnings) > 0 && !invalid && !w.mandatoryRegex() && w.stageMode(FailureStageRegex) == FailurePreserve {
+		w.unsupportedMacro = true
+	} else if len(warnings) > 0 {
 		w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("preset regex compatibility failure"))
 	}
 	if setupErr != nil {
-		w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("response regex configuration failure"))
-	}
-	if config != nil {
-		w.config = *config
+		w.transformErr = newResponseStageError(setupStage, fmt.Errorf("response processing configuration failure"))
 	}
 	if hasFilter && setupErr == nil {
 		var err error
@@ -309,7 +331,7 @@ func responseFailurePolicy(preset *dto.SillyTavernPresetConfig, config *dto.Resp
 	if textRegexRequiresStrictFailure(config, preset, model, send) {
 		policy.responseValidation = FailureFail
 		policy.responseRestore = FailureFail
-		if preset == nil || preset.RegexFailurePolicy == "" {
+		if preset == nil || preset.RegexFailurePolicy == "" || config != nil && config.FailurePolicy == "error" {
 			policy.regex = FailureFail
 		}
 	}
@@ -400,6 +422,12 @@ func (w *ResponseTextFilterWriter) Admit(c *gin.Context) error {
 		return nil
 	}
 	if w.transformErr != nil {
+		failure := DescribePreparationFailure(w.transformErr, nil)
+		if failure.Stage == FailureStageRegex && constant.BodyAuditEnabled && w.receiveReport != nil && len(w.receiveReport.Rules) > 0 {
+			w.receiveReport.Stopped = true
+			failure.ReceiveRules = w.receiveReport.auditDetails()
+		}
+		c.Set("preparation_failure", failure)
 		return w.transformErr
 	}
 	if c.Request != nil && c.Request.Context().Err() != nil {
@@ -484,7 +512,9 @@ func (w *ResponseTextFilterWriter) Finish(c *gin.Context, success bool) error {
 	body := w.buffer.Bytes()
 	if len(body) == 0 {
 		if w.requirements != nil {
-			return newResponseStageError(FailureStageResponseValidation, fmt.Errorf("provider returned an empty response"))
+			err := newResponseStageError(FailureStageResponseValidation, fmt.Errorf("provider returned an empty response"))
+			w.recordStage(FailureStageResponseValidation, "failed", err)
+			return err
 		}
 		return nil
 	}
@@ -646,13 +676,13 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 				!bytes.Equal(processed, prepared) && w.validateDelivery(prepared, stream) == nil &&
 				w.validateDelivery(processed, stream) != nil {
 				processed = prepared
-				w.recordStage(FailureStageOutputProcessing, "fallback", nil, map[string]any{"reason": "result_contract_invalid"})
+				w.recordStage(FailureStageOutputProcessing, "fallback", nil, map[string]any{"reason": "result_contract_invalid", "checkpoint": "restored_reply"})
 			} else {
 				status := "skipped"
 				if w.outputProcessed {
 					status = "completed"
 				}
-				w.recordStage(FailureStageOutputProcessing, status, nil)
+				w.recordStage(FailureStageOutputProcessing, status, nil, map[string]any{"changed": !bytes.Equal(prepared, processed)})
 			}
 		}
 	} else {
@@ -660,7 +690,16 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 	}
 	w.checkpoint = processed
 	if structured && len(w.config.JSONTextPointers) == 0 {
-		w.recordStage(FailureStageRegex, "skipped", nil)
+		w.recordStage(FailureStageRegex, "skipped", nil, map[string]any{"reason": "structured_no_fields"})
+		if err := w.validateDelivery(processed, stream); err != nil {
+			return nil, newResponseStageError(FailureStageResponseValidation, err)
+		}
+		return processed, nil
+	}
+	if w.unsupportedMacro {
+		// Reuse only a validated, restored checkpoint. Never bypass the
+		// response contract, return a private tool or apply a partial chain.
+		w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "unsupported_macro", "checkpoint": "before_receive", "action": string(FailurePreserve)})
 		if err := w.validateDelivery(processed, stream); err != nil {
 			return nil, newResponseStageError(FailureStageResponseValidation, err)
 		}
@@ -686,20 +725,27 @@ func (w *ResponseTextFilterWriter) processResponse(body []byte, stream bool) ([]
 				return nil, err
 			}
 		}
-		w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "receive_regex_failed", "action": string(mode)})
+		checkpoint := "before_receive"
+		if mode == FailureEmpty {
+			checkpoint = "empty"
+		}
+		w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "receive_regex_failed", "action": string(mode), "checkpoint": checkpoint})
 	}
 	if validationErr := w.validateDelivery(filtered, stream); validationErr != nil {
 		if w.stageMode(FailureStageRegex) == FailurePreserve && !w.mandatoryRegex() &&
 			!bytes.Equal(filtered, processed) && w.validateDelivery(processed, stream) == nil {
 			// A successful transform can still break the client's contract.
 			// Only a validated checkpoint may be delivered as fallback.
-			w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "result_contract_invalid"})
+			w.recordStage(FailureStageRegex, "fallback", nil, map[string]any{"reason": "result_contract_invalid", "checkpoint": "before_receive"})
 			return processed, nil
+		}
+		if regexSucceeded && (w.hasFilter || len(w.regexes) > 0) {
+			w.recordStage(FailureStageRegex, "completed", nil, map[string]any{"changed": !bytes.Equal(filtered, processed), "validation_failed": true})
 		}
 		return nil, newResponseStageError(FailureStageResponseValidation, validationErr)
 	}
 	if regexSucceeded {
-		w.recordStage(FailureStageRegex, regexDiagnosticStatus(w), nil)
+		w.recordStage(FailureStageRegex, regexDiagnosticStatus(w), nil, map[string]any{"changed": !bytes.Equal(filtered, processed)})
 	}
 	return filtered, nil
 }
@@ -738,6 +784,13 @@ func (w *ResponseTextFilterWriter) compareDeliveredReplies(body []byte) ([]byte,
 			return nil, err
 		}
 		probe := *w
+		// Comparing possible deliveries must not increment the live report
+		// once per candidate or pretend a disputed draft was delivered.
+		probe.receiveReport, probe.extractEvidence = nil, nil
+		probe.regexes = slices.Clone(w.regexes)
+		for j := range probe.regexes {
+			probe.regexes[j].evidence = nil
+		}
 		script := *w.scriptResponse
 		probe.scriptResponse, probe.diagnostic = &script, nil
 		if script.dataHost != nil {
@@ -782,7 +835,7 @@ func (w *ResponseTextFilterWriter) mandatoryRegex() bool {
 		return true
 	}
 	for _, rule := range w.config.Rules {
-		if !rule.Disabled && rule.Stage == "receive" && rule.MissingMatch == "error" {
+		if !rule.Disabled && rule.Stage == "receive" && rule.MissingMatch == "error" && (rule.MinDepth == nil || *rule.MinDepth <= 0) {
 			return true
 		}
 	}
@@ -791,6 +844,24 @@ func (w *ResponseTextFilterWriter) mandatoryRegex() bool {
 
 func (w *ResponseTextFilterWriter) recordStage(stage FailureStage, status string, err error, details ...map[string]any) {
 	if w == nil || w.diagnostic == nil {
+		return
+	}
+	if stage == FailureStageRegex && w.receiveReport != nil && len(w.receiveReport.Rules) > 0 {
+		report := w.receiveReport
+		report.Stopped = status == "failed"
+		report.RolledBack = status == "fallback"
+		if status == "skipped" && len(details) > 0 && details[0]["reason"] == "structured_no_fields" {
+			for _, step := range report.Rules {
+				if step.Status == "not_run" {
+					step.Status = "structured"
+				}
+			}
+		}
+		metadata := report.auditDetails()
+		if len(details) > 0 {
+			maps.Copy(metadata, details[0])
+		}
+		w.diagnostic.Record(string(stage), status, "", metadata)
 		return
 	}
 	if len(details) > 0 && len(details[0]) > 0 {
@@ -849,12 +920,21 @@ func (w *ResponseTextFilterWriter) transform(text string) (string, bool) {
 	}
 	matched := false
 	if w.hasFilter {
+		if w.extractEvidence != nil {
+			w.extractEvidence.Checked++
+		}
 		match, found, err := w.pattern.Extract(text)
 		if err != nil {
+			if w.extractEvidence != nil {
+				w.extractEvidence.Status = "failed"
+			}
 			w.transformErr = newResponseStageError(FailureStageRegex, err)
 			return original, false
 		}
 		if found {
+			if w.extractEvidence != nil {
+				w.extractEvidence.Matches++
+			}
 			matched = true
 			text = match
 			if w.config.TrimCapture {
@@ -863,14 +943,23 @@ func (w *ResponseTextFilterWriter) transform(text string) (string, bool) {
 		}
 	}
 	if !matched && w.hasFilter && w.config.MissingMatch == "error" {
+		if w.extractEvidence != nil {
+			w.extractEvidence.Status = "required"
+		}
 		w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("required reply extraction did not match"))
 		return original, false
 	}
 	if !matched && w.hasFilter && w.config.MissingMatch == "empty" {
 		text = ""
 	}
+	if w.extractEvidence != nil && text != original {
+		w.extractEvidence.Changed++
+	}
 	for _, script := range w.regexes {
 		if !w.deadline.IsZero() && time.Now().After(w.deadline) {
+			if script.evidence != nil {
+				script.evidence.Status = "failed"
+			}
 			w.transformErr = newResponseStageError(FailureStageRegex, fmt.Errorf("response regex execution budget exceeded"))
 			return original, false
 		}

@@ -60,6 +60,18 @@ func CompileChatAdaptation(profile *AdaptationProfile, original *dto.GeneralOpen
 	out.Request = original
 	selectedHistory := ctx.ChatHistory
 	skipBook := profile != nil && CanSkipWorldbook(profile.Worldbook, profile.Preset)
+	if ctx.AuditSendRules && profile != nil && (profile.SendRules != nil || profile.Preset != nil && profile.Preset.EnableSendRegex) {
+		// Collect only rules involved in this attempt. Never parse an inactive
+		// preset merely to populate an audit snapshot.
+		ctx.sendReport = newSendRuleReport(profile.SendRules, nil, original.Model)
+		ctx.sendReport.Explicit = ctx.ChatHistory != nil && profile.UsesChatContext(original.Model)
+		defer func() {
+			if err != nil {
+				out.Trace.Diagnostics = newAdaptationDiagnostic()
+				out.Trace.Diagnostics.recordSendRules(ctx.sendReport)
+			}
+		}()
+	}
 	profile = profile.ForModel(original.Model)
 	if profile != nil {
 		preset := profile.ActivePreset(original.Model)
@@ -73,9 +85,15 @@ func CompileChatAdaptation(profile *AdaptationProfile, original *dto.GeneralOpen
 			selected.Messages = ctx.ChatHistory
 			effective = &selected
 		}
-		filtered, bypassed, sendErr := prepareSendText(profile.SendRules, preset, effective, original.Model)
+		filtered, bypassed, sendErr := prepareSendText(profile.SendRules, preset, effective, original.Model, ctx.sendReport)
 		if sendErr != nil {
+			if ctx.sendReport != nil {
+				ctx.sendReport.Stopped = true
+			}
 			return out, newResponseStageError(FailureStagePrecompile, sendErr)
+		}
+		if ctx.sendReport != nil && ctx.sendReport.Text != nil {
+			ctx.sendReport.Text.Filtered = countPreviewText(filtered.(*dto.GeneralOpenAIRequest).Messages, ctx.TraceText)
 		}
 		out.Changed = filtered != original
 		if passthrough && out.Changed {
@@ -110,6 +128,9 @@ func CompileChatAdaptation(profile *AdaptationProfile, original *dto.GeneralOpen
 		}
 		out.Trace.SendFallback = bypassed
 	}
+	if ctx.AuditSendRules {
+		out.Trace.sendReport = ctx.sendReport
+	}
 	defer func() {
 		if err != nil && out.Trace.ScriptResponse != nil && out.Trace.ScriptResponse.tavern != nil {
 			out.Trace.ScriptResponse.tavern.Close()
@@ -141,6 +162,7 @@ func CompileChatAdaptation(profile *AdaptationProfile, original *dto.GeneralOpen
 		}
 	}
 	AttachAdaptationPlan(&out.Trace, out.Plan)
+	out.Trace.sendReport = nil
 	return out, nil
 }
 

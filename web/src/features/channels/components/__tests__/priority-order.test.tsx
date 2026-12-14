@@ -539,6 +539,37 @@ test('a card alone on the last grid row still uses horizontal edge targets', asy
   ])
 })
 
+test('dragging near a short viewport edge scrolls the channel list past a non-scrolling card wrapper', async () => {
+  const original = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...original(query),
+    matches: query === '(max-width: 640px)' || query === '(max-height: 550px)',
+  }))
+  await mount()
+  pointerGeometry(1)
+  const scope = screen.getByRole('region', { name: 'Channels' })
+  const handle = screen.getByRole('button', { name: 'Reorder channel 1' })
+  const wrapper = handle.closest('[data-sortable-id]')?.parentElement
+  if (!wrapper) throw new Error('missing cards')
+  wrapper.style.overflowY = 'auto'
+  scope.style.overflowY = 'auto'
+  Object.defineProperty(scope, 'clientHeight', { value: 300 })
+  Object.defineProperty(scope, 'scrollHeight', { value: 930 })
+  fireEvent.pointerDown(handle, {
+    pointerId: 1,
+    button: 0,
+    clientX: 40,
+    clientY: 130,
+  })
+  fireEvent.pointerMove(scope, { pointerId: 1, clientX: 40, clientY: 791 })
+  try {
+    await waitFor(() => expect(scope.scrollTop).toBeGreaterThan(0))
+  } finally {
+    fireEvent.keyDown(window, { key: 'Escape' })
+  }
+  expect(requests.filter((row) => !row.preview)).toEqual([])
+})
+
 test('a quick card pointer drag saves even when released before an animation frame', async () => {
   await mount()
   pointerGeometry()

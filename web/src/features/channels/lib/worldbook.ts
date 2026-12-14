@@ -253,11 +253,13 @@ export type WorldbookPlacement = {
   fallback: boolean
 }
 export type WorldbookPreviewResult = {
+  send_rules?: unknown
   history?: unknown
   fingerprint?: string
   draft_revision?: string
   phase?: string
   placement_phase?: string
+  preset_model_mismatch?: boolean
   bypass_reason?: string
   final_request?: unknown
   text: string

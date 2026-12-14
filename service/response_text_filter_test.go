@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -222,6 +223,134 @@ func TestResponseTextFilterPreservesProtocolMetadata(t *testing.T) {
 			assert.True(t, gjson.Get(recorder.Body.String(), "usage.total_tokens").Int() == 42 || gjson.Get(recorder.Body.String(), "usage.output_tokens").Int() == 42 || gjson.Get(recorder.Body.String(), "usageMetadata.totalTokenCount").Int() == 42)
 			assert.NotContains(t, recorder.Body.String(), "hidden")
 		})
+	}
+}
+
+func TestReceiveRulesPreserveStructuredTextOutsideSelectedFields(t *testing.T) {
+	const input = `  { "z":9007199254740993, "x.y": [ "原稿", { "a/b~": "原稿" } ], "a":"\u003c原稿\u003e" }  `
+	for _, test := range []struct{ pattern, want string }{
+		{"不存在", input},
+		{"原稿", `  { "z":9007199254740993, "x.y": [ "改\"稿\n", { "a/b~": "改\"稿\n" } ], "a":"\u003c原稿\u003e" }  `},
+	} {
+		for _, stream := range []bool{false, true} {
+			chat := &dto.GeneralOpenAIRequest{ResponseFormat: &dto.ResponseFormat{Type: "json_object"}}
+			requirements, err := SnapshotClientRequirements(chat)
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Set(ClientRequirementsKey, requirements)
+			filter := &dto.ResponseTextFilter{Mode: "rules", JSONTextPointers: []string{"/x.y/1/a~1b~0", "/x.y/0"}, Rules: []dto.TextRegexRule{{ID: "r", Stage: "receive", Action: "replace", Pattern: test.pattern, Replacement: "改\"稿\n"}}}
+			writer := BeginResponseTextFilter(ctx, filter, "m")
+			require.NotNil(t, writer)
+			raw, err := common.Marshal(input)
+			require.NoError(t, err)
+			body := `{"choices":[{"index":0,"message":{"content":` + string(raw) + `},"finish_reason":"stop"}]}`
+			if stream {
+				ctx.Writer.Header().Set("Content-Type", "text/event-stream")
+				body = "data: " + strings.Replace(body, `"message"`, `"delta"`, 1) + "\n\ndata: [DONE]\n\n"
+			}
+			_, err = writer.WriteString(body)
+			require.NoError(t, err)
+			require.NoError(t, writer.Finish(ctx, true))
+			choices, err := responseChoices(rec.Body.Bytes(), stream)
+			require.NoError(t, err)
+			assert.Equal(t, test.want, choices["0"].text.String())
+			if test.want == input {
+				assert.Equal(t, body, rec.Body.String())
+			}
+		}
+	}
+}
+
+func TestReceiveAdmissionIdentifiesSetupWithoutRawData(t *testing.T) {
+	previous := constant.BodyAuditEnabled
+	t.Cleanup(func() { constant.BodyAuditEnabled = previous })
+	for _, enabled := range []bool{true, false} {
+		constant.BodyAuditEnabled = enabled
+		for _, script := range []bool{true, false} {
+			ctx := newFilterTestContext()
+			AttachAdaptationDiagnostic(ctx, newAdaptationDiagnostic())
+			preset := &dto.SillyTavernPresetConfig{EnableEmbeddedRegex: true, RegexFailurePolicy: "error", Preset: []byte(`{"prompts":[{"identifier":"main"}],"prompt_order":[{"order":[]}],"extensions":{"regex_scripts":[{"id":"PRIVATE_ID","placement":[2],"findRegex":"PRIVATE_PATTERN","replaceString":"{{user}}"}]}}`)}
+			stage := FailureStageRegex
+			if script {
+				preset.ScriptRuntime = "spreset-v1"
+				stage = FailureStageScript
+			}
+			w := BeginResponseTextFilterWithPreset(ctx, nil, preset, "m")
+			require.NotNil(t, w)
+			require.Error(t, w.Admit(ctx))
+			require.NoError(t, w.Finish(ctx, false))
+			raw, err := common.Marshal(ctx.MustGet("preparation_failure"))
+			require.NoError(t, err)
+			require.Equal(t, string(stage), gjson.GetBytes(raw, "stage").Str)
+			require.Equal(t, enabled && !script, gjson.GetBytes(raw, "receive_rules").Exists())
+			require.NotContains(t, string(raw), "PRIVATE_")
+		}
+	}
+}
+
+func TestReceiveAuditIsolatedOnRetry(t *testing.T) {
+	previous := constant.BodyAuditEnabled
+	t.Cleanup(func() { constant.BodyAuditEnabled = previous })
+	constant.BodyAuditEnabled = true
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	base := PresetCompileTrace{Diagnostics: newAdaptationDiagnostic()}
+	base.Diagnostics.Record("precompile", "completed", "", nil)
+	filter := &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "extract", Stage: "receive", Action: "extract", Pattern: "(body)", MissingMatch: "error"}}}
+	for i, input := range []string{"missing", "body"} {
+		attempt := base.ForAttempt(ctx)
+		w := BeginResponseTextFilter(ctx, filter, "m")
+		require.NotNil(t, w)
+		_, err := w.WriteString(`{"choices":[{"message":{"content":"` + input + `"},"finish_reason":"stop"}]}`)
+		require.NoError(t, err)
+		err = w.Finish(ctx, true)
+		if i == 0 {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+		raw, err := common.Marshal(attempt.Diagnostics)
+		require.NoError(t, err)
+		require.Len(t, gjson.GetBytes(raw, `stages.#(stage=="regex")#`).Array(), 1)
+		require.Equal(t, []string{"failed", "completed"}[i], gjson.GetBytes(raw, `stages.#(stage=="regex").status`).Str)
+		require.Equal(t, "precompile", gjson.GetBytes(raw, `stages.0.stage`).Str)
+	}
+	require.Len(t, base.Diagnostics.Stages, 1)
+}
+
+func TestReceiveRulesAuditAndPreviewMandatoryMatch(t *testing.T) {
+	previous := constant.BodyAuditEnabled
+	t.Cleanup(func() { constant.BodyAuditEnabled = previous })
+	cfg := &dto.ResponseTextFilter{Mode: "rules", FailurePolicy: "passthrough", Rules: []dto.TextRegexRule{
+		{ID: "PRIVATE_remove", Name: "PRIVATE_name", Stage: "receive", Action: "replace", Pattern: "/PRIVATE_original/g", Replacement: "PRIVATE_new"},
+		{ID: "PRIVATE_require", Stage: "receive", Action: "extract", Pattern: "PRIVATE_missing", MissingMatch: "error"},
+	}}
+	_, err := PreviewTextRegex(cfg, nil, "m", "receive", "assistant", 0, "PRIVATE_original")
+	assert.Error(t, err, "a mandatory miss must not look like a safe fallback in the editor")
+	for _, enabled := range []bool{true, false} {
+		constant.BodyAuditEnabled = enabled
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		diag := newAdaptationDiagnostic()
+		AttachAdaptationDiagnostic(ctx, diag)
+		writer := BeginResponseTextFilter(ctx, cfg, "m")
+		require.NotNil(t, writer)
+		_, err = writer.WriteString(`{"choices":[{"message":{"content":"PRIVATE_original PRIVATE_original"},"finish_reason":"stop"}]}`)
+		require.NoError(t, err)
+		require.Error(t, writer.Finish(ctx, true))
+		assert.Empty(t, rec.Body.String())
+		raw, err := common.Marshal(diag)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "PRIVATE_")
+		stage := gjson.GetBytes(raw, `stages.#(stage=="regex")`)
+		assert.Equal(t, "failed", stage.Get("status").Str)
+		assert.Equal(t, enabled, stage.Get("details.rules").Exists())
+		if enabled {
+			assert.Equal(t, int64(2), stage.Get("details.rules.0.matches").Int())
+			assert.Equal(t, "required", stage.Get("details.rules.1.status").Str)
+			assert.True(t, stage.Get("details.stopped").Bool())
+		}
 	}
 }
 

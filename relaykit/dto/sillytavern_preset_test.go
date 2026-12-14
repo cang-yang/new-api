@@ -2,11 +2,40 @@ package dto
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPresetRegexCompatibilityIdentities(t *testing.T) {
+	prefix := strings.Repeat("正", 42) + "ab"
+	var rules []map[string]any
+	for _, id := range []any{nil, nil, 7, "7", prefix, prefix + "A", prefix + "B"} {
+		rules = append(rules, map[string]any{"id": id, "findRegex": "/x/g", "placement": []int{2}, "replaceString": "xx", "scriptName": "test"})
+	}
+	data, err := kitutil.Marshal(map[string]any{"prompts": []any{map[string]any{"identifier": "main"}}, "prompt_order": []any{map[string]any{"order": []any{}}}, "extensions": map[string]any{"regex_scripts": rules, "SPreset": map[string]any{"RegexBinding": map[string]any{"regexes": rules}}}})
+	require.NoError(t, err)
+	raw := string(data)
+	cfg := SillyTavernPresetConfig{Preset: data, EnableEmbeddedRegex: true, RegexOverrides: map[string]bool{prefix + "A": false}}
+	parsed, err := cfg.ParseAndValidate()
+	require.NoError(t, err)
+	scripts := parsed.Extensions.RegexScripts
+	require.Len(t, scripts, len(rules))
+	require.Equal(t, raw, string(cfg.Preset))
+	require.Equal(t, prefix+"A", scripts[5].ID)
+	seen := map[string]bool{}
+	for _, s := range scripts {
+		key := s.CopyID()
+		require.NotEmpty(t, key)
+		require.LessOrEqual(t, len(key), 128)
+		require.False(t, seen[key])
+		seen[key] = true
+	}
+	require.Equal(t, prefix, scripts[4].CopyID())
+	require.Equal(t, "7", scripts[3].CopyID())
+}
 
 func TestPresetRegexSourcesMergeByIdentity(t *testing.T) {
 	first := json.RawMessage(`{"id":"history","scriptName":"Hide earlier analysis","findRegex":"/secret/g","replaceString":"","placement":[2],"promptOnly":true}`)

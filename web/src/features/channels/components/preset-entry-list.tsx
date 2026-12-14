@@ -34,26 +34,38 @@ import {
 import { CSS } from '@dnd-kit/utilities'
 import { DragDropVerticalIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { useId, useState } from 'react'
+import { memo, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import { Field, FieldLabel } from '@/components/ui/field'
+import {
+  InputGroup,
+  InputGroupInput,
+  InputGroupAddon,
+  InputGroupButton,
+} from '@/components/ui/input-group'
 import { Switch } from '@/components/ui/switch'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import type { PresetEntry } from '../lib/sillytavern-editor'
 
 type Props = {
+  onAdd?: () => void
+  hasRadioGroups?: boolean
   entries: PresetEntry[]
   selected: string
   search: string
+  searchBody: boolean
+  onSearchBody: (include: boolean) => void
   disabled?: boolean
   canRestore: boolean
   onSearch: (value: string) => void
-  onSelect: (identifier: string) => void
+  onSelect: (identifier: string, caret?: number) => void
   onToggle: (identifiers: string[], enabled: boolean) => void
   onRestore: () => void
   onReorder: (identifier: string, target: string) => void
@@ -61,13 +73,41 @@ type Props = {
 }
 
 export function PresetEntryList(props: Props) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const instructionsId = useId()
+  const searchRef = useRef<HTMLInputElement>(null)
+  const contentId = useId()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const [active, setActive] = useState<string | null>(null)
   const [over, setOver] = useState<string | null>(null)
-  const query = props.search.trim().toLocaleLowerCase()
-  const entries = props.entries.filter((entry) =>
-    `${entry.name} ${entry.identifier}`.toLocaleLowerCase().includes(query)
+  const query = props.search.trim().toLowerCase()
+  const index = useMemo(
+    () =>
+      props.entries.map((entry) => ({
+        label: `${entry.name} ${entry.identifier}`.toLowerCase(),
+        body:
+          props.searchBody && !entry.marker && typeof entry.content === 'string'
+            ? entry.content
+            : '',
+      })),
+    [props.entries, props.searchBody]
+  )
+  // Literal, case-insensitive matching in the original string keeps offsets
+  // correct even when a Unicode character expands during case conversion.
+  const pattern =
+    query && props.searchBody
+      ? new RegExp(
+          props.search.trim().replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&'),
+          'iu'
+        )
+      : null
+  const hits = pattern ? index.map((i) => pattern.exec(i.body)) : null
+  const entries = props.entries.filter(
+    (_, i) => index[i].label.includes(query) || hits?.[i]
+  )
+  const order = useMemo(
+    () => props.entries.map((e) => e.identifier),
+    [props.entries]
   )
   const sortingDisabled = !!props.disabled || !!query || entries.length < 2
   const sensors = useSensors(
@@ -88,16 +128,61 @@ export function PresetEntryList(props: Props) {
   return (
     <section
       aria-label={t('Preset entry list')}
-      className='flex h-full min-h-0 flex-col'
+      className='flex h-full min-h-0 flex-col [@media(max-height:550px)]:overflow-y-auto [@media(max-height:550px)]:overscroll-contain'
     >
-      <div className='flex shrink-0 flex-col gap-3 border-b p-4'>
-        <Input
-          value={props.search}
-          onChange={(event) => props.onSearch(event.target.value)}
-          aria-label={t('Search preset entries')}
-          placeholder={t('Search preset entries')}
-        />
+      <div className='flex shrink-0 flex-col gap-3 border-b p-4 [@media(max-height:550px)]:gap-1 [@media(max-height:550px)]:p-2'>
+        <InputGroup className='min-h-11 sm:min-h-0'>
+          <InputGroupInput
+            ref={searchRef}
+            value={props.search}
+            onChange={(event) => props.onSearch(event.target.value)}
+            aria-label={t('Search preset entries')}
+            placeholder={t('Search preset entries')}
+          />
+          {props.search && (
+            <InputGroupAddon align='inline-end'>
+              <InputGroupButton
+                aria-label={t('Clear search')}
+                size='icon-sm'
+                onClick={() => {
+                  props.onSearch('')
+                  searchRef.current?.focus()
+                }}
+              >
+                <span aria-hidden='true'>×</span>
+              </InputGroupButton>
+            </InputGroupAddon>
+          )}
+        </InputGroup>
+        <Field orientation='horizontal' className='flex-wrap gap-2'>
+          <Switch
+            id={contentId}
+            size='sm'
+            checked={props.searchBody}
+            onCheckedChange={props.onSearchBody}
+          />
+          <FieldLabel htmlFor={contentId} className='text-xs'>
+            {t('Search prompt text too')}
+          </FieldLabel>
+          <span
+            role='status'
+            className='text-muted-foreground ms-auto text-xs tabular-nums'
+          >
+            {formatNumber(entries.length, locale)} /{' '}
+            {formatNumber(props.entries.length, locale)}
+          </span>
+        </Field>
         <div className='flex flex-wrap gap-1'>
+          {props.onAdd && (
+            <Button
+              type='button'
+              size='sm'
+              disabled={props.disabled}
+              onClick={props.onAdd}
+            >
+              {t('New entry')}
+            </Button>
+          )}
           <Button
             type='button'
             variant='outline'
@@ -129,9 +214,11 @@ export function PresetEntryList(props: Props) {
         </div>
         <p
           id={instructionsId}
-          className='text-muted-foreground text-xs leading-relaxed'
+          className='text-muted-foreground text-xs leading-relaxed [@media(max-height:550px)]:sr-only'
         >
           {query ? t('Clear search to reorder entries.') : instructions}
+          {props.hasRadioGroups &&
+            ` ${t('Bulk enable skips groups with multiple visible choices.')}`}
         </p>
       </div>
       <DndContext
@@ -182,8 +269,8 @@ export function PresetEntryList(props: Props) {
           props.onDragging(false)
         }}
       >
-        <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain p-2'>
-          {entries.length === 0 ? (
+        <div className='min-h-0 flex-1 overflow-y-auto overscroll-contain p-2 [@media(max-height:550px)]:flex-none [@media(max-height:550px)]:overflow-visible'>
+          {entries.length === 0 && (
             <EmptyState
               className='min-h-40'
               title={
@@ -192,35 +279,36 @@ export function PresetEntryList(props: Props) {
                   : t('No preset entries')
               }
             />
-          ) : (
-            <SortableContext
-              items={entries.map((entry) => entry.identifier)}
-              strategy={verticalListSortingStrategy}
-            >
-              <ul
-                aria-label={t('Preset entries')}
-                className='flex flex-col gap-1'
-              >
-                {entries.map((entry) => (
-                  <PresetEntryRow
-                    key={entry.identifier}
-                    entry={entry}
-                    selected={props.selected === entry.identifier}
-                    disabled={props.disabled}
-                    sortingDisabled={sortingDisabled}
-                    instructionsId={instructionsId}
-                    onSelect={props.onSelect}
-                    onToggle={props.onToggle}
-                    insertion={
-                      over === entry.identifier && active !== over
-                        ? insertionSide
-                        : undefined
-                    }
-                  />
-                ))}
-              </ul>
-            </SortableContext>
           )}
+          {/* Keep sortable rows mounted across queries, including zero hits.
+              Filtering disables sorting and hides non-matches from focus. */}
+          <SortableContext items={order} strategy={verticalListSortingStrategy}>
+            <ul
+              aria-label={t('Preset entries')}
+              className='flex flex-col gap-1'
+            >
+              {props.entries.map((entry, i) => (
+                <PresetEntryRow
+                  key={entry.identifier}
+                  hidden={!index[i].label.includes(query) && !hits?.[i]}
+                  start={hits?.[i]?.index}
+                  length={hits?.[i]?.[0].length}
+                  entry={entry}
+                  selected={props.selected === entry.identifier}
+                  disabled={props.disabled}
+                  sortingDisabled={sortingDisabled}
+                  instructionsId={instructionsId}
+                  onSelect={props.onSelect}
+                  onToggle={props.onToggle}
+                  insertion={
+                    over === entry.identifier && active !== over
+                      ? insertionSide
+                      : undefined
+                  }
+                />
+              ))}
+            </ul>
+          </SortableContext>
         </div>
         {createPortal(
           <DragOverlay dropAnimation={null}>
@@ -248,8 +336,11 @@ export function PresetEntryList(props: Props) {
   )
 }
 
-function PresetEntryRow(props: {
+const PresetEntryRow = memo(function PresetEntryRow(props: {
   entry: PresetEntry
+  hidden: boolean
+  start?: number
+  length?: number
   selected: boolean
   disabled?: boolean
   sortingDisabled: boolean
@@ -264,15 +355,20 @@ function PresetEntryRow(props: {
     disabled: props.sortingDisabled,
   })
   const name = props.entry.name || props.entry.identifier
+  const start = props.start
+  const end = (start ?? 0) + (props.length ?? 0)
+  const text = props.entry.content
   return (
     <li
+      hidden={props.hidden}
       ref={sortable.setNodeRef}
       style={{
         transform: CSS.Transform.toString(sortable.transform),
         transition: sortable.transition,
       }}
       className={cn(
-        'relative flex min-w-0 items-center gap-1 rounded-lg border border-transparent px-1',
+        'relative min-w-0 items-center gap-1 rounded-lg border border-transparent px-1',
+        props.hidden ? 'hidden' : 'flex',
         props.selected && 'bg-accent border-border',
         sortable.isDragging && 'opacity-30'
       )}
@@ -305,7 +401,14 @@ function PresetEntryRow(props: {
         variant='ghost'
         className='h-auto min-w-0 flex-1 justify-start px-1 py-3 text-start whitespace-normal'
         aria-pressed={props.selected}
-        onClick={() => props.onSelect(props.entry.identifier)}
+        onClick={() =>
+          props.onSelect(
+            props.entry.identifier,
+            start === undefined
+              ? undefined
+              : text.slice(0, end).replaceAll('\r\n', '\n').length
+          )
+        }
       >
         <span className='flex min-w-0 flex-col gap-1'>
           <span className='line-clamp-2 [overflow-wrap:anywhere] break-words'>
@@ -314,6 +417,15 @@ function PresetEntryRow(props: {
           <span className='text-muted-foreground text-xs font-normal'>
             {props.entry.marker ? t('Context marker') : props.entry.role}
           </span>
+          {start !== undefined && (
+            <span className='text-muted-foreground line-clamp-2 text-xs font-normal [overflow-wrap:anywhere]'>
+              {start > 12 ? '…' : ''}
+              {text.slice(Math.max(0, start - 12), start)}
+              <mark>{text.slice(start, Math.min(start + 48, end))}</mark>
+              {text.slice(end, end + 18)}
+              {end + 18 < text.length ? '…' : ''}
+            </span>
+          )}
         </span>
       </Button>
       <Switch
@@ -329,4 +441,4 @@ function PresetEntryRow(props: {
       />
     </li>
   )
-}
+})

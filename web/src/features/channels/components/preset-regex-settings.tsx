@@ -24,11 +24,17 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Switch } from '@/components/ui/switch'
 
+import { presetRecord } from '../lib/preset-script-preparation'
+import { regexOwnership, scriptCopies } from '../lib/regex-ownership'
 import { parsePresetEditor } from '../lib/sillytavern-editor'
+import { PresetRegexComparison, RegexScope } from './preset-regex-comparison'
 import { RegexFailurePolicy } from './regex-failure-policy'
+import { ChannelCopies, OwnershipNote } from './regex-ownership'
 
 export function PresetRegexSettings(props: {
   config: Record<string, unknown>
+  sendRulesValue?: string
+  models?: unknown
   onChange: (value: string) => void
   disabled?: boolean
 }) {
@@ -38,60 +44,46 @@ export function PresetRegexSettings(props: {
     return <EmptyState title={t('No embedded regex scripts')} />
   }
   const source = parsed.config.regex_conflict_source
+  const owner = regexOwnership(props.config, props.sendRulesValue, props.models)
   const unresolved =
     parsed.regexConflicts.length > 0 &&
     source !== 'spreset' &&
     source !== 'tavern'
   return (
     <section
-      className='flex flex-col gap-4'
+      className='flex min-w-0 flex-col gap-4'
       aria-label={t('Embedded regex scripts')}
     >
       <div className='flex flex-col gap-4'>
-        {parsed.regexConflicts.length > 0 && (
-          <Alert>
-            <AlertTitle>{t('Different copies of the same regex')}</AlertTitle>
+        {parsed.regexScripts.some((script) => script.localID) && (
+          <Alert role='status'>
             <AlertDescription>
-              <p>
-                {t(
-                  'Choose which copy to run for conflicting rules. Both originals are kept.'
-                )}
-              </p>
-              <p className='break-all'>
-                {parsed.regexScripts
-                  .filter((rule) => parsed.regexConflicts.includes(rule.id))
-                  .map((rule) => rule.name)
-                  .join(' · ')}
-              </p>
-              <div className='flex flex-wrap gap-2'>
-                {(['tavern', 'spreset'] as const).map((key) => (
-                  <Button
-                    key={key}
-                    type='button'
-                    size='sm'
-                    variant={key === source ? 'default' : 'outline'}
-                    aria-pressed={key === source}
-                    disabled={props.disabled}
-                    onClick={() =>
-                      props.onChange(
-                        JSON.stringify({
-                          ...parsed.config,
-                          regex_conflict_source: key,
-                        })
-                      )
-                    }
-                  >
-                    {key === 'tavern' ? 'SillyTavern' : 'SPreset'}
-                  </Button>
-                ))}
-              </div>
+              {t(
+                'Local IDs link these rules to the channel. The original preset is unchanged.'
+              )}
             </AlertDescription>
           </Alert>
+        )}
+        {parsed.regexConflicts.length > 0 && (
+          <PresetRegexComparison
+            owner={owner}
+            config={props.config}
+            disabled={props.disabled}
+            copies={parsed.regexCopies}
+            onSelect={(source) =>
+              props.onChange(
+                JSON.stringify({
+                  ...props.config,
+                  regex_conflict_source: source,
+                })
+              )
+            }
+          />
         )}
         <div className='flex items-center justify-between gap-3'>
           <div className='flex items-center gap-2'>
             <h4 className='text-sm font-semibold'>
-              {t('Embedded regex scripts')}
+              {t('Receive')} · {t('Embedded regex scripts')}
             </h4>
             <Badge variant='secondary'>{parsed.regexScripts.length}</Badge>
           </div>
@@ -139,9 +131,13 @@ export function PresetRegexSettings(props: {
         </p>
         <p className='text-muted-foreground text-xs'>
           {t(
-            'Imported scripts are available but both receive and send processing require explicit enablement.'
+            'Scope shows eligible messages, not actual matches. Depth 0 is the last message or the current reply.'
           )}
         </p>
+        {owner &&
+          parsed.regexScripts.some(
+            (script) => scriptCopies(owner, script).length > 0
+          ) && <OwnershipNote />}
         <RegexFailurePolicy
           embedded
           value={parsed.config.regex_failure_policy}
@@ -170,10 +166,10 @@ export function PresetRegexSettings(props: {
         {parsed.regexScripts.map((script) => (
           <div
             key={script.id || script.name}
-            className='flex items-center gap-3 px-4 py-3'
+            className='flex items-center gap-3 py-3 sm:px-4'
           >
-            <div className='min-w-0 flex-1 space-y-1'>
-              <p className='text-sm font-medium break-words'>{script.name}</p>
+            <div className='flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere]'>
+              <p className='text-sm font-medium'>{script.name}</p>
               {script.generatesHtml && (
                 <Badge
                   variant='outline'
@@ -182,25 +178,54 @@ export function PresetRegexSettings(props: {
                   {t('May generate HTML')}
                 </Badge>
               )}
-              <p className='text-muted-foreground text-xs'>
-                {script.markdownOnly && !script.promptOnly && (
-                  <span>
-                    {t('Tavern display only · not run on API messages')}
-                  </span>
+              <div className='text-muted-foreground text-xs'>
+                {unresolved && parsed.regexConflicts.includes(script.id) ? (
+                  t('Different copies of the same regex')
+                ) : (
+                  <RegexScope rule={script} />
                 )}
-                {script.sendSide && <span>{t('Send-side')} · </span>}
-                {script.responseSide
-                  ? t(
-                      'Response-side · incompatible syntax is skipped with a warning'
-                    )
-                  : !script.sendSide &&
-                    !script.markdownOnly &&
-                    t('Unsupported placement · preserved only')}
-              </p>
+              </div>
+              {!(unresolved && parsed.regexConflicts.includes(script.id)) && (
+                <ChannelCopies owner={owner} script={script} />
+              )}
+              {script.overridden && (
+                <div className='flex flex-wrap items-center gap-2 text-xs'>
+                  <span>
+                    {t('Override')}:{' '}
+                    {script.enabled ? t('Enabled') : t('Disabled')}
+                  </span>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    className='h-auto max-w-full whitespace-normal max-sm:min-h-11'
+                    disabled={props.disabled || unresolved}
+                    aria-label={`${t('Use default')} · ${script.name}`}
+                    onClick={() => {
+                      const overrides = {
+                        ...presetRecord(parsed.config.regex_overrides),
+                      }
+                      delete overrides[script.id]
+                      props.onChange(
+                        JSON.stringify({
+                          ...parsed.config,
+                          regex_overrides: Object.keys(overrides).length
+                            ? overrides
+                            : undefined,
+                        })
+                      )
+                    }}
+                  >
+                    {t('Use default')}
+                  </Button>
+                </div>
+              )}
             </div>
             <Switch
               checked={
-                script.enabled && (script.responseSide || script.sendSide)
+                !(unresolved && parsed.regexConflicts.includes(script.id)) &&
+                script.enabled &&
+                (script.responseSide || script.sendSide)
               }
               disabled={
                 props.disabled ||

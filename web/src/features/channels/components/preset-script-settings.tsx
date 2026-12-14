@@ -44,15 +44,26 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import {
+  useChannelImport,
+  type PendingImport,
+} from '../hooks/use-channel-import'
+import {
   applyScriptPreparation,
+  blocksBundledMode,
   discoverPresetScripts,
+  enabledHelpers,
+  firstScriptIssue,
+  helperDigest,
   hasSPreset,
   preparePresetScripts,
   scriptPreparationIssueMessage,
   presetRecord as record,
+  type PreparedScript,
+  type ScriptFileReport,
 } from '../lib/preset-script-preparation'
 import { ConfigurationExportButton } from './configuration-export-button'
 import {
@@ -63,6 +74,12 @@ import { PresetDefaultOutput } from './preset-default-output'
 import { ReplyAdapterSettings } from './reply-adapter-settings'
 
 type Props = {
+  scripts?: PreparedScript[]
+  onFileReport?: (report?: ScriptFileReport) => void
+  onPending?: (operation: PendingImport | undefined) => void
+  blockedScriptRef?: React.Ref<HTMLLIElement>
+  defaultModel?: string
+  previewFields?: Record<string, unknown>
   channelType?: number
   config: Record<string, unknown>
   onChange: (config: Record<string, unknown>) => void
@@ -75,42 +92,54 @@ export function PresetScriptSettings(props: Props) {
   const supported = hasSPreset(props.config)
   const enabled = props.config.script_runtime === 'spreset-v1'
   const tavernEnabled = props.config.script_runtime === 'tavern-v1'
-  const scripts = discoverPresetScripts(props.config)
-  const hasScripts = scripts.some((script) => script.enabled)
-  const [preparing, setPreparing] = useState(false)
-  const bundleInput = useRef<HTMLInputElement>(null)
-  const preparationAbort = useRef<AbortController | null>(null)
-  const importRevision = useRef({ active: true, sequence: 0 })
-  useLayoutEffect(() => {
-    const revision = { active: true, sequence: 0 }
-    importRevision.current = revision
-    setPreparing(false)
-    return () => {
-      revision.active = false
-      preparationAbort.current?.abort()
-    }
-  }, [props.config, props.disabled])
-  const [bundleError, setBundleError] = useState(false)
-  const supersedeScriptOperation = () => {
-    preparationAbort.current?.abort()
-    preparationAbort.current = null
-    setPreparing(false)
-    const revision = importRevision.current
-    return { revision, sequence: ++revision.sequence }
+  const scripts = props.scripts ?? discoverPresetScripts(props.config)
+  const companions = record(props.config.companion_scripts)
+  const activeIds = new Set<string>()
+  const conflicts = new Set<string>()
+  for (const { id, enabled } of scripts) {
+    if (!enabled) continue
+    if (activeIds.has(id)) conflicts.add(id)
+    activeIds.add(id)
   }
+  // Duplicate and missing IDs are valid diagnostics. Keep each row visible.
+  const occurrences = new Map<string, number>()
+  const scriptRows = scripts.map((script) => {
+    const identity = JSON.stringify([script.id, script.name, script.enabled])
+    const occurrence = occurrences.get(identity) ?? 0
+    occurrences.set(identity, occurrence + 1)
+    const selected =
+      script.enabled &&
+      (tavernEnabled || (enabled && Object.hasOwn(companions, script.id)))
+    return { script, selected, key: `${identity}:${occurrence}` }
+  })
+  const helpers = enabledHelpers(props.config)
+  const operation = useChannelImport(props.disabled, props.onPending)
+  const pinning = operation.pending?.kind === 'check'
+  const hasScripts = scripts.some((script) => script.enabled)
+  const firstIssue = firstScriptIssue(scripts)
+  const incompatible = !!firstIssue && blocksBundledMode(firstIssue)
+  const canRunBundled = hasScripts && !incompatible
+  const preparing = operation.pending?.kind === 'dependencies'
+  const bundleInput = useRef<HTMLInputElement>(null)
+  const cancelOperation = operation.cancel
+  useLayoutEffect(() => {
+    cancelOperation()
+  }, [props.config, cancelOperation])
+  const [bundleError, setBundleError] = useState(false)
   const selectRuntime = (mode: string) => {
     if (
       props.disabled ||
       (mode === 'spreset-v1' && !supported) ||
-      (mode === 'tavern-v1' && !hasScripts)
+      (mode === 'tavern-v1' && !canRunBundled)
     ) {
       return
     }
-    supersedeScriptOperation()
+    operation.cancel()
     const next: Record<string, unknown> = {
       ...props.config,
       script_runtime: mode,
     }
+    if (mode !== 'spreset-v1') delete next.companion_scripts
     if (mode && record(props.config.tool_text).enabled === true) {
       next.tool_text = { ...record(props.config.tool_text), enabled: false }
     }
@@ -134,6 +163,14 @@ export function PresetScriptSettings(props: Props) {
       aria-label={t('Script compatibility')}
     >
       <PresetAdapterOverview config={props.config} />
+      <PresetCapabilityReportSettings
+        defaultModel={props.defaultModel}
+        previewFields={props.previewFields}
+        channelType={props.channelType}
+        config={props.config}
+        onChange={props.onChange}
+        disabled={props.disabled}
+      />
       <PresetDefaultOutput
         config={props.config}
         onChange={props.onChange}
@@ -148,10 +185,20 @@ export function PresetScriptSettings(props: Props) {
             'Choose how this preset handles messages and replies. Only run extras from authors you trust.'
           )}
         </FieldDescription>
+        {record(props.config.tool_text).enabled === true &&
+          (supported || canRunBundled) && (
+            <FieldDescription className='text-foreground'>
+              {t(
+                'Enabling a script mode turns off native tool-text transport.'
+              )}
+            </FieldDescription>
+          )}
         <p role='status' className='text-sm font-medium'>
           {!enabled && !tavernEnabled && t('Current draft: preset extras off')}
           {enabled && t('Current draft: use preset settings (SPreset)')}
-          {tavernEnabled && t('Current draft: run bundled scripts')}
+          {tavernEnabled &&
+            canRunBundled &&
+            t('Current draft: run bundled scripts')}
         </p>
         <RadioGroup
           aria-labelledby={`${id}-mode`}
@@ -219,12 +266,12 @@ export function PresetScriptSettings(props: Props) {
             <FieldLabel htmlFor={`${id}-tavern`} className='min-w-0'>
               <Field
                 orientation='horizontal'
-                data-disabled={props.disabled || !hasScripts}
+                data-disabled={props.disabled || !canRunBundled}
               >
                 <RadioGroupItem
                   id={`${id}-tavern`}
                   value='tavern-v1'
-                  disabled={props.disabled || !hasScripts}
+                  disabled={props.disabled || !canRunBundled}
                   aria-labelledby={`${id}-tavern-label`}
                   aria-describedby={`${id}-tavern-hint`}
                 />
@@ -233,9 +280,13 @@ export function PresetScriptSettings(props: Props) {
                     {t('Run bundled scripts')}
                   </span>
                   <FieldDescription id={`${id}-tavern-hint`}>
-                    {t(
-                      'Run the scripts below that the author enabled. Choose this when the author asks you to enable Tavern Helper scripts.'
-                    )}
+                    {incompatible
+                      ? t(
+                          'Some enabled scripts cannot run here. Their files are preserved.'
+                        )
+                      : t(
+                          'Run the scripts below that the author enabled. Choose this when the author asks you to enable Tavern Helper scripts.'
+                        )}
                   </FieldDescription>
                 </div>
               </Field>
@@ -386,16 +437,10 @@ export function PresetScriptSettings(props: Props) {
             )}
           </FieldDescription>
         </FieldGroup>
-        <PresetCapabilityReportSettings
-          channelType={props.channelType}
-          config={props.config}
-          onChange={props.onChange}
-          disabled={props.disabled}
-        />
         {supported && scripts.length > 0 && (
           <p className='text-muted-foreground text-sm'>
             {t(
-              'SPreset settings and bundled scripts are separate processing modes. In SPreset mode, browser menus and visual styling scripts are not run.'
+              'SPreset can run selected inline text helpers before request processing and after reply formatting. Do not select menus or loaders. Reconfirm changed scripts.'
             )}
           </p>
         )}
@@ -406,15 +451,22 @@ export function PresetScriptSettings(props: Props) {
             )}
           </p>
         )}
-        {((enabled && !supported) || (tavernEnabled && !hasScripts)) && (
+        {((enabled && !supported) || (tavernEnabled && !canRunBundled)) && (
           <Alert>
             <AlertTitle>{t('The selected option is unavailable')}</AlertTitle>
             <AlertDescription>
-              {enabled
-                ? t('Choose Off or import a preset with SPreset settings.')
-                : t(
-                    'No author-enabled scripts are available. Choose Off or import a preset with enabled scripts.'
-                  )}
+              {enabled &&
+                t('Choose Off or import a preset with SPreset settings.')}
+              {tavernEnabled &&
+                incompatible &&
+                t(
+                  'Turn off preset extras or choose a compatible mode before saving.'
+                )}
+              {tavernEnabled &&
+                !hasScripts &&
+                t(
+                  'No author-enabled scripts are available. Choose Off or import a preset with enabled scripts.'
+                )}
             </AlertDescription>
           </Alert>
         )}
@@ -441,28 +493,100 @@ export function PresetScriptSettings(props: Props) {
             )}
           </p>
           <ul aria-label={t('Preset scripts')} className='min-w-0 space-y-2'>
-            {scripts.map((script) => (
+            {scriptRows.map(({ script, key, selected }) => (
               <li
-                key={`${script.id}-${script.name}`}
+                key={key}
+                ref={script === firstIssue ? props.blockedScriptRef : undefined}
+                tabIndex={script === firstIssue ? -1 : undefined}
                 className='flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2'
               >
                 <span className='min-w-0 text-sm break-words'>
                   {script.name || t('Unnamed script')}
                 </span>
+                {enabled &&
+                  script.enabled &&
+                  script.id &&
+                  ((!blocksBundledMode(script) && !conflicts.has(script.id)) ||
+                    Object.hasOwn(companions, script.id)) && (
+                    <FieldLabel>
+                      <Switch
+                        checked={Object.hasOwn(companions, script.id)}
+                        disabled={
+                          props.disabled ||
+                          pinning ||
+                          preparing ||
+                          (!Object.hasOwn(companions, script.id) &&
+                            (Object.keys(companions).length >= 32 ||
+                              !helpers.some(
+                                (h) =>
+                                  h.id === script.id &&
+                                  typeof h.content === 'string' &&
+                                  h.content.trim() &&
+                                  !/^https?:\/\//i.test(h.content.trim()) &&
+                                  !/^\s*import\s*(?:\(|["'{*]|\w)/m.test(
+                                    h.content
+                                  ) &&
+                                  !/\b(?:document|localStorage|sessionStorage)\s*\./.test(
+                                    h.content
+                                  )
+                              )))
+                        }
+                        onCheckedChange={async (checked) => {
+                          const signal = operation.begin(
+                            script.name || script.id,
+                            'check'
+                          )
+                          const next = { ...companions }
+                          const source = helpers.find(
+                            (h) => h.id === script.id
+                          )?.content
+                          try {
+                            if (checked && typeof source === 'string') {
+                              next[script.id] = await helperDigest(source)
+                            } else delete next[script.id]
+                            if (!signal.aborted) {
+                              props.onChange({
+                                ...props.config,
+                                companion_scripts: next,
+                              })
+                            }
+                          } catch (error) {
+                            if (!signal.aborted) handleServerError(error)
+                          } finally {
+                            if (!signal.aborted) operation.finish(signal)
+                          }
+                        }}
+                      />
+                      <span>{t('Run with SPreset')}</span>
+                      <span className='sr-only'>· {script.name}</span>
+                    </FieldLabel>
+                  )}
+                {script.status === 'failed' &&
+                  !blocksBundledMode(script) &&
+                  !selected && (
+                    <Badge variant='outline'>
+                      {t('Not used in this mode')}
+                    </Badge>
+                  )}
                 <Badge
                   variant={
-                    tavernEnabled && script.status === 'failed'
+                    blocksBundledMode(script) ||
+                    (script.status === 'failed' && selected)
                       ? 'destructive'
                       : 'secondary'
                   }
                 >
                   {script.status === 'prepared' && t('Files checked')}
                   {script.status === 'disabled' && t('Disabled by author')}
-                  {script.status === 'manual' && t('Not checked')}
+                  {script.status === 'manual' &&
+                    (script.issues.length
+                      ? t('Needs review')
+                      : t('Not checked'))}
+                  {blocksBundledMode(script) &&
+                    t('Preserved only · cannot run')}
                   {script.status === 'failed' &&
-                    (tavernEnabled
-                      ? t('Check failed')
-                      : t('Not used in this mode'))}
+                    !blocksBundledMode(script) &&
+                    t('Check failed')}
                 </Badge>
                 {script.issues.map((issue) => (
                   <p
@@ -485,25 +609,19 @@ export function PresetScriptSettings(props: Props) {
             variant='outline'
             disabled={props.disabled || preparing || !hasScripts}
             onClick={async () => {
-              const { revision, sequence } = supersedeScriptOperation()
-              const controller = new AbortController()
-              preparationAbort.current = controller
-              setPreparing(true)
+              const signal = operation.begin('', 'dependencies')
               try {
-                const result = await preparePresetScripts(
-                  props.config,
-                  controller.signal
-                )
-                if (!revision.active || sequence !== revision.sequence) return
-                props.onChange(applyScriptPreparation(props.config, result))
+                const result = await preparePresetScripts(props.config, signal)
+                if (signal.aborted) return
+                const checked = applyScriptPreparation(props.config, result)
+                props.onFileReport?.(checked.report)
+                props.onChange(checked.config)
               } catch (error) {
-                if (revision.active && sequence === revision.sequence) {
+                if (!signal.aborted) {
                   handleServerError(error)
                 }
               } finally {
-                if (revision.active && sequence === revision.sequence) {
-                  setPreparing(false)
-                }
+                if (!signal.aborted) operation.finish(signal)
               }
             }}
           >
@@ -538,11 +656,12 @@ export function PresetScriptSettings(props: Props) {
               const file = event.currentTarget.files?.[0]
               event.currentTarget.value = ''
               if (!file) return
-              const { revision, sequence } = supersedeScriptOperation()
+              const signal = operation.begin(file.name)
               try {
                 if (file.size > 2 * 1024 * 1024) throw new Error('size')
-                const value: unknown = JSON.parse(await file.text())
-                if (!revision.active || sequence !== revision.sequence) return
+                const contents = await file.text()
+                if (signal.aborted) return
+                const value: unknown = JSON.parse(contents)
                 const entries = Object.entries(record(value))
                 if (
                   !value ||
@@ -570,9 +689,11 @@ export function PresetScriptSettings(props: Props) {
                 props.onChange({ ...props.config, script_modules: value })
                 setBundleError(false)
               } catch {
-                if (revision.active && sequence === revision.sequence) {
+                if (!signal.aborted) {
                   setBundleError(true)
                 }
+              } finally {
+                if (!signal.aborted) operation.finish(signal)
               }
             }}
           />
@@ -602,7 +723,7 @@ export function PresetScriptSettings(props: Props) {
                 Object.keys(record(props.config.script_modules)).length === 0
               }
               onClick={() => {
-                supersedeScriptOperation()
+                operation.cancel()
                 props.onChange({ ...props.config, script_modules: {} })
               }}
             >

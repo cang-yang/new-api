@@ -32,6 +32,7 @@ import {
   getSelfSubscriptionFull,
 } from '@/features/subscriptions/api'
 import { useMediaQuery } from '@/hooks'
+import { useDialogState } from '@/hooks/use-dialog'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
@@ -42,12 +43,14 @@ import {
   LOG_TYPE_ALL_VALUE,
   LOG_TYPE_ENUM,
 } from '../constants'
+import type { UsageLog } from '../data/schema'
 import { shouldShowBillingSource } from '../lib/billing-source'
 import { useColumnsByCategory } from '../lib/columns'
 import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
+import { DetailsDialog } from './dialogs/details-dialog'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
 import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
@@ -85,6 +88,20 @@ interface UsageLogsTableProps {
 }
 
 export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
+  const { viewAccess } = useLogsViewScope()
+  const viewer = useAuthStore((state) => state.auth.user?.id)
+  // A responsive row may unmount while reading. Keep the selected record
+  // above both layouts, but never carry it across users or access scopes.
+  return (
+    <ScopedLogsTable
+      key={`${viewer}:${viewAccess}:${logCategory}`}
+      logCategory={logCategory}
+    />
+  )
+}
+
+function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
+  const [detail, openDetails, dialog] = useDialogState<UsageLog>()
   const { t } = useTranslation()
   const getColumnClassName = useCallback(
     () => (logCategory === 'common' ? 'py-2' : 'py-3.5'),
@@ -203,7 +220,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     logCategory,
     isAdmin,
     isRoot,
-    showBillingSource
+    showBillingSource,
+    openDetails
   )
   const isLoadingData = isLoading || (isFetching && !data)
 
@@ -229,6 +247,19 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
 
   return (
     <DataTablePage
+      afterTable={
+        detail && (
+          <DetailsDialog
+            log={detail}
+            isAdmin={isAdmin}
+            isRoot={isRoot}
+            open
+            onOpenChange={(open) => {
+              if (!open) dialog.reset()
+            }}
+          />
+        )
+      }
       table={table}
       compactPagination={isMobile && isCommon}
       columns={columns as ColumnDef<Record<string, unknown>>[]}

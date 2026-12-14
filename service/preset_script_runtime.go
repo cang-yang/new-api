@@ -76,16 +76,17 @@ var presetDataHostSource string
 var presetHistoryViewSource string
 
 type presetDataHost struct {
-	requestContext context.Context
-	Settings       json.RawMessage            `json:"settings"`
-	Metadata       json.RawMessage            `json:"metadata"`
-	MetadataLimit  int                        `json:"metadata_limit"`
-	Client         json.RawMessage            `json:"-"`
-	ToolSelection  *presetScriptToolSelection `json:"-"`
-	HistoryMode    string                     `json:"history_mode,omitempty"`
-	HistoryEnd     int                        `json:"history_end,omitempty"`
-	User           string                     `json:"user,omitempty"`
-	Char           string                     `json:"char,omitempty"`
+	requestContext   context.Context
+	Settings         json.RawMessage            `json:"settings"`
+	Metadata         json.RawMessage            `json:"metadata"`
+	MetadataLimit    int                        `json:"metadata_limit"`
+	Client           json.RawMessage            `json:"-"`
+	ToolSelection    *presetScriptToolSelection `json:"-"`
+	HistoryMode      string                     `json:"history_mode,omitempty"`
+	RegistryControls json.RawMessage            `json:"registry_controls,omitempty"`
+	HistoryEnd       int                        `json:"history_end,omitempty"`
+	User             string                     `json:"user,omitempty"`
+	Char             string                     `json:"char,omitempty"`
 }
 
 func runPresetScript(source string, input any, target any, deadline time.Time) error {
@@ -159,6 +160,7 @@ const console = Object.freeze({log(){}, warn(){}, error(){}, debug(){}, info(){}
 export function run(serialized) {
   const envelope = JSON.parse(serialized);
   const input = envelope.input;
+  if (envelope.host?.registry_controls) seedRegistryControls(envelope.host);
   const history = envelope.host?.history_mode ? presetHistoryView(input.client, envelope.host) : null;
   const metadata = envelope.host ? createPresetDataHost(envelope.host.settings, envelope.host.metadata, {}, envelope.host.metadata_limit, history?.chat) : null;
   const serialize = result => {

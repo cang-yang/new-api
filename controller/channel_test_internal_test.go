@@ -3,9 +3,13 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -21,7 +25,183 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+// Replay only the four synthetic editor submissions, never a live chat export.
+func TestLocalEditorPreviewRequests(t *testing.T) {
+	path := os.Getenv("NEW_API_EDITOR_PREVIEW_FIXTURE")
+	if path == "" {
+		t.Skip("set NEW_API_EDITOR_PREVIEW_FIXTURE to the synthetic preview recording")
+	}
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	requests := gjson.ParseBytes(data).Array()
+	require.Len(t, requests, 4)
+	for i, req := range requests {
+		require.Empty(t, req.Get("sillytavern_preset.script_runtime").String())
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/worldbook/preview", bytes.NewBufferString(req.Raw))
+		PreviewChannelWorldbook(c)
+		require.Equal(t, http.StatusOK, recorder.Code, "preview %d", i)
+		got := gjson.GetBytes(recorder.Body.Bytes(), "data")
+		require.NotEmpty(t, got.Get("draft_revision").String())
+		assert.Equal(t, req.Get("draft_revision").String(), got.Get("draft_revision").String())
+		assert.Equal(t, i == 0 || i == 3, got.Get("preset_model_mismatch").Bool())
+		final := got.Get("final_request")
+		if i == 1 {
+			assert.False(t, final.Exists())
+			assert.Equal(t, "before_scripts", got.Get("phase").String())
+			continue
+		}
+		require.Equal(t, req.Get("request.model").String(), final.Get("model").String())
+		if i == 2 {
+			assert.Contains(t, final.Get("messages.0.content").String(), "读者")
+			assert.JSONEq(t, `["请概括一下上周的讨论。"]`, final.Get(`messages.#(role=="user")#.content`).Raw)
+		} else {
+			assert.JSONEq(t, req.Get("request.messages").Raw, final.Get("messages").Raw)
+		}
+	}
+}
+
+// Only the synthetic local comparison rehearsal, never production bodies.
+func TestLocalEditorComparisonRequests(t *testing.T) {
+	path := os.Getenv("NEW_API_EDITOR_COMPARE_FIXTURE")
+	if path == "" {
+		t.Skip("set NEW_API_EDITOR_COMPARE_FIXTURE to the synthetic comparison recording")
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	rows := gjson.ParseBytes(raw).Array()
+	require.Len(t, rows, 4)
+	results := make(map[string][]string)
+	for _, req := range rows {
+		preset := req.Get("sillytavern_preset")
+		require.Empty(t, preset.Get("script_runtime").String())
+		require.True(t, req.Get("final_request").Bool())
+		require.JSONEq(t, rows[0].Get("request").Raw, req.Get("request").Raw)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/worldbook/preview", bytes.NewBufferString(req.Raw))
+		PreviewChannelWorldbook(c)
+		require.Equal(t, http.StatusOK, rec.Code)
+		data := gjson.GetBytes(rec.Body.Bytes(), "data")
+		rev := req.Get("draft_revision").String()
+		require.NotEmpty(t, rev)
+		require.Equal(t, rev, data.Get("draft_revision").String())
+		final := data.Get("final_request")
+		require.JSONEq(t, `["请概括一下上周的讨论。"]`, final.Get(`messages.#(role=="user")#.content`).Raw)
+		first := final.Get("messages.0.content").String()
+		user := preset.Get("user").String()
+		assert.Contains(t, first, user)
+		results[rev] = append(results[rev], first)
+	}
+	require.Len(t, results, 2)
+	for i, priorUser := range []string{"读者", "苍阳"} {
+		var sides []string
+		for _, first := range results[rows[2*i].Get("draft_revision").String()] {
+			if strings.Contains(first, "注重细节") && strings.Contains(first, "读者") {
+				sides = append(sides, "current")
+			}
+			if strings.Contains(first, "善于倾听") && strings.Contains(first, priorUser) {
+				sides = append(sides, "baseline")
+			}
+		}
+		assert.ElementsMatch(t, []string{"current", "baseline"}, sides)
+	}
+}
+
+// Pin the entire synthetic recording before executing the embedded helper.
+func TestLocalEditorVariablePreviews(t *testing.T) {
+	checkEditorVariablePreviews(t, "NEW_API_EDITOR_VARIABLE_FIXTURE", "a97dd847b22cb7e200b2a0789a6e41c8b56700c2a899447a8a183ad4f3a6e80e", "预设原值|脚本原值|7|true", "预设原值|轻松|-1.25|true")
+}
+
+func TestLocalEditorNestedVariablePreviews(t *testing.T) {
+	checkEditorVariablePreviews(t, "NEW_API_EDITOR_NESTED_FIXTURE", "46beddba891197d7b3f6b1d49fdbd66185b9569f3fbb33e5953c9695055307fb", "false|摘要\n要点|true|7|1", "true|摘要\n三点|true|-2.5|1")
+}
+
+func checkEditorVariablePreviews(t *testing.T, env, digest, before, after string) {
+	t.Helper()
+	path := os.Getenv(env)
+	if path == "" {
+		t.Skipf("set %s to the synthetic variable recording", env)
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, digest, fmt.Sprintf("%x", sha256.Sum256(raw)))
+	rows := gjson.ParseBytes(raw).Array()
+	require.Len(t, rows, 4)
+	require.NotEqual(t, rows[0].Get("draft_revision").String(), rows[2].Get("draft_revision").String())
+	for i, row := range rows {
+		require.JSONEq(t, rows[0].Get("request").Raw, row.Get("request").Raw)
+		require.True(t, row.Get("final_request").Bool())
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/worldbook/preview", bytes.NewBufferString(row.Raw))
+		PreviewChannelWorldbook(c)
+		require.Equal(t, http.StatusOK, rec.Code, "preview %d: %s", i, rec.Body.String())
+		result := gjson.GetBytes(rec.Body.Bytes(), "data")
+		require.Equal(t, rows[i-i%2].Get("draft_revision").String(), result.Get("draft_revision").String())
+		out := result.Get("final_request.messages")
+		require.NotEmpty(t, out.Array())
+		assert.JSONEq(t, `["请概括讨论。"]`, out.Get(`#(role=="user")#.content`).Raw)
+		expected := before
+		if i%2 == 0 {
+			expected = after
+		}
+		assert.Equal(t, expected, out.Array()[len(out.Array())-1].Get("content").String(), "preview %d", i)
+	}
+}
+
+// Optional offline bridge for trusted, synthetic packages downloaded by the
+// browser rehearsal. Exercise normal channel validation without a live store.
+func TestLocalAdaptationTransfers(t *testing.T) {
+	dir := os.Getenv("NEW_API_TRANSFER_FIXTURES")
+	if dir == "" {
+		t.Skip("set NEW_API_TRANSFER_FIXTURES to the local synthetic transfer rehearsal directory")
+	}
+	for _, name := range []string{"source", "before", "undo", "after", "restored"} {
+		t.Run(name, func(t *testing.T) {
+			data, err := os.ReadFile(filepath.Join(dir, "r5-"+name+".json"))
+			require.NoError(t, err)
+			var pack struct {
+				Format  string                 `json:"format"`
+				Version int                    `json:"version"`
+				Bundle  model.AdaptationBundle `json:"bundle"`
+			}
+			require.NoError(t, common.Unmarshal(data, &pack))
+			require.Equal(t, "new_api_adaptation", pack.Format)
+			require.Equal(t, 1, pack.Version)
+			require.NotEmpty(t, pack.Bundle)
+			settings, err := pack.Bundle.Apply(`{"destination_extension":true}`)
+			require.NoError(t, err)
+			require.Contains(t, settings, `"destination_extension":true`)
+			target := &model.Channel{Id: 2, Type: constant.ChannelTypeOpenAI, Name: "local", Models: "gpt-4o", OtherSettings: settings}
+			require.NoError(t, validateChannel(target, false))
+			if name == "source" || name == "after" {
+				// Execute only the pinned synthetic fixture's local helper.
+				require.Equal(t, "134ef1f3f0b9be3d52469bc5382437c616f2df9d73fa2070f108dea0f6f05eeb", fmt.Sprintf("%x", sha256.Sum256(data)))
+				config := target.GetOtherSettings().SillyTavernPreset
+				require.NotNil(t, config)
+				report, probeErr := service.BuildPresetCapabilityReport(config, nil)
+				require.NoError(t, probeErr)
+				assert.Equal(t, "exact", report.Mode)
+				assert.Equal(t, "tavern-v1", report.ScriptRuntime)
+				assert.True(t, report.HasScriptRuntime)
+				assert.Equal(t, "completed", report.ProbeStatus)
+				assert.Equal(t, map[string]any{"hook_ran": false, "messages_changed": false, "options_changed": false, "limited": false}, report.RequestProbe)
+			}
+			roundtrip, err := model.DecodeAdaptationBundle(target.OtherSettings)
+			require.NoError(t, err)
+			got, err := common.Marshal(roundtrip)
+			require.NoError(t, err)
+			want, err := common.Marshal(pack.Bundle)
+			require.NoError(t, err)
+			require.JSONEq(t, string(want), string(got))
+		})
+	}
+}
 
 func TestChannelTestStoresBodyAuditUnderConsumeLogRequestID(t *testing.T) {
 	db := setupModelListControllerTestDB(t)

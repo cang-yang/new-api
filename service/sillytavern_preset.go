@@ -28,6 +28,9 @@ import (
 // A plain OpenAI client can omit it: incoming system messages remain generic
 // chat history and are never guessed to be a particular SillyTavern marker.
 type SillyTavernContext struct {
+	TraceText         string `json:"-"`
+	AuditSendRules    bool   `json:"-"`
+	sendReport        *RuleReport
 	RequestContext    context.Context `json:"-"`
 	ReviewMaterial    string          `json:"-"` // workflow-owned; never a user turn or script input
 	internalReplyOnly bool            // compiler-owned; never decoded from client context
@@ -58,21 +61,23 @@ type PresetMessageSource struct {
 }
 
 type PresetCompileTrace struct {
-	preHookChange   string
-	SendFallback    bool                    `json:"send_fallback,omitempty"`
-	History         *HistoryIntegrity       `json:"-"`
-	CancelledAt     FailureStage            `json:"cancelled_at,omitempty"`
-	ReviewPlacement string                  `json:"review_placement,omitempty"`
-	Worldbook       *WorldbookPreview       `json:"worldbook,omitempty"`
-	Protocol        *PresetProtocolAudit    `json:"protocol,omitempty"`
-	Plan            *AdaptationResolvedPlan `json:"-"`
-	Summary         *AdaptationSummary      `json:"plan,omitempty"`
-	Diagnostics     *AdaptationDiagnostic   `json:"diagnostics,omitempty"`
-	Name            string                  `json:"name"`
-	Mode            string                  `json:"mode"`
-	Messages        []PresetMessageSource   `json:"messages"`
-	Warnings        []string                `json:"warnings,omitempty"`
-	ScriptResponse  *PresetScriptResponse   `json:"-"`
+	sendReport               *RuleReport
+	presetLastUserExpansions int
+	preHookChange            string
+	SendFallback             bool                    `json:"send_fallback,omitempty"`
+	History                  *HistoryIntegrity       `json:"-"`
+	CancelledAt              FailureStage            `json:"cancelled_at,omitempty"`
+	ReviewPlacement          string                  `json:"review_placement,omitempty"`
+	Worldbook                *WorldbookPreview       `json:"worldbook,omitempty"`
+	Protocol                 *PresetProtocolAudit    `json:"protocol,omitempty"`
+	Plan                     *AdaptationResolvedPlan `json:"-"`
+	Summary                  *AdaptationSummary      `json:"plan,omitempty"`
+	Diagnostics              *AdaptationDiagnostic   `json:"diagnostics,omitempty"`
+	Name                     string                  `json:"name"`
+	Mode                     string                  `json:"mode"`
+	Messages                 []PresetMessageSource   `json:"messages"`
+	Warnings                 []string                `json:"warnings,omitempty"`
+	ScriptResponse           *PresetScriptResponse   `json:"-"`
 }
 
 // MarshalJSON keeps execution evidence separate from audited request bodies.
@@ -86,6 +91,7 @@ func (trace PresetCompileTrace) MarshalJSON() ([]byte, error) {
 	if trace.Worldbook != nil {
 		preview := *trace.Worldbook
 		preview.Text = ""
+		preview.SendRules = nil
 		preview.FinalRequest = nil
 		preview.Entries = preview.Entries[:min(len(preview.Entries), 64)]
 		preview.Warnings = preview.Warnings[:min(len(preview.Warnings), 32)]
@@ -103,28 +109,29 @@ type presetMessage struct {
 }
 
 type presetMacroContext struct {
-	requestContext  context.Context
-	historyTail     []int
-	registrySync    []int
-	registrySystems []int
-	chatOffsets     []int
-	user            string
-	char            string
-	model           string
-	chatID          string
-	input           string
-	lastMessage     string
-	lastUserMessage string
-	lastCharMessage string
-	chatCount       int
-	rollsRemaining  int64
-	markers         map[string]string
-	vars            map[string]string
-	globalVars      map[string]string
-	values          map[string]string
-	warnings        map[string]bool
-	manual          map[string]string
-	now             time.Time
+	lastUserExpansions int
+	requestContext     context.Context
+	historyTail        []int
+	registrySync       []int
+	registrySystems    []int
+	chatOffsets        []int
+	user               string
+	char               string
+	model              string
+	chatID             string
+	input              string
+	lastMessage        string
+	lastUserMessage    string
+	lastCharMessage    string
+	chatCount          int
+	rollsRemaining     int64
+	markers            map[string]string
+	vars               map[string]string
+	globalVars         map[string]string
+	values             map[string]string
+	warnings           map[string]bool
+	manual             map[string]string
+	now                time.Time
 }
 
 var sillyTavernTrimMacro = regexp.MustCompile(`(?i)(?:\r?\n)*\{\{trim\}\}(?:\r?\n)*`)
@@ -133,6 +140,24 @@ var sillyTavernUTCTime = regexp.MustCompile(`(?i)^time_utc([+-]\d{1,2})$`)
 var sillyTavernLegacyMacro = regexp.MustCompile(`(?i)<(USER|BOT|CHAR|CHARIFNOTGROUP|GROUP)>`)
 
 const maxSillyTavernExpansionBytes = 8 << 20
+
+func hasUnselectedTavernScripts(entries []dto.SillyTavernHelperEntry, companions map[string]string) bool {
+	for _, entry := range entries {
+		if !entry.Enabled {
+			continue
+		}
+		if entry.Type == "folder" {
+			if hasUnselectedTavernScripts(entry.Scripts, companions) {
+				return true
+			}
+			continue
+		}
+		if _, ok := companions[entry.ID]; entry.Type != "script" || !ok {
+			return true
+		}
+	}
+	return false
+}
 
 // CompileSillyTavernPreset transforms a typed chat request before provider
 // conversion. Original message objects (including multimodal and tool fields)
@@ -180,11 +205,8 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 	}
 	trace.Name = preset.Name
 	trace.Mode = "compatibility"
-	for _, script := range preset.Extensions.TavernHelper.Scripts {
-		if config.ScriptRuntime != "tavern-v1" && script.Type == "script" && script.Enabled {
-			trace.Warnings = append(trace.Warnings, "Browser scripts are preserved but not executed; use native declarative features for server-side compatibility")
-			break
-		}
+	if config.ScriptRuntime != "tavern-v1" && hasUnselectedTavernScripts(preset.Extensions.TavernHelper.Scripts, config.CompanionScripts) {
+		trace.Warnings = append(trace.Warnings, "Browser scripts are preserved but not executed; use native declarative features for server-side compatibility")
 	}
 	_, regexWarnings := compilePresetResponseRegex(config, request.Model)
 	trace.Warnings = append(trace.Warnings, regexWarnings...)
@@ -344,7 +366,13 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 				content = strings.ReplaceAll(content, patch.Find, patch.Replace)
 			}
 		}
+		before := macro.lastUserExpansions
 		content = macro.expand(content, 0)
+		// Keep author macro evaluations separate from user turns, dynamic
+		// context markers and the later script/transport projection.
+		if !prompt.Marker {
+			trace.presetLastUserExpansions += macro.lastUserExpansions - before
+		}
 		if macro.warnings["macro expansion limit reached"] {
 			return nil, trace, fmt.Errorf("sillytavern_preset macro expansion exceeded its limit")
 		}
@@ -584,6 +612,9 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 			compiled.Messages = append(compiled.Messages, dto.Message{Role: "system", Content: instruction})
 		}
 	}
+	if context.sendReport != nil && context.sendReport.Text != nil {
+		context.sendReport.Text.Assembled = countPreviewText(compiled.Messages, context.TraceText)
+	}
 	delivered := false
 	defer func() {
 		if !delivered && trace.ScriptResponse != nil && trace.ScriptResponse.tavern != nil {
@@ -603,7 +634,7 @@ func compileSillyTavernPreset(config *dto.SillyTavernPresetConfig, request *dto.
 				}
 			}
 		}
-		if config.ScriptRuntime == "tavern-v1" {
+		if config.ScriptRuntime == "tavern-v1" || len(config.CompanionScripts) > 0 {
 			for i, item := range final {
 				if item.source == "chat_history" && (item.message.Role == "user" || item.message.Role == "assistant") {
 					macro.chatOffsets = append(macro.chatOffsets, i)
@@ -1030,6 +1061,8 @@ func (m *presetMacroContext) expand(input string, depth int) string {
 		case "lastusermessage":
 			if m.lastUserMessage == "" {
 				m.warnings["{{lastUserMessage}} has no plain-text user message in the request context"] = true
+			} else {
+				m.lastUserExpansions++
 			}
 			write(m.lastUserMessage)
 		case "lastmessage":

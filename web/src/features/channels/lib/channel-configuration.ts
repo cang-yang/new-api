@@ -42,6 +42,8 @@ export type ChannelConfigurationSection =
 
 export type ChannelConfigurationStatus =
   | 'idle'
+  | 'checking'
+  | 'warning'
   | 'configured'
   | 'ready'
   | 'error'

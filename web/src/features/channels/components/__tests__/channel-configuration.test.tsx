@@ -1449,6 +1449,134 @@ test.each([
   }
 )
 
+test('preset comparison restores loaded preset fields without overwriting the test input or channel form', async () => {
+  editingChannel.settings = JSON.stringify({
+    sillytavern_preset: {
+      user: 'old',
+      models: ['old-model'],
+      preset: {
+        prompts: [{ identifier: 'chatHistory', marker: true }],
+        prompt_order: [
+          { order: [{ identifier: 'chatHistory', enabled: true }] },
+        ],
+      },
+    },
+  })
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const payload = body as {
+      draft_revision: string
+      sillytavern_preset: { user: string }
+    }
+    return {
+      data: {
+        success: true,
+        data: {
+          draft_revision: payload.draft_revision,
+          entries: [],
+          warnings: [],
+          text: '',
+          final_request: { user: payload.sillytavern_preset.user },
+        },
+      },
+    }
+  })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  for (const [name, value] of [
+    ['Preset user name', 'reader'],
+    ['Preset model filter', 'custom-model'],
+  ]) {
+    const field = screen.getByRole('textbox', { name })
+    await user.clear(field)
+    await user.type(field, value)
+  }
+  await user.click(screen.getByRole('button', { name: 'Edit preset' }))
+  await user.click(screen.getByRole('tab', { name: 'Preview' }))
+  await user.type(
+    screen.getByLabelText('Conversation or request JSON'),
+    'hello'
+  )
+  await user.click(screen.getByRole('button', { name: 'Compare requests' }))
+  expect(await screen.findByText('/user')).toBeVisible()
+  const calls = post.mock.calls.filter(
+    (call) => call[0] === '/api/channel/worldbook/preview'
+  )
+  expect(calls.map((c) => c[1])).toEqual(
+    ['reader', 'old'].map((user, i) =>
+      expect.objectContaining({
+        request: {
+          model: 'custom-model',
+          messages: [{ role: 'user', content: 'hello' }],
+        },
+        sillytavern_preset: expect.objectContaining({
+          user,
+          models: [i ? 'old-model' : 'custom-model'],
+        }),
+      })
+    )
+  )
+})
+
+test('worldbook preview reads unsaved preset fields from the same channel as the preset editor', async () => {
+  editingChannel.settings = JSON.stringify({
+    sillytavern_preset: {
+      user: 'old',
+      preset: {
+        prompts: [{ identifier: 'chatHistory', marker: true }],
+        prompt_order: [
+          { order: [{ identifier: 'chatHistory', enabled: true }] },
+        ],
+      },
+    },
+  })
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => ({
+    data: {
+      success: true,
+      data: {
+        draft_revision: (body as { draft_revision?: string }).draft_revision,
+        entries: [],
+        warnings: [],
+        text: '',
+      },
+    },
+  }))
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const userField = screen.getByRole('textbox', { name: 'Preset user name' })
+  await user.clear(userField)
+  await user.type(userField, 'reader')
+  await user.type(
+    screen.getByRole('textbox', { name: 'Preset model filter' }),
+    'custom-model'
+  )
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  await user.click(screen.getByRole('tab', { name: 'Test matching' }))
+  await user.type(
+    screen.getByLabelText('Conversation or request JSON'),
+    'hello'
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith(
+      '/api/channel/worldbook/preview',
+      expect.objectContaining({
+        request: expect.objectContaining({ model: 'custom-model' }),
+        sillytavern_preset: expect.objectContaining({
+          user: 'reader',
+          models: ['custom-model'],
+        }),
+      }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    )
+  )
+})
+
 test('importing a SillyTavern preset saves directly without changing unrelated channel settings', async () => {
   editingChannel.settings = JSON.stringify({
     upstream_model_update_check_enabled: true,
@@ -1484,10 +1612,20 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
       type: 'application/json',
     })
   )
+  await screen.findByRole('button', { name: 'Only import preset' })
+  const channelForm = document.querySelector('#channel-form')
+  if (!channelForm) throw new Error('missing form')
+  await act(async () => {
+    fireEvent.submit(channelForm)
+  })
+  expect(put).not.toHaveBeenCalled()
   await user.click(
     await screen.findByRole('button', { name: 'Only import preset' })
   )
   await screen.findByText(/Preset file imported/)
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Edit preset' })).toHaveFocus()
+  )
   await user.type(
     screen.getByRole('textbox', { name: 'Preset user name' }),
     '苍阳'
@@ -1532,6 +1670,11 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
     })
   )
   await user.click(screen.getByRole('button', { name: 'Edit preset' }))
+  const drawer = document.querySelector('[data-slot="sheet-content"]')
+  expect(drawer).toHaveAttribute('data-nested-dialog-open')
+  expect(drawer).toHaveClass(
+    'data-[nested-dialog-open]:[&_[data-slot=sheet-footer]]:invisible'
+  )
   expect(screen.getByRole('textbox', { name: 'Prompt content' })).toHaveValue(
     'Hello'
   )
@@ -1542,6 +1685,17 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
   )
   expect(put).not.toHaveBeenCalled()
   await user.click(screen.getByRole('button', { name: 'Apply to channel' }))
+  expect(put).not.toHaveBeenCalled()
+  await waitFor(() =>
+    expect(drawer).not.toHaveAttribute('data-nested-dialog-open')
+  )
+  screen.getByRole('button', { name: 'Edit preset' }).focus()
+  await user.tab()
+  expect(
+    screen.getByRole('button', { name: 'Jump to channel save button' })
+  ).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toHaveFocus()
   expect(put).not.toHaveBeenCalled()
   const draft = await saveChannelConfiguration(user)
   expect(put).toHaveBeenCalledTimes(1)
@@ -1569,7 +1723,369 @@ test('importing a SillyTavern preset saves directly without changing unrelated c
   })
 })
 
-test('importing scripts automatically prepares snapshots and enables only the prepared Tavern family', async () => {
+test('a preset configuration file restores its own channel fields while leaving unrelated settings intact', async () => {
+  editingChannel.settings = JSON.stringify({
+    adaptation_scope: 'plain_chat_only',
+    response_text_filter: { mode: 'regex_extract', pattern: 'one' },
+    sillytavern_preset: {
+      user: 'old',
+      preset: { prompts: [], prompt_order: [] },
+    },
+  })
+  vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const incoming = {
+    preset: { name: 'Restored preset', prompts: [], prompt_order: [] },
+    user: 'restored',
+    char: 'assistant',
+    models: ['model-a', 'model-b'],
+    reference_source: 'custom',
+    context_mode: 'exact',
+    parameter_policy: 'client',
+    post_processing: 'strict',
+    unknown_field: 'keep',
+  }
+  await user.upload(
+    screen.getByLabelText('SillyTavern Chat Completion Preset'),
+    new File([JSON.stringify(incoming)], 'preset-config.json', {
+      type: 'application/json',
+    })
+  )
+  await screen.findByText('Restored preset')
+  const saved = await saveChannelConfiguration(user)
+  expect(saved).toMatchObject({
+    sillytavern_preset: incoming,
+    adaptation_scope: 'plain_chat_only',
+    response_text_filter: { pattern: 'one' },
+  })
+})
+
+test('a new script choice blocks submit during the check and after failure until a retry checks the exact selection', async () => {
+  const pending = deferredResponse<{ data: unknown }>()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementationOnce(() => pending.promise)
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          probe_status: 'completed',
+          sample_result: 'ready',
+          script_runtime: 'spreset-v1',
+          has_script_runtime: true,
+        },
+      },
+    })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const preset = {
+    name: 'Sample',
+    prompts: [],
+    prompt_order: [],
+    extensions: {
+      SPreset: {
+        FinalRequestProcessing: {
+          enabled: true,
+          script: '({request})=>request',
+        },
+      },
+    },
+  }
+  await user.upload(
+    screen.getByLabelText('SillyTavern Chat Completion Preset'),
+    new File([JSON.stringify(preset)], 'test.json', {
+      type: 'application/json',
+    })
+  )
+  await user.click(
+    await screen.findByRole('button', { name: 'Use preset settings (SPreset)' })
+  )
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  expect(save).toBeDisabled()
+  expect(
+    within(screen.getByRole('tab', { name: /Request & Response/ })).getByRole(
+      'img',
+      { name: 'Checking…' }
+    )
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Jump to channel save button' })
+  ).toBeNull()
+  const form = document.querySelector('#channel-form')
+  if (!form) throw new Error('missing form')
+  await act(async () => {
+    fireEvent.submit(form)
+  })
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('tab', { name: /Routing/ }))
+  await act(async () => {
+    pending.resolve({
+      data: {
+        success: false,
+        message: 'Local failure',
+        script_diagnostics: [{ phase: 'import', capability: 'browser-dom' }],
+      },
+    })
+    await pending.promise
+  })
+  expect(save).toBeDisabled()
+  await user.click(
+    await screen.findByRole('button', { name: 'Review preset check' })
+  )
+  expect(
+    await screen.findByText('This operation requires a browser.')
+  ).toBeVisible()
+  await act(async () => {
+    fireEvent.submit(form)
+  })
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() => expect(save).toBeEnabled())
+  expect(
+    within(screen.getByRole('tab', { name: /Request & Response/ })).getByRole(
+      'img',
+      { name: 'Configured' }
+    )
+  ).toBeVisible()
+  const saved = await saveChannelConfiguration(user)
+  expect(post.mock.calls.at(-1)?.[1]).toMatchObject({
+    check_history: true,
+    sillytavern_preset: saved.sillytavern_preset,
+  })
+  expect(put).toHaveBeenCalledTimes(1)
+})
+
+test.each([
+  ['failed', 'blocked', 'The reply script failed on the sample.', true],
+  ['empty', 'blocked', 'The script returned an empty sample reply.', true],
+  [
+    'failed',
+    'warning',
+    'Preserving the previous valid result is enabled. Delivery still depends on the actual reply.',
+    false,
+  ],
+  [
+    'limited',
+    'warning',
+    'The reply script caught an unsupported operation.',
+    false,
+  ],
+  ['changed', undefined, 'Invalid response', true],
+] as const)(
+  'a changed preset with reply %s and sample %s explains the outcome before saving',
+  async (reply, result, message, blocked) => {
+    const success = vi.spyOn(toast, 'success')
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: {
+          probe_status: 'completed',
+          sample_result: result,
+          reply_probe: reply,
+          script_runtime: 'spreset-v1',
+          has_script_runtime: true,
+        },
+      },
+    })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+    const config = {
+      script_runtime: 'spreset-v1',
+      failure_policy: {
+        output_processing: result === 'warning' ? 'preserve' : 'fail',
+      },
+      preset: {
+        name: 'Sample',
+        prompts: [{ identifier: 'chatHistory', marker: true }],
+        prompt_order: [
+          { order: [{ identifier: 'chatHistory', enabled: true }] },
+        ],
+        extensions: {
+          SPreset: {
+            OutputPreprocessing: {
+              enabled: true,
+              script: '()=>{throw Error()}',
+            },
+          },
+        },
+      },
+    }
+    await user.upload(
+      screen.getByLabelText('SillyTavern Chat Completion Preset'),
+      new File([JSON.stringify(config)], 'test.json', {
+        type: 'application/json',
+      })
+    )
+    expect(await screen.findByText(message)).toBeVisible()
+    expect(post.mock.calls.at(-1)?.[1]).toMatchObject({ check_history: true })
+    expect(screen.queryByText(/Only the request was checked/)).toBeNull()
+    const save = screen.getByRole('button', { name: 'Update Channel' })
+    if (blocked) expect(save).toBeDisabled()
+    else expect(save).toBeEnabled()
+    const tab = screen.getByRole('tab', { name: /Request & Response/ })
+    expect(
+      within(tab).getByRole('img', { name: blocked ? 'Error' : 'Warning' })
+    ).toBeVisible()
+    expect(success).not.toHaveBeenCalled()
+    if (!blocked) {
+      await user.click(screen.getByRole('tab', { name: /Routing/ }))
+      expect(save).toHaveAccessibleDescription(
+        'Preset check has warnings. You can still save.'
+      )
+      await user.click(
+        screen.getByRole('button', { name: 'Review preset check' })
+      )
+      expect(await screen.findByText(message)).toBeVisible()
+    }
+  }
+)
+
+test('a saved runtime stays editable but an obsolete check cannot authorize changed preset fields', async () => {
+  const pending = deferredResponse<{ data: unknown }>()
+  editingChannel.settings = JSON.stringify({
+    sillytavern_preset: {
+      script_runtime: 'tavern-v1',
+      user: 'Saved',
+      preset: { name: 'Old', prompts: [], prompt_order: [] },
+    },
+  })
+  // Typing may cross the debounce interval. Only the final value and its
+  // explicit retries should see the responses under test.
+  let outcome: 'offline' | 'excluded' | 'mismatch' | 'changed' = 'offline'
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_, body) => {
+    const request = body as { sillytavern_preset: { user: string } }
+    if (request.sillytavern_preset.user !== 'Saved edited') {
+      return pending.promise
+    }
+    if (outcome === 'offline') throw new Error('Offline')
+    return {
+      data: {
+        success: true,
+        data: {
+          probe_status: outcome === 'excluded' ? 'skipped_model' : 'completed',
+          script_runtime: outcome === 'mismatch' ? 'spreset-v1' : 'tavern-v1',
+          has_script_runtime: true,
+          sample_result: 'ready',
+          reply_source_issue:
+            outcome === 'changed' ? 'Source changed' : undefined,
+        },
+      },
+    }
+  })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  expect(save).toBeEnabled()
+  const input = screen.getByRole('textbox', { name: 'Preset user name' })
+  await user.type(input, ' edited')
+  expect(save).toBeDisabled()
+  await screen.findByText('Offline')
+  expect(post.mock.calls.at(-1)?.[1]).toMatchObject({
+    sillytavern_preset: { user: 'Saved edited' },
+  })
+  await act(async () => {
+    pending.resolve({
+      data: {
+        success: true,
+        data: {
+          probe_status: 'completed',
+          script_runtime: 'tavern-v1',
+          has_script_runtime: true,
+        },
+      },
+    })
+    await pending.promise
+  })
+  expect(save).toBeDisabled()
+  expect(screen.getByText('Offline')).toBeVisible()
+  outcome = 'excluded'
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText(/The sample model is outside/)
+  expect(save).toBeDisabled()
+  outcome = 'mismatch'
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText('Invalid response')
+  expect(save).toBeDisabled()
+  outcome = 'changed'
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText(/Source changed/)
+  expect(save).toBeDisabled()
+  fireEvent.change(input, { target: { value: 'Saved' } })
+  expect(save).toBeEnabled()
+})
+
+test('replacing a script preset discards late errors and keeps the checked replacement when saving', async () => {
+  const pending = deferredResponse<{ data: unknown }>()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementationOnce(() => pending.promise)
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          probe_status: 'completed',
+          sample_result: 'ready',
+          script_runtime: 'spreset-v1',
+          has_script_runtime: true,
+        },
+      },
+    })
+  vi.spyOn(api, 'put').mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const file = (name: string) =>
+    new File(
+      [
+        JSON.stringify({
+          preset: {
+            name,
+            prompts: [],
+            prompt_order: [],
+            extensions: { SPreset: { ChatSquash: {} } },
+          },
+          script_runtime: 'spreset-v1',
+        }),
+      ],
+      `${name}.json`,
+      { type: 'application/json' }
+    )
+  const upload = screen.getByLabelText('SillyTavern Chat Completion Preset')
+  await user.upload(upload, file('Original'))
+  await waitFor(() => expect(post).toHaveBeenCalledTimes(1))
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeDisabled()
+  await user.upload(upload, file('Replacement'))
+  await screen.findByText('Replacement')
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+  )
+  expect(
+    (post.mock.calls[0][2] as { signal: AbortSignal }).signal.aborted
+  ).toBe(true)
+  await act(async () => {
+    pending.resolve({ data: { success: false, message: 'Obsolete error' } })
+    await pending.promise
+  })
+  expect(screen.queryByText('Obsolete error')).toBeNull()
+  const saved = await saveChannelConfiguration(user)
+  expect(saved.sillytavern_preset.preset.name).toBe('Replacement')
+})
+
+test('a fresh import prepares snapshots but saves no executable mode without an explicit choice', async () => {
   const post = vi.spyOn(api, 'post').mockResolvedValue({
     data: {
       success: true,
@@ -1609,7 +2125,7 @@ test('importing scripts automatically prepares snapshots and enables only the pr
                   id: 'hook',
                   name: 'Imported hook',
                   enabled: true,
-                  content: '1',
+                  content: 'document.querySelector("main")',
                 },
               ],
             },
@@ -1627,10 +2143,27 @@ test('importing scripts automatically prepares snapshots and enables only the pr
       expect.any(Object)
     )
   )
+  await screen.findByRole('button', { name: 'Enable and check scripts' })
+  expect(post.mock.calls.map(([url]) => url)).not.toContain(
+    '/api/channel/sillytavern/inspect'
+  )
   const draft = await saveChannelConfiguration(user)
   expect(put).toHaveBeenCalledTimes(1)
+  expect(draft.sillytavern_preset).not.toHaveProperty('script_runtime')
   expect(draft.sillytavern_preset).toMatchObject({
-    script_runtime: 'tavern-v1',
+    preset: {
+      extensions: {
+        tavern_helper: {
+          scripts: [
+            {
+              id: 'hook',
+              enabled: true,
+              content: 'document.querySelector("main")',
+            },
+          ],
+        },
+      },
+    },
     script_modules: { helper: 'export const value = 1' },
   })
 })
@@ -1639,7 +2172,13 @@ test.each(['wrong extension', 'oversized JSON'])(
   'choosing an invalid replacement (%s) during preparation clears loading and preserves the current draft',
   async (invalidKind) => {
     const savedPreset = {
-      preset: { name: 'Keep current preset', prompts: [], prompt_order: [] },
+      preset: {
+        name: 'Keep current preset',
+        prompts: [{ identifier: 'chatHistory', marker: true }],
+        prompt_order: [
+          { order: [{ identifier: 'chatHistory', enabled: true }] },
+        ],
+      },
     }
     editingChannel.settings = JSON.stringify({
       sillytavern_preset: savedPreset,
@@ -1680,6 +2219,7 @@ test.each(['wrong extension', 'oversized JSON'])(
       )
     )
     await waitFor(() => expect(post).toHaveBeenCalled())
+    expect(screen.getByText('Preparing script dependencies…')).toBeVisible()
     expect(
       screen.getByRole('button', { name: 'Update Channel' })
     ).toBeDisabled()
@@ -1697,7 +2237,15 @@ test.each(['wrong extension', 'oversized JSON'])(
         dataTransfer: { files: [invalidFile] },
       }
     )
-    expect(screen.queryByRole('status')).toBeNull()
+    expect(screen.queryByText('Preparing script dependencies…')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Import failed. The current preset was not replaced.'
+    )
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      invalidKind === 'wrong extension'
+        ? 'Choose a JSON preset file'
+        : 'Preset JSON must be smaller than 6 MB'
+    )
     expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
     await act(async () => {
       pending.resolve({
@@ -1769,6 +2317,223 @@ test('switching channels during dependency preparation discards the old imported
   ).toBeUndefined()
 })
 
+test('an outstanding package confirmation prevents a direct submit until the user chooses', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const file = new File(
+    [
+      JSON.stringify({
+        format: 'new_api_adaptation',
+        version: 1,
+        bundle: { adaptation_scope: 'all_supported' },
+      }),
+    ],
+    'pack.json',
+    { type: 'application/json' }
+  )
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  await user.upload(screen.getByLabelText('Adaptation package file'), file)
+  const confirmation = await screen.findByRole('alertdialog')
+  const form = document.querySelector('#channel-form')
+  if (!form) throw new Error('missing form')
+  await act(async () => {
+    fireEvent.submit(form)
+  })
+  expect(put).not.toHaveBeenCalled()
+  expect(save).toBeDisabled()
+  await user.click(within(confirmation).getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(save).toBeEnabled())
+  expect(put).not.toHaveBeenCalled()
+})
+
+test('a pending complete package prevents stale saves and a later preset supersedes it without showing confirmation', async () => {
+  const user = userEvent.setup()
+  const read = deferredResponse<string>()
+  const file = new File(['{}'], 'slow-pack.json', { type: 'application/json' })
+  Object.defineProperty(file, 'text', { value: () => read.promise })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.upload(screen.getByLabelText('Adaptation package file'), file)
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  expect(save).toBeDisabled()
+  expect(save).toHaveAccessibleDescription(/slow-pack\.json/)
+  const form = document.querySelector('#channel-form')
+  if (!form) throw new Error('missing form')
+  await act(async () => {
+    fireEvent.submit(form)
+  })
+  expect(put).not.toHaveBeenCalled()
+  expect(save).toBeDisabled()
+  expect(save).toHaveAccessibleDescription(/slow-pack\.json/)
+  await user.upload(
+    screen.getByLabelText('SillyTavern Chat Completion Preset'),
+    new File(
+      [JSON.stringify({ name: 'Last file', prompts: [], prompt_order: [] })],
+      'new.json',
+      { type: 'application/json' }
+    )
+  )
+  await screen.findByText('Last file')
+  await act(async () => {
+    read.resolve(
+      JSON.stringify({
+        format: 'new_api_adaptation',
+        version: 1,
+        bundle: { adaptation_scope: 'all_supported' },
+      })
+    )
+    await read.promise
+  })
+  expect(screen.queryByRole('alertdialog')).toBeNull()
+  expect(save).toBeEnabled()
+  const saved = await saveChannelConfiguration(user)
+  expect(saved.sillytavern_preset).toMatchObject({
+    preset: { name: 'Last file' },
+  })
+})
+
+test('a slow file cannot submit the old preset and can be cancelled from another section', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const read = deferredResponse<string>()
+  const file = new File(['{}'], 'slow.json', { type: 'application/json' })
+  Object.defineProperty(file, 'text', { value: () => read.promise })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  await user.upload(
+    screen.getByLabelText('SillyTavern Chat Completion Preset'),
+    file
+  )
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  expect(save).toBeDisabled()
+  expect(save).toHaveAccessibleDescription(/Importing.*slow\.json/)
+  expect(save.closest('[data-slot=sheet-footer]')).toHaveClass(
+    'max-md:[&>button]:min-h-11'
+  )
+  expect(screen.getByRole('button', { name: 'Cancel import' })).toHaveClass(
+    'min-h-11',
+    'md:min-h-8'
+  )
+  expect(document.querySelector('[data-slot=sheet-description]')).toHaveClass(
+    '[@media(max-height:550px)]:sr-only'
+  )
+  const form = document.querySelector('#channel-form')
+  if (!form) throw new Error('missing form')
+  await act(async () => {
+    fireEvent.submit(form)
+  })
+  expect(put).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('tab', { name: /Routing/ }))
+  await user.click(screen.getByRole('button', { name: 'Cancel import' }))
+  expect(save).toBeEnabled()
+  await act(async () => {
+    read.resolve(JSON.stringify({ prompts: [], prompt_order: [] }))
+    await read.promise
+  })
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  expect(screen.queryByText('slow.json')).toBeNull()
+  expect(
+    screen.getByRole('button', { name: 'Import preset JSON' })
+  ).toBeVisible()
+})
+
+test('invalid file on another tab identifies the unchanged preset and links back to the failure', async () => {
+  editingChannel.settings = JSON.stringify({
+    sillytavern_preset: {
+      preset: { name: 'Original', prompts: [], prompt_order: [] },
+    },
+  })
+  const user = userEvent.setup()
+  const read = deferredResponse<string>()
+  const file = new File(['{}'], 'broken.json', { type: 'application/json' })
+  Object.defineProperty(file, 'text', { value: () => read.promise })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const input = screen.getByLabelText('SillyTavern Chat Completion Preset')
+  await user.upload(input, file)
+  await user.click(screen.getByRole('tab', { name: /Routing/ }))
+  await act(async () => {
+    read.resolve('{')
+    await read.promise
+  })
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  expect(save).toBeEnabled()
+  expect(save).toHaveAccessibleDescription(
+    'Import failed. The current preset was not replaced.'
+  )
+  await user.click(screen.getByRole('button', { name: 'View details' }))
+  const error = await screen.findByText(
+    'Import a valid SillyTavern Chat Completion preset'
+  )
+  await waitFor(() => expect(error.closest('[role=alert]')).toHaveFocus())
+  expect(screen.getByText('Original')).toBeVisible()
+  await user.upload(
+    input,
+    new File(
+      [
+        JSON.stringify({
+          preset: { name: 'Replacement', prompts: [], prompt_order: [] },
+        }),
+      ],
+      'new.json',
+      { type: 'application/json' }
+    )
+  )
+  expect(await screen.findByText('Replacement')).toBeVisible()
+  expect(save).not.toHaveAccessibleDescription()
+  expect(error).not.toBeInTheDocument()
+})
+
+test('a file cannot overwrite channel preset fields edited during its read', async () => {
+  const user = userEvent.setup()
+  const read = deferredResponse<string>()
+  const file = new File(['{}'], 'replacement.json', {
+    type: 'application/json',
+  })
+  Object.defineProperty(file, 'text', { value: () => read.promise })
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const field = screen.getByRole('textbox', { name: 'Preset user name' })
+  await user.upload(
+    screen.getByLabelText('SillyTavern Chat Completion Preset'),
+    file
+  )
+  await user.type(field, 'My edit')
+  await act(async () => {
+    read.resolve(
+      JSON.stringify({
+        user: 'File user',
+        preset: { prompts: [], prompt_order: [] },
+      })
+    )
+    await read.promise
+  })
+  expect(
+    await screen.findByText(
+      'Preset changed while importing. Import it again to keep the latest edits.'
+    )
+  ).toBeVisible()
+  expect(field).toHaveValue('My edit')
+  expect(
+    screen.getByRole('button', { name: 'Import preset JSON' })
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
+})
+
 test('switching channels while reading a preset file never imports it into the new channel', async () => {
   const user = userEvent.setup()
   const put = vi
@@ -1809,6 +2574,47 @@ test('switching channels while reading a preset file never imports it into the n
       .sillytavern_preset
   ).toBeUndefined()
 })
+
+test.each(['Escape', 'Cancel import'])(
+  'first regex import: %s returns to the import button without changing the channel',
+  async (action) => {
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+    const start = screen.getByRole('button', { name: 'Import preset JSON' })
+    const preset = {
+      prompts: [{ identifier: 'main', role: 'system', content: 'Sample' }],
+      prompt_order: [
+        {
+          character_id: 100001,
+          order: [{ identifier: 'main', enabled: true }],
+        },
+      ],
+      extensions: {
+        regex_scripts: [{ id: 'first', findRegex: '/x/g', placement: [2] }],
+      },
+    }
+    await user.upload(
+      screen.getByLabelText('SillyTavern Chat Completion Preset'),
+      new File([JSON.stringify(preset)], 'sample.json', {
+        type: 'application/json',
+      })
+    )
+    const dialog = await screen.findByRole('alertdialog', {
+      name: 'Import embedded regex scripts?',
+    })
+    await user.click(
+      within(dialog).getByRole('switch', { name: 'Import send-side rules' })
+    )
+    if (action === 'Escape') await user.keyboard('{Escape}')
+    else await user.click(within(dialog).getByRole('button', { name: action }))
+    await waitFor(() => expect(dialog).not.toBeInTheDocument())
+    expect(screen.queryByRole('button', { name: 'Edit preset' })).toBeNull()
+    expect(screen.queryByText('Unsaved changes')).toBeNull()
+    await waitFor(() => expect(start).toHaveFocus())
+  }
+)
 
 test('confirming embedded regex import adds receive rules without enabling send processing', async () => {
   const put = vi
@@ -1865,6 +2671,7 @@ test('confirming embedded regex import adds receive rules without enabling send 
 })
 
 test('preset import shows a named compact summary and a clear replace action', async () => {
+  const success = vi.spyOn(toast, 'success')
   const user = userEvent.setup()
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
@@ -1895,6 +2702,9 @@ test('preset import shows a named compact summary and a clear replace action', a
   )
   expect(await screen.findByText('Moonlit Tavern')).toBeVisible()
   expect(screen.getByText('my-preset.json')).toBeVisible()
+  expect(success).not.toHaveBeenCalled()
+  expect(screen.getByText('Unsaved changes')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Update Channel' })).toBeEnabled()
   expect(
     screen.getByRole('button', { name: 'Replace preset JSON' })
   ).toBeVisible()
@@ -1908,25 +2718,39 @@ test('unnamed imported preset uses its filename and keeps that identity when sav
   render(<ConfigurationHarness currentRow={editingChannel} />)
   await screen.findByDisplayValue('Existing channel')
   await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const read = deferredResponse<string>()
+  const file = new File(['{}'], 'silver-moon.json', {
+    type: 'application/json',
+  })
+  Object.defineProperty(file, 'text', { value: () => read.promise })
   await user.upload(
     screen.getByLabelText('SillyTavern Chat Completion Preset'),
-    new File(
-      [
-        JSON.stringify({
-          prompts: [{ identifier: 'main', role: 'system', content: 'Hello' }],
-          prompt_order: [
-            {
-              character_id: 100001,
-              order: [{ identifier: 'main', enabled: true }],
-            },
-          ],
-        }),
-      ],
-      'silver-moon.json',
-      { type: 'application/json' }
-    )
+    file
   )
-  expect(await screen.findByText('silver-moon.json')).toBeVisible()
+  // The progress indicator already shows this filename before parsing starts.
+  const save = screen.getByRole('button', { name: 'Update Channel' })
+  expect(save).toHaveAccessibleDescription(/Importing.*silver-moon\.json/)
+  expect(save).toBeDisabled()
+  expect(screen.queryByRole('button', { name: 'Edit preset' })).toBeNull()
+  await act(async () => {
+    read.resolve(
+      JSON.stringify({
+        prompts: [{ identifier: 'main', role: 'system', content: 'Hello' }],
+        prompt_order: [
+          {
+            character_id: 100001,
+            order: [{ identifier: 'main', enabled: true }],
+          },
+        ],
+      })
+    )
+    await read.promise
+  })
+  expect(
+    await screen.findByRole('button', { name: 'Edit preset' })
+  ).toBeVisible()
+  expect(screen.getByText('silver-moon.json')).toBeVisible()
+  expect(save).toBeEnabled()
   const settings = await saveChannelConfiguration(user)
   expect(put).toHaveBeenCalledTimes(1)
   expect(settings.sillytavern_preset.source_file_name).toBe('silver-moon.json')
@@ -1993,7 +2817,217 @@ test('dropping a non-JSON file does not replace the current preset', async () =>
   expect(screen.getByText('keep.json')).toBeVisible()
 })
 
+test('renaming a preset requires a decision before replacing linked regex copies and preserves disabled edits on reuse', async () => {
+  const preset = {
+    name: 'Prior preset',
+    prompts: [{ identifier: 'main', role: 'system', content: 'Hello' }],
+    prompt_order: [
+      { character_id: 100001, order: [{ identifier: 'main', enabled: true }] },
+    ],
+    extensions: {
+      regex_scripts: [
+        {
+          id: 'mark',
+          scriptName: 'Mark',
+          placement: [2],
+          findRegex: '/x/g',
+          replaceString: 'xx',
+        },
+      ],
+    },
+  }
+  const copy = {
+    id: 'edited',
+    name: 'My copy',
+    source_script_id: 'mark',
+    source_preset_id: 'old',
+    stage: 'receive',
+    action: 'replace',
+    pattern: '/x/g',
+    replacement: 'personal',
+    disabled: true,
+  }
+  editingChannel.settings = JSON.stringify({
+    sillytavern_preset: {
+      preset,
+      source_preset_id: 'old',
+      enable_embedded_regex: true,
+    },
+    response_text_filter: { mode: 'rules', rules: [copy] },
+  })
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const upload = () =>
+    user.upload(
+      screen.getByLabelText('SillyTavern Chat Completion Preset'),
+      new File(
+        [JSON.stringify({ ...preset, name: 'New preset' })],
+        'new.json',
+        { type: 'application/json' }
+      )
+    )
+  await upload()
+  const dialog = await screen.findByRole('alertdialog')
+  expect(within(dialog).getByText('My copy')).toBeVisible()
+  expect(
+    within(dialog).getByRole('button', { name: 'Apply to channel' })
+  ).toBeDisabled()
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  )
+  expect(await screen.findByText('Prior preset')).toBeVisible()
+  expect(put).not.toHaveBeenCalled()
+  await upload()
+  await user.click(
+    await screen.findByRole('radio', { name: 'Keep using channel copies' })
+  )
+  await user.click(screen.getByRole('button', { name: 'Apply to channel' }))
+  await screen.findByText('New preset')
+  expect(put).not.toHaveBeenCalled()
+  const saved = await saveChannelConfiguration(user)
+  const source = saved.sillytavern_preset.source_preset_id
+  expect(source).toMatch(/^[a-f0-9]{64}$/)
+  expect(saved.response_text_filter.rules).toEqual([
+    { ...copy, source_preset_id: source },
+  ])
+})
+
+test.each(['raw', 'standalone'])(
+  'a %s update resolves the regex source before deciding which copies to retain',
+  async (kind) => {
+    const rule = {
+      id: 'mark',
+      scriptName: 'Mark',
+      placement: [2],
+      findRegex: '/x/g',
+      replaceString: 'xx',
+    }
+    const preset = {
+      name: 'Original',
+      prompts: [{ identifier: 'main', role: 'system', content: 'hello' }],
+      prompt_order: [
+        {
+          character_id: 100001,
+          order: [{ identifier: 'main', enabled: true }],
+        },
+      ],
+      extensions: { regex_scripts: [rule] },
+    }
+    const copy = {
+      id: 'local',
+      stage: 'receive',
+      source_preset_id: 'prior',
+      source_script_id: 'mark',
+      name: 'Local copy',
+      action: 'replace',
+      pattern: '/x/g',
+      replacement: 'xx',
+      disabled: false,
+    }
+    editingChannel.settings = JSON.stringify({
+      sillytavern_preset: {
+        source_preset_id: 'prior',
+        preset,
+        enable_embedded_regex: true,
+      },
+      response_text_filter: { mode: 'rules', rules: [copy] },
+    })
+    const next = {
+      ...preset,
+      name: 'Updated',
+      extensions: {
+        ...preset.extensions,
+        SPreset: {
+          RegexBinding: { regexes: [{ ...rule, replaceString: 'zzz' }] },
+        },
+      },
+    }
+    const data =
+      kind === 'raw'
+        ? next
+        : {
+            preset: next,
+            source_preset_id: 'prior',
+            user: 'Updated user',
+            enable_embedded_regex: true,
+          }
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+    await user.upload(
+      screen.getByLabelText('SillyTavern Chat Completion Preset'),
+      new File([JSON.stringify(data)], 'next.json', {
+        type: 'application/json',
+      })
+    )
+    const first = await screen.findByRole('alertdialog')
+    const choose = within(first)
+    expect(choose.getByRole('button', { name: 'Continue' })).toBeDisabled()
+    await user.click(choose.getByRole('button', { name: 'SPreset' }))
+    await user.click(choose.getByRole('button', { name: 'Continue' }))
+    expect(await screen.findByText('Differs from file')).toBeVisible()
+    await user.click(
+      screen.getByRole('radio', { name: 'Treat as a different preset' })
+    )
+    await user.click(
+      screen.getByRole('switch', { name: 'Import send-side rules' })
+    )
+    await user.click(
+      screen.getByRole('button', { name: 'Compare regex sources' })
+    )
+    const compare = await screen.findByRole('region', {
+      name: 'Compare regex sources',
+    })
+    expect(
+      within(compare).getByRole('button', { name: 'SPreset' })
+    ).toHaveAttribute('aria-pressed', 'true')
+    await user.click(
+      within(compare).getByRole('button', { name: 'SillyTavern' })
+    )
+    await user.click(screen.getByRole('button', { name: 'Continue' }))
+    const keep = await screen.findByRole('radio', {
+      name: 'Keep using channel copies',
+    })
+    expect(screen.queryByText('Differs from file')).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Apply to channel' })
+    ).toBeDisabled()
+    await user.click(keep)
+    expect(
+      screen.getByRole('switch', { name: 'Import send-side rules' })
+    ).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Apply to channel' }))
+    expect(await screen.findByText('Updated')).toBeVisible()
+    expect(put).not.toHaveBeenCalled()
+    const saved = await saveChannelConfiguration(user)
+    expect(saved.sillytavern_preset).toMatchObject({
+      preset: next,
+      regex_conflict_source: 'tavern',
+      enable_embedded_regex: true,
+    })
+    if (kind === 'standalone') {
+      expect(saved.sillytavern_preset.user).toBe('Updated user')
+    }
+    const source = saved.sillytavern_preset.source_preset_id
+    expect(source).not.toBe('prior')
+    expect(saved.response_text_filter.rules).toEqual([
+      { ...copy, source_preset_id: source },
+    ])
+  }
+)
+
 test('preset regex import separates send-side choice and carries the HTML warning', async () => {
+  const warning = vi.spyOn(toast, 'warning')
   const put = vi
     .spyOn(api, 'put')
     .mockResolvedValue({ data: { success: true } })
@@ -2015,6 +3049,12 @@ test('preset regex import separates send-side choice and carries the HTML warnin
           findRegex: '/x/g',
           replaceString: '<div>reply</div>',
         },
+        {
+          id: 'unsupported',
+          scriptName: 'Unsupported flag',
+          findRegex: '/x/y',
+          placement: [1],
+        },
       ],
     },
   }
@@ -2027,6 +3067,10 @@ test('preset regex import separates send-side choice and carries the HTML warnin
   const dialog = await screen.findByRole('alertdialog', {
     name: 'Import embedded regex scripts?',
   })
+  expect(dialog.className).toContain('grid-rows-[auto_minmax(0,1fr)_auto]')
+  expect(dialog.className).toContain(
+    '[&_[data-slot=alert-dialog-footer]_button]:min-h-11'
+  )
   expect(
     within(dialog).getByRole('switch', { name: 'Import receive-side rules' })
   ).toBeChecked()
@@ -2036,9 +3080,10 @@ test('preset regex import separates send-side choice and carries the HTML warnin
   expect(
     within(dialog).getByText(/Some response rules generate HTML/)
   ).toBeVisible()
-  await user.click(
+  await user.click(within(dialog).getByText('Receive-side rules'))
+  expect(
     within(dialog).getByRole('switch', { name: 'Import receive-side rules' })
-  )
+  ).not.toBeChecked()
   await user.click(
     within(dialog).getByRole('switch', { name: 'Import send-side rules' })
   )
@@ -2048,9 +3093,24 @@ test('preset regex import separates send-side choice and carries the HTML warnin
   await user.click(
     within(dialog).getByRole('button', { name: 'Import regex rules' })
   )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Edit preset' })).toHaveFocus()
+  )
+  await user.click(
+    screen.getByRole('button', { name: /Warnings.*View details/ })
+  )
+  expect(
+    screen.getByText(
+      /Unsupported scripts were imported disabled: Unsupported flag/
+    )
+  ).toBeVisible()
   const settings = await saveChannelConfiguration(user)
   expect(put).toHaveBeenCalledTimes(1)
-  expect(settings.response_text_filter.rules).toMatchObject([{ stage: 'send' }])
+  expect(warning).not.toHaveBeenCalled()
+  expect(settings.response_text_filter.rules).toMatchObject([
+    { stage: 'send' },
+    { stage: 'send', disabled: true },
+  ])
   expect(settings.response_text_filter.enable_send).toBe(true)
 })
 
@@ -3128,6 +4188,116 @@ test.each(['append', 'replace'])(
   }
 )
 
+test('Tab crosses inline JSON overrides without silently editing channel settings', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  for (const name of ['param_override', 'header_override']) {
+    const field = screen
+      .getAllByRole('textbox')
+      .find((el) => el.getAttribute('name') === name)
+    if (!field) throw new Error(`Missing ${name}`)
+    const original = (field as HTMLTextAreaElement).value
+    field.focus()
+    await user.tab()
+    expect(field).not.toHaveFocus()
+    await user.tab({ shift: true })
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue(original)
+    await user.tab({ shift: true })
+    expect(field).not.toHaveFocus()
+    expect(field).toHaveValue(original)
+  }
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+})
+
+test.each([true, false])(
+  'a late save (success: %s) cannot dismiss the next channel or discard its changes',
+  async (success) => {
+    const user = userEvent.setup()
+    const reply = deferredResponse<{ data: { success: boolean } }>()
+    const put = vi.spyOn(api, 'put').mockImplementation(() => reply.promise)
+    const next = { ...editingChannel, id: 43, name: 'Second channel' }
+    const originalGet = vi.mocked(api.get).getMockImplementation()
+    vi.mocked(api.get).mockImplementation(async (url, config) => {
+      if (url === '/api/channel/43') {
+        return { data: { success: true, data: next } }
+      }
+      return originalGet?.(url, config)
+    })
+    const view = render(<ConfigurationHarness currentRow={editingChannel} />)
+    await screen.findByDisplayValue('Existing channel')
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    view.rerender(<ConfigurationHarness currentRow={next} />)
+    await screen.findByDisplayValue('Second channel')
+    fireEvent.change(screen.getByLabelText('Name *'), {
+      target: { value: 'Second unsaved' },
+    })
+    await act(async () => {
+      reply.resolve({ data: { success } })
+    })
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Update Channel' })
+      ).toBeEnabled()
+    )
+    expect(screen.getByDisplayValue('Second unsaved')).toBeVisible()
+    expect(
+      screen.queryByText('Save failed. Your changes are still here.')
+    ).not.toBeInTheDocument()
+    expect(put.mock.calls[0]?.[1]).toMatchObject({ id: 42 })
+  }
+)
+
+test('unsaved adaptation survives Escape until the user explicitly discards it', async () => {
+  const user = userEvent.setup()
+  const put = vi.spyOn(api, 'put')
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const field = screen.getByRole('textbox', { name: 'Preset user name' })
+  await user.clear(field)
+  await user.type(field, 'reader')
+  await user.keyboard('{Escape}')
+  const alert = await screen.findByRole('alertdialog')
+  await waitFor(() =>
+    expect(within(alert).getByText('Keep editing')).toHaveFocus()
+  )
+  await user.keyboard('{Escape}')
+  await waitFor(() => expect(alert).not.toBeInTheDocument())
+  expect(field).toHaveValue('reader')
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(
+    within(await screen.findByRole('alertdialog')).getByText('Discard changes')
+  )
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(put).not.toHaveBeenCalled()
+})
+
+test('reverting an unsaved adaptation allows a direct exit', async () => {
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const field = screen.getByRole('textbox', { name: 'Preset user name' })
+  const original = (field as HTMLInputElement).value
+  fireEvent.change(field, { target: { value: 'reader' } })
+  fireEvent.change(field, { target: { value: original } })
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+})
+
 test('a failed update retains the draft through a background detail refetch', async () => {
   vi.spyOn(api, 'put').mockResolvedValue({
     data: { success: false, message: 'Update failed' },
@@ -3146,6 +4316,11 @@ test('a failed update retains the draft through a background detail refetch', as
     await client.refetchQueries({ queryKey: ['channels'] })
   })
   expect(screen.getByDisplayValue('Unsaved name')).toBeVisible()
+  expect(
+    await screen.findByText('Save failed. Your changes are still here.')
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  expect(await screen.findByRole('alertdialog')).toBeVisible()
 })
 
 test('switching edited channels discards a pending model list from the previous channel', async () => {

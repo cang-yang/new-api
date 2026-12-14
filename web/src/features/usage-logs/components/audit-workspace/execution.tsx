@@ -21,6 +21,8 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ErrorState } from '@/components/error-state'
+import { RuleCheck } from '@/components/rule-check'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -35,13 +37,19 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { getReplayCapture } from '../../api'
 import {
   type AuditCapture,
+  attemptSendRules,
+  preparationSummary,
   reviewAttemptLabel,
   reviewAttemptReason,
 } from '../../lib/audit-workspace'
 import { diffJsonText } from '../../lib/json-diff'
-import type { BodyAudit, ReviewHistory } from '../../types'
+import type { BodyAudit, PreparationFailure, ReviewHistory } from '../../types'
 import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
-import { AttemptHistoryCheck, AuditDiagnostics } from './diagnostics'
+import {
+  AttemptHistoryCheck,
+  AuditDiagnostics,
+  ReceiveCheckButton,
+} from './diagnostics'
 import { HistoryComparison } from './history-comparison'
 import { AuditPayload } from './payload'
 import { ReadingViewport } from './reader'
@@ -49,9 +57,19 @@ import { ReadingViewport } from './reader'
 export function AuditExecution(props: {
   audit: BodyAudit
   workflow?: ReviewHistory
+  preparationFailure?: PreparationFailure
   entry?: number
 }) {
   const { t } = useTranslation()
+  const last = props.workflow?.attempts.at(-1)
+  const localStep =
+    last?.outcome === 'failed' && !last.audit_id && last.preparation_failure
+      ? last
+      : undefined
+  const localFailure =
+    localStep?.preparation_failure ?? props.preparationFailure
+  const [inspectLocal, setInspectLocal] = useState(!props.entry)
+  const showLocal = !!localFailure && inspectLocal
   const [selectedId, setSelectedId] = useState(
     props.entry ??
       (props.audit.trace?.final_attempt_id || props.audit.attempts?.at(-1)?.id)
@@ -81,7 +99,10 @@ export function AuditExecution(props: {
         ? getReplayCapture(props.audit.request_id, stage, selected.id)
         : null,
     enabled:
-      !!selected && multiple && ['request', 'response', 'diff'].includes(part),
+      !showLocal &&
+      !!selected &&
+      multiple &&
+      ['request', 'response', 'diff'].includes(part),
     retry: false,
   })
   let otherId = part === 'response' ? compareId : undefined
@@ -91,7 +112,7 @@ export function AuditExecution(props: {
     queryKey: ['audit-capture', props.audit.request_id, stage, otherId],
     queryFn: () =>
       otherId ? getReplayCapture(props.audit.request_id, stage, otherId) : null,
-    enabled: !!otherId,
+    enabled: !showLocal && !!otherId,
     retry: false,
   })
   const diagnostic = (() => {
@@ -101,6 +122,11 @@ export function AuditExecution(props: {
     if (preset === null || typeof preset !== 'object') return undefined
     return (preset as Record<string, unknown>).diagnostics
   })()
+  const sendRules = attemptSendRules(diagnostic)
+  const needsBody = ['request', 'response', 'diff'].includes(part)
+  const loading =
+    needsBody && (query.isLoading || (!!otherId && other.isLoading))
+  const failed = needsBody && (query.isError || (!!otherId && other.isError))
   const diff = useMemo(() => {
     if (
       part !== 'diff' ||
@@ -117,7 +143,21 @@ export function AuditExecution(props: {
     }
     return diffJsonText(other.data.body, query.data.body)
   }, [part, query.data, other.data])
-  if (!selected) {
+  const localPanel = localFailure && (
+    <ReadingViewport>
+      <div className='flex min-w-0 flex-col gap-3'>
+        <Alert variant='destructive'>
+          <AlertDescription className='[overflow-wrap:anywhere]'>
+            {preparationSummary(t, localFailure)}
+          </AlertDescription>
+        </Alert>
+        <RuleCheck value={localFailure.send_rules} />
+        <RuleCheck receive value={localFailure.receive_rules} />
+      </div>
+    </ReadingViewport>
+  )
+  if (!selected && !localStep && localPanel) return localPanel
+  if (!selected && !localStep) {
     return (
       <ReadingViewport>
         <p>
@@ -128,6 +168,89 @@ export function AuditExecution(props: {
             : t('No execution attempts were recorded')}
         </p>
       </ReadingViewport>
+    )
+  }
+  const localName =
+    localStep && props.workflow
+      ? `${localStep.stage === 'draft' ? 'A' : 'B'} · #${props.workflow[localStep.stage].channel_id}`
+      : ''
+  const timeline = (
+    <nav
+      aria-label={
+        localStep ? t('Execution details') : t('Upstream attempt timeline')
+      }
+      className={`flex max-h-36 shrink-0 gap-2 overflow-auto border-b p-2 ${attempts.length > 1 || localStep ? 'lg:max-h-none lg:w-44 lg:flex-col lg:border-r lg:border-b-0' : ''}`}
+    >
+      {attempts.map((item) => {
+        const step = props.workflow?.attempts.find(
+          (a) => a.audit_id === item.id
+        )
+        const title = t('Attempt {{number}}', {
+          number: step?.attempt ?? item.attempt_no + 1,
+        })
+        const badge = step ? `${step.stage === 'draft' ? 'A' : 'B'} · ` : ''
+        const channel = `#${item.channel_id}`
+        const http = item.http_status > 0 ? ` · HTTP ${item.http_status}` : ''
+        const outcome = step
+          ? reviewAttemptLabel(t, step, props.workflow?.outcome)
+          : ''
+        const active = !showLocal && selected?.id === item.id
+        return (
+          <Button
+            key={item.id}
+            aria-label={[badge + title, channel + http, outcome]
+              .filter(Boolean)
+              .join(' · ')}
+            size='sm'
+            className='h-auto shrink-0 flex-col items-start gap-0.5 py-1.5 text-left'
+            variant={active ? 'secondary' : 'outline'}
+            aria-pressed={active}
+            onClick={() => {
+              setInspectLocal(false)
+              setSelectedId(item.id)
+              setCompareId(undefined)
+              setPart('response')
+            }}
+          >
+            <span>
+              {badge}
+              {title}
+            </span>
+            <span className='text-muted-foreground text-xs'>
+              {channel}
+              {http}
+            </span>
+            {step && <span className='text-xs'>{outcome}</span>}
+          </Button>
+        )
+      })}
+      {localStep && (
+        <Button
+          size='sm'
+          variant={showLocal ? 'secondary' : 'outline'}
+          aria-label={`${localName} · ${t('Failed before sending upstream')}`}
+          aria-pressed={showLocal}
+          className='h-auto max-w-44 shrink-0 flex-col items-start gap-0.5 py-1.5 text-left whitespace-normal'
+          onClick={() => {
+            setCompareId(undefined)
+            setInspectLocal(true)
+          }}
+        >
+          {localName}
+          <span className='text-destructive text-xs'>
+            {t('Failed before sending upstream')}
+          </span>
+        </Button>
+      )}
+    </nav>
+  )
+  const layout = `flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${attempts.length > 1 || localStep ? 'lg:flex-row' : ''}`
+  if (showLocal || !selected) {
+    return (
+      <div className={layout}>
+        {timeline}
+        {localPanel}
+      </div>
     )
   }
   let notice: string | undefined
@@ -212,49 +335,8 @@ export function AuditExecution(props: {
     if (!diff?.length) emptyMessage = notice
   }
   return (
-    <div
-      className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${attempts.length > 1 ? 'lg:flex-row' : ''}`}
-    >
-      <nav
-        aria-label={t('Upstream attempt timeline')}
-        className={`flex max-h-36 shrink-0 gap-2 overflow-auto border-b p-2 ${attempts.length > 1 ? 'lg:max-h-none lg:w-44 lg:flex-col lg:border-r lg:border-b-0' : ''}`}
-      >
-        {attempts.map((item) => {
-          const step = props.workflow?.attempts.find(
-            (a) => a.audit_id === item.id
-          )
-          return (
-            <Button
-              key={item.id}
-              size='sm'
-              className='h-auto shrink-0 flex-col items-start gap-0.5 py-1.5 text-left'
-              variant={selected.id === item.id ? 'secondary' : 'outline'}
-              aria-pressed={selected.id === item.id}
-              onClick={() => {
-                setSelectedId(item.id)
-                setCompareId(undefined)
-                setPart('response')
-              }}
-            >
-              <span>
-                {step ? `${step.stage === 'draft' ? 'A' : 'B'} · ` : ''}
-                {t('Attempt {{number}}', {
-                  number: step?.attempt ?? item.attempt_no + 1,
-                })}
-              </span>
-              <span className='text-muted-foreground text-xs'>
-                #{item.channel_id}
-                {item.http_status > 0 && ` · HTTP ${item.http_status}`}
-              </span>
-              {step && (
-                <span className='text-xs'>
-                  {reviewAttemptLabel(t, step, props.workflow?.outcome)}
-                </span>
-              )}
-            </Button>
-          )
-        })}
-      </nav>
+    <div className={layout}>
+      {timeline}
       <div className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'>
         <div
           data-audit-chrome='execution'
@@ -285,6 +367,27 @@ export function AuditExecution(props: {
               {t(id === 'request' ? 'Attempt request' : 'Attempt response')}
             </Button>
           ))}
+          {sendRules && (
+            <Button
+              size='sm'
+              variant={part === 'send-rules' ? 'secondary' : 'ghost'}
+              aria-pressed={part === 'send-rules'}
+              onClick={() => {
+                setCompareId(undefined)
+                setPart('send-rules')
+              }}
+            >
+              {t('Send-side rules')}
+            </Button>
+          )}
+          <ReceiveCheckButton
+            value={diagnostic}
+            active={part === 'receive-rules'}
+            onClick={() => {
+              setCompareId(undefined)
+              setPart('receive-rules')
+            }}
+          />
           {part === 'response' && attempts.length > 1 && (
             <Select
               value={String(compareId ?? 0)}
@@ -364,10 +467,17 @@ export function AuditExecution(props: {
             </div>
           )}
         </div>
-        {(query.isLoading || other.isLoading) && (
-          <Skeleton className='m-4 min-h-24 flex-1' />
+        {part === 'send-rules' && (
+          <ReadingViewport>
+            {sendRules ? (
+              <RuleCheck value={sendRules} />
+            ) : (
+              <p>{t('Not recorded')}</p>
+            )}
+          </ReadingViewport>
         )}
-        {(query.isError || other.isError) && (
+        {loading && <Skeleton className='m-4 min-h-24 flex-1' />}
+        {failed && (
           <ErrorState
             className='min-h-0 flex-1'
             onRetry={() => {
@@ -376,17 +486,18 @@ export function AuditExecution(props: {
             }}
           />
         )}
-        {part === 'diagnostics' && (
+        {(part === 'diagnostics' || part === 'receive-rules') && (
           <AuditDiagnostics
-            key={`${selected.id}:diagnostics`}
+            key={`${selected.id}:${part}`}
             value={diagnostic}
+            receive={part === 'receive-rules'}
           />
         )}
-        {!query.isLoading &&
-          !query.isError &&
-          !other.isLoading &&
-          !other.isError &&
+        {!loading &&
+          !failed &&
           part !== 'diagnostics' &&
+          part !== 'receive-rules' &&
+          part !== 'send-rules' &&
           (part === 'response' && compared ? (
             <HistoryComparison
               left={capture}

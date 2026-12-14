@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 /**
  * Type definitions for usage logs
  */
+import type { ReviewDecision } from '@/components/review-preparation'
 import type { RequestRuleTrace } from '@/features/pricing/lib/billing-expr'
 import type { PolicyEvent } from '@/features/system-settings/request-policies/api'
 import type { LocalizedTextValue } from '@/lib/localized-text'
@@ -199,18 +200,43 @@ export type RequestPluginAdminStep = {
   findings?: { rule: string; category?: string; count: number }[]
 }
 
+export interface PreparationFailure {
+  stage: string
+  script?: {
+    hook?: string
+    kind: string
+    module_line?: number
+    module_column?: number
+  }
+  send_rules?: PreparationRuleReport
+  receive_rules?: PreparationRuleReport
+}
+interface PreparationRuleReport {
+  stopped?: boolean
+  rules?: {
+    order: number
+    source: string
+    status: string
+    checked: number
+    changed: number
+    matches: number
+  }[]
+}
+
 export interface LogOtherData {
   admin_info?: {
+    preparation_failure?: PreparationFailure
     draft_review?: {
       outcome: string
       dispatches?: number
       partial?: boolean
-      decision?: {
+      decision?: ReviewDecision & {
         review: boolean
         reason: string
         start_byte: number
         end_byte: number
-        characters: number
+        merge_target?: { start_byte: number; end_byte: number }
+        merge_error?: string
       }
       draft: { channel_id: number; model: string }
       review: { channel_id: number; model: string }
@@ -219,6 +245,7 @@ export interface LogOtherData {
         attempt: number
         elapsed_ms?: number
         audit_id?: number
+        preparation_failure?: PreparationFailure
         output_id?: string
         reason?: string
         retry_stop?: string

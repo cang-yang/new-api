@@ -27,15 +27,18 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
+import type { PendingImport } from '../hooks/use-channel-import'
 import { channelFormSchema } from '../lib/channel-form'
 import {
   editableRegexRulesSchema,
   materializeRegexRuleSwitches,
 } from '../lib/regex-rules'
+import { ChannelImportProgress } from './channel-import-progress'
 import { RegexPlayground } from './regex-playground'
 import { RegexRulesEditor } from './regex-rules-editor'
 
 type Props = {
+  defaultModel?: string
   scopeKey: string | number
   value: string
   onChange: (value: string) => void
@@ -55,6 +58,7 @@ function ScopedRegexSettings(props: Props) {
   const [baseline, setBaseline] = useState('')
   const [discard, setDiscard] = useState(false)
   const [tab, setTab] = useState('rules')
+  const [pending, setPending] = useState<PendingImport>()
   let parsed: unknown
   try {
     parsed = JSON.parse(props.value)
@@ -71,6 +75,7 @@ function ScopedRegexSettings(props: Props) {
   const valid =
     channelFormSchema.shape.response_text_filter.safeParse(draft).success
   const close = () => {
+    pending?.cancel()
     if (draft !== baseline) setDiscard(true)
     else setOpen(false)
   }
@@ -142,20 +147,28 @@ function ScopedRegexSettings(props: Props) {
         headerClassName='border-b px-5 py-4 pr-12'
         bodyClassName='flex h-full min-h-0 flex-col py-0'
         bodyViewportClassName='mx-0 min-w-0 flex-1 overflow-hidden'
-        footerClassName='mx-0 mb-0 flex-row flex-wrap items-center justify-end px-5 py-3 sm:mx-0 sm:mb-0 sm:p-4'
+        footerClassName='mx-0 mb-0 flex-row flex-wrap items-center justify-end px-5 py-3 sm:mx-0 sm:mb-0 sm:p-4 max-md:[&>button]:min-h-11'
         footer={
           <>
-            <p className='text-muted-foreground mr-auto text-xs'>
-              {t('Save the channel to make these changes take effect.')}
-            </p>
-            <Button type='button' variant='outline' onClick={close}>
-              {t('Cancel')}
-            </Button>
+            {pending ? (
+              <ChannelImportProgress operation={pending} />
+            ) : (
+              <>
+                <p className='text-muted-foreground mr-auto text-xs'>
+                  {t('Save the channel to make these changes take effect.')}
+                </p>
+                <Button type='button' variant='outline' onClick={close}>
+                  {t('Cancel')}
+                </Button>
+              </>
+            )}
             <Button
               type='button'
-              disabled={locked || !valid}
+              disabled={locked || !!pending || !valid}
               onClick={() => {
-                if (locked || !valid || props.value !== baseline) return
+                if (locked || pending || !valid || props.value !== baseline) {
+                  return
+                }
                 props.onChange(draft)
                 setOpen(false)
               }}
@@ -188,7 +201,7 @@ function ScopedRegexSettings(props: Props) {
               type='button'
               variant='ghost'
               size='sm'
-              disabled={locked || !draft.trim()}
+              disabled={locked || !!pending || !draft.trim()}
               onClick={() => setDraft('')}
             >
               {t('Clear')}
@@ -207,10 +220,13 @@ function ScopedRegexSettings(props: Props) {
               </Alert>
             )}
             <RegexRulesEditor
+              presetValue={props.presetValue}
+              presetModels={props.presetModels}
+              onPending={setPending}
               scopeKey={props.scopeKey}
               value={draft}
               onChange={setDraft}
-              disabled={locked}
+              disabled={locked || !open}
               compact
             />
           </TabsContent>
@@ -220,6 +236,7 @@ function ScopedRegexSettings(props: Props) {
             className='relative min-h-0 min-w-0 overflow-x-hidden overflow-y-auto p-4'
           >
             <RegexPlayground
+              defaultModel={props.defaultModel}
               scopeKey={props.scopeKey}
               value={draft}
               presetValue={props.presetValue}

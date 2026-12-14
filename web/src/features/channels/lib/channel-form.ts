@@ -965,6 +965,35 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
 /**
  * Build the settings JSON string (for type-specific config like vertex_key_type)
  */
+export function channelPresetFields(
+  formData: Partial<
+    Pick<
+      ChannelFormValues,
+      | 'sillytavern_user'
+      | 'sillytavern_char'
+      | 'sillytavern_models'
+      | 'sillytavern_parameter_policy'
+      | 'sillytavern_post_processing'
+      | 'sillytavern_reference_source'
+      | 'sillytavern_context_mode'
+    >
+  >
+) {
+  return {
+    user: formData.sillytavern_user?.trim() || '',
+    char: formData.sillytavern_char?.trim() || '',
+    models:
+      formData.sillytavern_models
+        ?.split(',')
+        .map((model) => model.trim())
+        .filter(Boolean) || [],
+    parameter_policy: formData.sillytavern_parameter_policy || 'preset',
+    post_processing: formData.sillytavern_post_processing || 'none',
+    reference_source: formData.sillytavern_reference_source || 'newapi',
+    context_mode: formData.sillytavern_context_mode || 'compatibility',
+  }
+}
+
 function buildSettingsJSON(formData: ChannelFormValues): string {
   let settingsObj: Record<string, unknown> = {}
 
@@ -998,17 +1027,7 @@ function buildSettingsJSON(formData: ChannelFormValues): string {
       string,
       unknown
     >
-    config.user = formData.sillytavern_user?.trim() || ''
-    config.char = formData.sillytavern_char?.trim() || ''
-    config.models =
-      formData.sillytavern_models
-        ?.split(',')
-        .map((model) => model.trim())
-        .filter(Boolean) || []
-    config.parameter_policy = formData.sillytavern_parameter_policy || 'preset'
-    config.post_processing = formData.sillytavern_post_processing || 'none'
-    config.reference_source = formData.sillytavern_reference_source || 'newapi'
-    config.context_mode = formData.sillytavern_context_mode || 'compatibility'
+    Object.assign(config, channelPresetFields(formData))
     // Legacy patches live in the preset config until explicitly migrated by
     // the entry editor. Never reapply the stale, formerly separate form field.
     settingsObj.sillytavern_preset = config

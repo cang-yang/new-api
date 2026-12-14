@@ -1,9 +1,12 @@
 package dto
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -14,6 +17,7 @@ import (
 // SillyTavernPresetConfig is deliberately opt-in and channel scoped. The
 // original preset is kept intact so it can be edited or exported losslessly.
 type SillyTavernPresetConfig struct {
+	Controls            *PresetControls      `json:"controls,omitempty"`
 	RegexConflictSource string               `json:"regex_conflict_source,omitempty"`
 	SourcePresetID      string               `json:"source_preset_id,omitempty"`
 	ReplyAdapter        *ReplyAdapter        `json:"reply_adapter,omitempty"`
@@ -40,10 +44,35 @@ type SillyTavernPresetConfig struct {
 	MacroValues         map[string]string         `json:"macro_values,omitempty"`
 	TimeZone            string                    `json:"time_zone,omitempty"`
 	ToolText            *SillyTavernToolText      `json:"tool_text,omitempty"`
-	ScriptRuntime       string                    `json:"script_runtime,omitempty"` // empty (off), spreset-v1, tavern-v1
-	ScriptModules       map[string]string         `json:"script_modules,omitempty"` // administrator-pinned JS modules; never fetched
+	ScriptRuntime       string                    `json:"script_runtime,omitempty"`    // empty (off), spreset-v1, tavern-v1
+	ScriptModules       map[string]string         `json:"script_modules,omitempty"`    // administrator-pinned JS modules; never fetched
+	CompanionScripts    map[string]string         `json:"companion_scripts,omitempty"` // explicitly selected inline helper IDs and source digests
 	ToolProtocol        *SillyTavernToolProtocol  `json:"tool_protocol,omitempty"`
 	FailurePolicy       *SillyTavernFailurePolicy `json:"failure_policy,omitempty"`
+}
+
+// Editor metadata is channel-owned. It must not be folded into the author's
+// document or exposed to scripts as executable settings.
+type PresetControls struct {
+	Source         map[string]string             `json:"source,omitempty"`
+	TextSource     map[string]PresetTextBaseline `json:"text_source,omitempty"`
+	VariableSource map[string]string             `json:"variable_source,omitempty"`
+	Groups         []PresetControlGroup          `json:"groups,omitempty"`
+	Registry       *PresetRegistryOptions        `json:"registry,omitempty"`
+}
+type PresetTextBaseline struct {
+	Template string   `json:"template"`
+	Values   []string `json:"values"`
+}
+
+type PresetControlGroup struct {
+	Name  string   `json:"name"`
+	Radio bool     `json:"radio"`
+	IDs   []string `json:"ids"`
+}
+type PresetRegistryOptions struct {
+	Mode      string `json:"mode,omitempty"`
+	DeepThink *bool  `json:"deepThink,omitempty"`
 }
 
 // PresetDefaultOutput applies only when the client omits response_format.
@@ -186,6 +215,15 @@ type SillyTavernPromptOrderEntry struct {
 	Enabled    bool   `json:"enabled"`
 }
 
+// SillyTavernHelperEntry describes selection and folder inheritance only.
+// The runtime reads source code separately from the original preset.
+type SillyTavernHelperEntry struct {
+	Type    string                   `json:"type"`
+	ID      string                   `json:"id,omitempty"`
+	Enabled bool                     `json:"enabled"`
+	Scripts []SillyTavernHelperEntry `json:"scripts,omitempty"`
+}
+
 type SillyTavernPreset struct {
 	Name                 string                   `json:"name,omitempty"`
 	Prompts              []SillyTavernPrompt      `json:"prompts"`
@@ -212,10 +250,7 @@ type SillyTavernPreset struct {
 	Extensions           struct {
 		RegexScripts []SillyTavernRegexScript `json:"regex_scripts,omitempty"`
 		TavernHelper struct {
-			Scripts []struct {
-				Type    string `json:"type"`
-				Enabled bool   `json:"enabled"`
-			} `json:"scripts"`
+			Scripts []SillyTavernHelperEntry `json:"scripts"`
 		} `json:"tavern_helper"`
 	} `json:"extensions,omitempty"`
 }
@@ -237,6 +272,71 @@ type SillyTavernRegexScript struct {
 	MaxDepth        *int     `json:"maxDepth,omitempty"`
 }
 
+// Only a channel reference has a 128-byte bound. Never truncate the
+// author's ID or change the keys used by existing local overrides.
+func (s *SillyTavernRegexScript) CopyID() string {
+	if len(s.ID) <= 128 {
+		return s.ID
+	}
+	return fmt.Sprintf("st:long:%x", sha256.Sum256([]byte(s.ID)))
+}
+
+func (s *SillyTavernRegexScript) UnmarshalJSON(data []byte) error {
+	type plain SillyTavernRegexScript
+	var view struct {
+		plain
+		ID json.RawMessage `json:"id"`
+	}
+	if err := kitutil.Unmarshal(data, &view); err != nil {
+		return err
+	}
+	*s = SillyTavernRegexScript(view.plain)
+	if len(view.ID) == 0 || string(view.ID) == "null" {
+		return nil
+	}
+	if view.ID[0] == '"' {
+		return kitutil.Unmarshal(view.ID, &s.ID)
+	}
+	var number int64
+	if err := kitutil.Unmarshal(view.ID, &number); err != nil || number < -9007199254740991 || number > 9007199254740991 {
+		return fmt.Errorf("invalid embedded regex ID")
+	}
+	s.ID = "st:number:" + strconv.FormatInt(number, 10)
+	return nil
+}
+
+// Mirrors effectiveScript in the preset editor. Only occurrences of an
+// identical rule share a counter, and each export layout starts at one.
+func (s *SillyTavernRegexScript) anonymousID(occurrences map[string]int) string {
+	h := sha256.New()
+	add := func(value string) { fmt.Fprintf(h, "%d:%s", len(value), value) }
+	add(s.ScriptName)
+	add(s.FindRegex)
+	add(s.ReplaceString)
+	add(strconv.FormatBool(s.Disabled))
+	add(strconv.FormatBool(s.PromptOnly))
+	add(strconv.FormatBool(s.MarkdownOnly))
+	add(strconv.Itoa(s.SubstituteRegex))
+	for _, depth := range []*int{s.MinDepth, s.MaxDepth} {
+		if depth == nil {
+			add("")
+		} else {
+			add(strconv.Itoa(*depth))
+		}
+	}
+	add(strconv.Itoa(len(s.Placement)))
+	for _, role := range s.Placement {
+		add(strconv.Itoa(role))
+	}
+	add(strconv.Itoa(len(s.TrimStrings)))
+	for _, trim := range s.TrimStrings {
+		add(trim)
+	}
+	key := hex.EncodeToString(h.Sum(nil))
+	occurrences[key]++
+	return "st:auto:" + key + ":" + strconv.Itoa(occurrences[key])
+}
+
 const MaxSillyTavernPresetBytes = 6 << 20
 
 func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error) {
@@ -248,6 +348,50 @@ func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error)
 	}
 	if c.ScriptRuntime != "" && c.ScriptRuntime != "spreset-v1" && c.ScriptRuntime != "tavern-v1" {
 		return nil, fmt.Errorf("unsupported preset script_runtime version")
+	}
+	if len(c.CompanionScripts) > 0 && (c.ScriptRuntime != "spreset-v1" || len(c.CompanionScripts) > 32) {
+		return nil, fmt.Errorf("companion scripts require SPreset and at most 32 selected helpers")
+	}
+	if controls := c.Controls; controls != nil {
+		if len(controls.VariableSource) > 512 {
+			return nil, fmt.Errorf("preset variable baseline exceeds the field limit")
+		}
+		for id, value := range controls.VariableSource {
+			for _, digest := range []string{id, value} {
+				if len(digest) != 64 {
+					return nil, fmt.Errorf("invalid preset variable digest")
+				}
+				if _, err := hex.DecodeString(digest); err != nil {
+					return nil, fmt.Errorf("invalid preset variable digest")
+				}
+			}
+		}
+		if len(controls.Source) > 500 || len(controls.Groups) > 500 {
+			return nil, fmt.Errorf("preset controls exceed the entry limit")
+		}
+		fields := 0
+		for _, baseline := range controls.TextSource {
+			fields += len(baseline.Values)
+			if len(baseline.Values) == 0 || fields > 128 {
+				return nil, fmt.Errorf("invalid preset text baseline size")
+			}
+			for _, digest := range append([]string{baseline.Template}, baseline.Values...) {
+				if len(digest) != 64 {
+					return nil, fmt.Errorf("invalid preset text digest")
+				}
+				if _, err := hex.DecodeString(digest); err != nil {
+					return nil, fmt.Errorf("invalid preset text digest")
+				}
+			}
+		}
+		if r := controls.Registry; r != nil && r.Mode != "" && r.Mode != "chat" && r.Mode != "theater" {
+			return nil, fmt.Errorf("invalid preset interaction mode")
+		}
+		for _, group := range controls.Groups {
+			if strings.TrimSpace(group.Name) == "" || len(group.Name) > 320 || len(group.IDs) > 500 {
+				return nil, fmt.Errorf("invalid preset control group")
+			}
+		}
 	}
 	if c.ScriptRuntime != "" && c.ToolText != nil && c.ToolText.Enabled {
 		return nil, fmt.Errorf("preset script runtime and native tool_text transport cannot both be enabled")
@@ -335,7 +479,7 @@ func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error)
 	if err := kitutil.Unmarshal(c.Preset, &preset); err != nil {
 		return nil, fmt.Errorf("invalid sillytavern_preset: %w", err)
 	}
-	merged, err := mergePresetRegex(c.Preset, c.RegexConflictSource, !c.EnableEmbeddedRegex && !c.EnableSendRegex)
+	merged, err := mergePresetRegex(c.Preset, c.RegexConflictSource, !c.EnableEmbeddedRegex && !c.EnableSendRegex, true)
 	if err != nil {
 		return nil, err
 	}
@@ -397,10 +541,10 @@ func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error)
 // Both extension layouts are used by plugin exporters. Exact copies share one
 // identity; conflicting copies must be resolved by the user, never by ordering.
 func MergeSillyTavernRegexScripts(data json.RawMessage) ([]SillyTavernRegexScript, error) {
-	return mergePresetRegex(data, "", false)
+	return mergePresetRegex(data, "", false, false)
 }
 
-func mergePresetRegex(data json.RawMessage, source string, dormant bool) ([]SillyTavernRegexScript, error) {
+func mergePresetRegex(data json.RawMessage, source string, dormant, compatible bool) ([]SillyTavernRegexScript, error) {
 	if source != "" && source != "tavern" && source != "spreset" {
 		return nil, fmt.Errorf("invalid embedded regex conflict source")
 	}
@@ -423,13 +567,39 @@ func mergePresetRegex(data json.RawMessage, source string, dormant bool) ([]Sill
 	seen := map[string]any{}
 	positions := map[string]int{}
 	boundSeen := map[string]any{}
+	occurrences := map[string]int{}
+	type origin struct {
+		id       string
+		explicit bool
+	}
+	owners := map[string]origin{}
 	var merged []SillyTavernRegexScript
 	for i, raw := range append(envelope.Extensions.Scripts, envelope.Extensions.SPreset.RegexBinding.Regexes...) {
 		var script SillyTavernRegexScript
-		var value any
-		if kitutil.Unmarshal(raw, &script) != nil || kitutil.Unmarshal(raw, &value) != nil || script.ID == "" {
+		var value map[string]any
+		if kitutil.Unmarshal(raw, &script) != nil || kitutil.Unmarshal(raw, &value) != nil || value == nil {
+			return nil, fmt.Errorf("invalid embedded regex script")
+		}
+		if i == len(envelope.Extensions.Scripts) {
+			clear(occurrences)
+		}
+		original, _ := value["id"].(string)
+		if !compatible && original == "" {
 			return nil, fmt.Errorf("sillytavern_preset embedded regex scripts require nonempty IDs")
 		}
+		if script.ID == "" {
+			if _, ok := value["findRegex"].(string); !ok {
+				return nil, fmt.Errorf("invalid anonymous embedded regex script")
+			}
+			script.ID = script.anonymousID(occurrences)
+		}
+		key := script.CopyID()
+		identity := origin{script.ID, original != ""}
+		if prior, ok := owners[key]; ok && prior != identity {
+			return nil, fmt.Errorf("embedded regex has conflicting identities")
+		}
+		owners[key] = identity
+		value["id"] = script.ID
 		bound := i >= len(envelope.Extensions.Scripts)
 		if bound {
 			if prior, ok := boundSeen[script.ID]; ok && !reflect.DeepEqual(prior, value) {

@@ -32,7 +32,26 @@ test('review regex rules retain order and switches and show the candidate even o
       data: {
         candidate: 'Review: example',
         material: '',
-        result: { outcome: 'skipped', attempts: [], text: 'client copy' },
+        result: {
+          outcome: 'skipped',
+          attempts: [],
+          text: 'client copy',
+          decision: {
+            reason: 'conditions_not_met',
+            characters: 14,
+            matches: [false],
+            changes: [false, true],
+            preparation: {
+              mode: 'all',
+              conditions: 1,
+              draft: [
+                { order: 1, status: 'matched', matches: 2 },
+                { order: 2, status: 'disabled', matches: 0 },
+              ],
+              material: [{ order: 1, status: 'changed', matches: 1 }],
+            },
+          },
+        },
       },
     },
   })
@@ -69,6 +88,10 @@ test('review regex rules retain order and switches and show the candidate even o
   fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
   expect(await screen.findByText('Review: example')).toBeTruthy()
   expect(screen.getByText('client copy', { selector: 'pre' })).toBeTruthy()
+  expect(screen.getByText('Matched without changes')).toBeVisible()
+  expect(screen.getByText('Disabled')).toBeVisible()
+  expect(screen.getByText('Not matched')).toBeVisible()
+  expect(screen.queryByText(/· Unchanged/)).toBeNull()
   expect(post).toHaveBeenCalledWith(
     '/api/channel/composite/preview',
     expect.objectContaining({

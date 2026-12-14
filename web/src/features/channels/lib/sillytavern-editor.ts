@@ -1,3 +1,9 @@
+import { orderedConfig } from './ordered-config'
+import {
+  helperGroups,
+  helperDigest,
+  presetRecord,
+} from './preset-script-preparation'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -18,7 +24,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import {
   collectPresetRegexScripts,
+  type EmbeddedRegexScript,
+  type RegexConflict,
   regexReplacementGeneratesHtml,
+  regexOrigin,
+  usesLocalRegexID,
 } from './regex-rules'
 
 export type PresetEntry = {
@@ -35,6 +45,8 @@ export type PresetEntry = {
 }
 
 export type PresetRegex = {
+  origin: string
+  localID: boolean
   id: string
   name: string
   enabled: boolean
@@ -43,6 +55,61 @@ export type PresetRegex = {
   responseSide: boolean
   sendSide: boolean
   generatesHtml: boolean
+  roles: number[]
+  minDepth?: number
+  maxDepth?: number
+  excludesReply: boolean
+  emptyPattern: boolean
+  overridden: boolean
+}
+
+// Match compilePresetRules: depth zero is the current response. Scope is
+// independent of the two master switches, model filters and regex matching.
+export function presetRegexScope(
+  script: EmbeddedRegexScript,
+  overrides: Record<string, unknown>
+): PresetRegex {
+  const id = script.id || ''
+  const overridden =
+    !!id && Object.hasOwn(overrides, id) && typeof overrides[id] === 'boolean'
+  const roles = Array.isArray(script.placement)
+    ? script.placement.filter((role) => role === 1 || role === 2)
+    : []
+  const promptOnly = script.promptOnly === true
+  const markdownOnly = script.markdownOnly === true
+  const minDepth =
+    typeof script.minDepth === 'number' && script.minDepth >= 0
+      ? script.minDepth
+      : undefined
+  const maxDepth =
+    typeof script.maxDepth === 'number' && script.maxDepth >= 0
+      ? script.maxDepth
+      : undefined
+  const receive = roles.includes(2) && promptOnly === markdownOnly
+  const excludesReply = receive && (minDepth ?? 0) > 0
+  const emptyPattern = !script.findRegex
+  return {
+    id,
+    origin: regexOrigin(script),
+    localID: usesLocalRegexID(script),
+    name:
+      script.scriptName || (usesLocalRegexID(script) ? 'Regex' : id) || 'Regex',
+    roles,
+    promptOnly,
+    markdownOnly,
+    minDepth,
+    maxDepth,
+    excludesReply,
+    emptyPattern,
+    overridden,
+    enabled: overridden ? overrides[id] === true : !script.disabled,
+    sendSide:
+      !emptyPattern && roles.length > 0 && (!markdownOnly || promptOnly),
+    responseSide: !emptyPattern && receive && !excludesReply,
+    generatesHtml:
+      typeof script.replaceString === 'string' &&
+      regexReplacementGeneratesHtml(script.replaceString),
+  }
 }
 
 // Raw preset updates preserve channel decisions. A complete adaptation config
@@ -57,7 +124,8 @@ export async function importPresetConfiguration(
   }
   const source = input as Record<string, unknown>
   const bundle = Object.hasOwn(source, 'preset')
-  const previous = parsePresetEditor(previousValue)?.config
+  const installedEditor = parsePresetEditor(previousValue)
+  const previous = installedEditor?.config
   const candidate = structuredClone(
     bundle
       ? source
@@ -69,7 +137,77 @@ export async function importPresetConfiguration(
           preset: source,
         }
   )
-  if (!parsePresetEditor(candidate)) throw new Error('Invalid preset')
+  const parsed = parsePresetEditor(candidate)
+  if (!parsed) throw new Error('Invalid preset')
+  if (!bundle && previous) {
+    // Never turn a previously disabled helper on just because its folder
+    // moved, or a new author version defaulted to enabled.
+    const prior = helperGroups(previous)
+    const current = helperGroups(candidate)
+    for (const [id, entries] of current) {
+      const old = prior.get(id)
+      if (!old) continue
+      const active = old.filter((entry) => entry.enabled)
+      const repeated = old.length > 1 || entries.length > 1
+      const source = active[0]?.script.content
+      const matched =
+        repeated &&
+        id &&
+        typeof source === 'string' &&
+        active.length === 1 &&
+        old.filter((item) => item.script.content === source).length === 1 &&
+        entries.filter((item) => item.script.content === source).length === 1
+      for (const { script, enabled } of entries) {
+        if (!enabled) continue
+        if (!repeated) {
+          if (!old[0].enabled) script.enabled = false
+          continue
+        }
+        // Never use script order, display name or mutable settings to carry
+        // a previously enabled state to a sibling with the same ID.
+        if (!matched || script.content !== source) {
+          script.enabled = false
+        }
+      }
+    }
+    if (previous.companion_scripts) {
+      const approvals = presetRecord(previous.companion_scripts)
+      const matching: Record<string, string> = {}
+      for (const [id, entries] of helperGroups(candidate)) {
+        const active = entries.filter((item) => item.enabled)
+        if (!id || active.length !== 1 || !Object.hasOwn(approvals, id)) {
+          continue
+        }
+        const script = active[0].script
+        if (
+          typeof script.content !== 'string' ||
+          (prior.get(id)?.filter((item) => item.enabled).length ?? 0) > 1
+        ) {
+          continue
+        }
+        const digest = await helperDigest(script.content)
+        if (approvals[id] === digest) matching[id] = digest
+      }
+      candidate.companion_scripts = matching
+    }
+    const ids = new Set(parsed.entries.map((e) => e.identifier))
+    const rules = new Map(parsed.regexScripts.map((r) => [r.id, r.origin]))
+    const previousRules = new Map(
+      installedEditor?.regexScripts.map((r) => [r.id, r.origin])
+    )
+    if (previous.entry_overrides) {
+      candidate.entry_overrides = Object.fromEntries(
+        Object.entries(previous.entry_overrides).filter(([id]) => ids.has(id))
+      )
+    }
+    if (previous.regex_overrides) {
+      candidate.regex_overrides = Object.fromEntries(
+        Object.entries(previous.regex_overrides).filter(
+          ([id]) => rules.has(id) && previousRules.get(id) === rules.get(id)
+        )
+      )
+    }
+  }
   if (
     !bundle &&
     candidate.regex_conflict_source &&
@@ -77,16 +215,29 @@ export async function importPresetConfiguration(
   ) {
     delete candidate.regex_conflict_source
   }
-  candidate.source_preset_id = [
-    ...new Uint8Array(
-      await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(JSON.stringify(candidate.preset))
-      )
-    ),
-  ]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
+  // A channel editor can change prompts without changing the origin of its
+  // copied rules. Only the installed configuration can attest to that origin;
+  // never trust a source_preset_id declared by the uploaded file.
+  const installed = previous?.source_preset_id
+  if (
+    bundle &&
+    typeof installed === 'string' &&
+    /^[a-f0-9]{64}$/i.test(installed) &&
+    orderedConfig(previous?.preset) === orderedConfig(candidate.preset)
+  ) {
+    candidate.source_preset_id = installed
+  } else {
+    candidate.source_preset_id = [
+      ...new Uint8Array(
+        await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(JSON.stringify(candidate.preset))
+        )
+      ),
+    ]
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('')
+  }
   candidate.source_file_name = fileName
   return candidate
 }
@@ -96,6 +247,7 @@ export function parsePresetEditor(value: string | Record<string, unknown>): {
   entries: PresetEntry[]
   regexScripts: PresetRegex[]
   regexConflicts: string[]
+  regexCopies: RegexConflict[]
 } | null {
   try {
     const config =
@@ -161,7 +313,9 @@ export function parsePresetEditor(value: string | Record<string, unknown>): {
           content: prompt.content || '',
           role: prompt.role || 'system',
           marker: prompt.marker === true,
-          enabled: overrides[item.identifier] ?? item.enabled,
+          enabled: Object.hasOwn(overrides, item.identifier)
+            ? overrides[item.identifier]
+            : item.enabled,
           originalEnabled: item.enabled,
           injection_position: prompt.injection_position ?? 0,
           injection_depth: prompt.injection_depth ?? 0,
@@ -174,39 +328,20 @@ export function parsePresetEditor(value: string | Record<string, unknown>): {
       boolean
     >
     const regexConflicts: string[] = []
+    const regexCopies: RegexConflict[] = []
     const regexScripts = collectPresetRegexScripts(preset, {
       source: config.regex_conflict_source,
       conflicts: regexConflicts,
-    }).map((script) => ({
-      id: script.id || '',
-      name: script.scriptName || script.id || 'Regex',
-      enabled: script.id
-        ? (regexOverrides[script.id] ?? !script.disabled)
-        : !script.disabled,
-      promptOnly: script.promptOnly === true,
-      markdownOnly: script.markdownOnly === true,
-      sendSide:
-        Array.isArray(script.placement) &&
-        script.placement.some(
-          (placement) => placement === 1 || placement === 2
-        ) &&
-        !(script.markdownOnly && !script.promptOnly),
-      generatesHtml:
-        typeof script.replaceString === 'string' &&
-        regexReplacementGeneratesHtml(script.replaceString),
-      responseSide:
-        Array.isArray(script.placement) &&
-        script.placement.includes(2) &&
-        !(script.promptOnly && !script.markdownOnly) &&
-        !(script.markdownOnly && !script.promptOnly),
-    }))
-    return { config, entries, regexScripts, regexConflicts }
+      copies: regexCopies,
+    }).map((script) => presetRegexScope(script, regexOverrides))
+    return { config, entries, regexScripts, regexConflicts, regexCopies }
   } catch {
     return null
   }
 }
 
-type EditablePreset = {
+export type EditablePreset = {
+  extensions?: Record<string, unknown>
   prompts: Array<Record<string, unknown> & { identifier: string }>
   prompt_order: Array<{
     character_id: number

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -151,6 +151,13 @@ test('reply-source suggestions require a local check and apply only to the uncha
   ).toBeNull()
   await user.click(screen.getByRole('button', { name: 'Check capabilities' }))
   expect(await screen.findByText('Inputs matched: 3/3')).toBeVisible()
+  expect(
+    screen.getByRole('region', { name: 'History check' })
+  ).toHaveTextContent('Inputs matched: 3/3')
+  expect(screen.getByRole('textbox', { name: 'Model to check' })).toHaveClass(
+    'min-h-11',
+    'text-foreground'
+  )
   expect(post.mock.calls[0][1]).toMatchObject({ check_history: true })
   expect(
     await screen.findByText(
@@ -170,6 +177,128 @@ test('reply-source suggestions require a local check and apply only to the uncha
       onChange={onChange}
     />
   )
+  expect(
+    screen.queryByRole('button', { name: 'Use detected reply source' })
+  ).toBeNull()
+})
+
+test('a failed reply listener names the script, suppresses success, and clears on a new check', async () => {
+  const user = userEvent.setup()
+  const data = {
+    name: 'Sample',
+    probe_status: 'completed',
+    tool_names: [],
+    capabilities: [],
+    warnings: [],
+    entries: [],
+  }
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: {
+          ...data,
+          sample_context: true,
+          request_probe: {
+            hook_ran: false,
+            messages_changed: true,
+            options_changed: false,
+            limited: false,
+          },
+          reply_probe: 'failed',
+          script_diagnostics: [
+            {
+              script_id: '123',
+              script_name: 'Old browser widget',
+              phase: 'message_received',
+              capability: 'browser-dom',
+            },
+          ],
+        },
+      },
+    })
+    .mockResolvedValueOnce({
+      data: { success: true, data: { ...data, reply_probe: 'changed' } },
+    })
+    .mockRejectedValueOnce({
+      response: {
+        data: {
+          message: 'failed',
+          script_diagnostics: [
+            {
+              script_name: 'Load menu',
+              phase: 'import',
+              capability: 'external-io',
+            },
+          ],
+        },
+      },
+    })
+  const change = vi.fn()
+  render(
+    <PresetCapabilityReportSettings
+      config={{ script_runtime: 'tavern-v1', user: 'saved' }}
+      previewFields={{ user: 'edited' }}
+      defaultModel='test-model'
+      onChange={change}
+    />
+  )
+  const check = screen.getByRole('button', { name: 'Check capabilities' })
+  await user.click(check)
+  expect(
+    await screen.findByText('The reply script failed on the sample.')
+  ).toBeVisible()
+  expect(screen.getByText('Old browser widget')).toBeVisible()
+  expect(screen.getByText(/This check used sample context/)).toBeVisible()
+  expect(screen.getByText('No request callback ran.')).toBeVisible()
+  expect(screen.getByText('Messages changed.')).toBeVisible()
+  expect(screen.getByText('This operation requires a browser.')).toBeVisible()
+  expect(screen.queryByText(/Local check completed/)).toBeNull()
+  expect(post.mock.calls[0][1]).toMatchObject({
+    request: { model: 'test-model' },
+    sillytavern_preset: { user: 'edited' },
+  })
+  await user.click(check)
+  expect(
+    await screen.findByText('The script changed the sample reply.')
+  ).toBeVisible()
+  expect(screen.queryByText('Old browser widget')).toBeNull()
+  expect(screen.queryByText(/This check used sample context/)).toBeNull()
+  expect(screen.queryByText('Messages changed.')).toBeNull()
+  await user.click(check)
+  expect(await screen.findByText('Load menu')).toBeVisible()
+  expect(
+    screen.getByText('Scripts cannot access external services.')
+  ).toBeVisible()
+  expect(screen.queryByText('The script changed the sample reply.')).toBeNull()
+  expect(change).not.toHaveBeenCalled()
+})
+
+test('a skipped preset check never claims a reply ran or offers tools', async () => {
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: {
+        name: 'Sample',
+        probe_status: 'skipped_model',
+        capabilities: [],
+        entries: [],
+        warnings: [],
+        tool_names: [],
+        reply_sources: [{ name: 'old' }],
+      },
+    },
+  })
+  render(<PresetCapabilityReportSettings config={{}} onChange={vi.fn()} />)
+  await userEvent.click(
+    screen.getByRole('button', { name: 'Check capabilities' })
+  )
+  expect(
+    await screen.findByText(
+      'The sample model is outside this preset’s model scope. Scripts were not run.'
+    )
+  ).toBeVisible()
   expect(
     screen.queryByRole('button', { name: 'Use detected reply source' })
   ).toBeNull()
@@ -261,6 +390,55 @@ const config = {
   script_runtime: 'spreset-v1',
   script_modules: { saved: 'source' },
 }
+
+test('multiple active copies of one helper ID cannot be approved as a companion', () => {
+  const script = {
+    type: 'script',
+    id: 'same',
+    enabled: true,
+    name: 'One',
+    content: 'abc',
+  }
+  const data = {
+    ...config,
+    preset: {
+      extensions: {
+        SPreset: { enabled: true },
+        tavern_helper: {
+          scripts: [script, { ...script, name: 'Two', content: 'def' }],
+        },
+      },
+    },
+  }
+  render(<PresetScriptSettings config={data} onChange={vi.fn()} />)
+  expect(screen.queryByRole('switch', { name: /Run with SPreset/ })).toBeNull()
+  expect(
+    screen.getByRole('list', { name: 'Preset scripts' })
+  ).toHaveTextContent('Two')
+})
+
+test('a companion requires explicit selection and a digest of the enabled script', async () => {
+  const data = structuredClone(config)
+  Object.assign(data.preset.extensions.tavern_helper.scripts[0], {
+    content: 'abc',
+  })
+  const onChange = vi.fn()
+  render(<PresetScriptSettings config={data} onChange={onChange} />)
+  const toggle = screen.getByRole('switch', {
+    name: /Run with SPreset\s*· Example script/,
+  })
+  expect(toggle).not.toBeChecked()
+  await userEvent.click(toggle)
+  await waitFor(() =>
+    expect(onChange).toHaveBeenCalledWith({
+      ...data,
+      companion_scripts: {
+        selection:
+          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+      },
+    })
+  )
+})
 
 test('opening preserves the selected draft and exposes exactly one choice group', () => {
   const onChange = vi.fn()

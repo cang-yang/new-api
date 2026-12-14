@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useId } from 'react'
+import { useId, type Ref } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
@@ -34,6 +34,7 @@ import type { PresetEntry, PresetEntryChanges } from '../lib/sillytavern-editor'
 
 export function PresetEntryFields(props: {
   entry: PresetEntry
+  contentRef?: Ref<HTMLTextAreaElement>
   onChange: (changes: PresetEntryChanges) => void
   disabled?: boolean
 }) {
@@ -156,6 +157,7 @@ export function PresetEntryFields(props: {
               {t('Prompt content')}
             </FieldLabel>
             <Textarea
+              ref={props.contentRef}
               id={`${id}-content`}
               className='[field-sizing:fixed] max-h-none min-h-56 flex-1 resize-none text-base leading-relaxed break-words whitespace-pre-wrap md:text-base'
               wrap='soft'

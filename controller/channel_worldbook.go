@@ -31,6 +31,7 @@ func ImportChannelWorldbook(c *gin.Context) {
 func PreviewChannelWorldbook(c *gin.Context) {
 	var request struct {
 		SendRules         *dto.ResponseTextFilter      `json:"send_rules,omitempty"`
+		TraceText         string                       `json:"trace_text,omitempty"`
 		Context           service.SillyTavernContext   `json:"context,omitempty"`
 		DraftRevision     string                       `json:"draft_revision,omitempty"`
 		FinalRequest      bool                         `json:"final_request,omitempty"`
@@ -40,15 +41,28 @@ func PreviewChannelWorldbook(c *gin.Context) {
 		Request           *dto.GeneralOpenAIRequest    `json:"request"`
 		SillyTavernPreset *dto.SillyTavernPresetConfig `json:"sillytavern_preset,omitempty"`
 	}
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, dto.MaxWorldbookBytes+(2<<20))
-	if err := common.DecodeJson(c.Request.Body, &request); err != nil || request.Config == nil || request.Request == nil || len(request.DraftRevision) > 128 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Worldbook preview request is invalid or too large"})
+	// Include both independently bounded documents plus the chat, rules and
+	// script snapshots. Keep the same envelope ceiling as adaptation updates.
+	const maxPreviewBody = dto.MaxSillyTavernPresetBytes + dto.MaxWorldbookBytes + (4 << 20)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxPreviewBody)
+	err := common.DecodeJsonBody(c.Request.Body, &request)
+	if common.IsRequestBodyTooLargeError(err) {
+		common.ApiErrorStatus(c, http.StatusRequestEntityTooLarge, common.NewMessage("The combined preview exceeds 16 MiB. Shorten the sample chat or reduce the configuration size."))
+		return
+	}
+	if err != nil || request.Config == nil || request.Request == nil || len(request.DraftRevision) > 128 {
+		common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Invalid preview request. Check the request JSON and configuration."))
 		return
 	}
 	request.Context.RequestContext = c.Request.Context()
+	request.Context.TraceText = request.TraceText
 	preview, err := service.PreviewWorldbookDraft(request.Config, request.SillyTavernPreset, request.SendRules, request.Request, request.Context, request.DraftRevision, request.FinalRequest, request.AdaptationScope)
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		if preview.SendRules != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Regex test failed"), gin.H{"send_rules": preview.SendRules})
+		} else {
+			common.ApiErrorStatus(c, http.StatusBadRequest, err)
+		}
 		return
 	}
 	common.ApiSuccess(c, preview)
@@ -82,11 +96,15 @@ func InspectChannelSillyTavernPreset(c *gin.Context) {
 	}
 	report, err := service.BuildPresetCapabilityReport(request.SillyTavernPreset, request.Request)
 	if err != nil {
+		if issues := service.PresetEditorScriptFailure(err); len(issues) > 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Preset check did not finish successfully."), gin.H{"script_diagnostics": issues})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	if request.CheckHistory {
-		report.CheckHistory(request.SillyTavernPreset)
+		report.CheckHistoryContext(c.Request.Context(), request.SillyTavernPreset)
 	}
 	common.ApiSuccess(c, report)
 }

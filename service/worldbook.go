@@ -32,13 +32,15 @@ type WorldbookDecision struct {
 }
 
 type WorldbookPreview struct {
-	History        *HistoryIntegrity         `json:"history,omitempty"`
-	Fingerprint    string                    `json:"fingerprint,omitempty"`
-	DraftRevision  string                    `json:"draft_revision,omitempty"`
-	Phase          string                    `json:"phase,omitempty"`
-	PlacementPhase string                    `json:"placement_phase,omitempty"`
-	BypassReason   string                    `json:"bypass_reason,omitempty"`
-	FinalRequest   *dto.GeneralOpenAIRequest `json:"final_request,omitempty"`
+	SendRules           *RuleReport               `json:"send_rules,omitempty"`
+	History             *HistoryIntegrity         `json:"history,omitempty"`
+	Fingerprint         string                    `json:"fingerprint,omitempty"`
+	DraftRevision       string                    `json:"draft_revision,omitempty"`
+	Phase               string                    `json:"phase,omitempty"`
+	PlacementPhase      string                    `json:"placement_phase,omitempty"`
+	BypassReason        string                    `json:"bypass_reason,omitempty"`
+	PresetModelMismatch bool                      `json:"preset_model_mismatch,omitempty"`
+	FinalRequest        *dto.GeneralOpenAIRequest `json:"final_request,omitempty"`
 
 	Text      string                  `json:"text"`
 	Entries   []WorldbookDecision     `json:"entries"`
@@ -699,47 +701,95 @@ func PreviewWorldbookDraft(config *dto.WorldbookConfig, preset *dto.SillyTavernP
 			return preview, nil
 		}
 	}
+	report := newSendRuleReport(sendRules, preset, effective.Model)
+	report.Explicit = context.ChatHistory != nil && profile.UsesChatContext(effective.Model)
+	if context.TraceText != "" {
+		if utf8.RuneCountInString(context.TraceText) > 256 {
+			return WorldbookPreview{}, common.NewMessage("Trace text must be at most 256 characters.")
+		}
+		messages := effective.Messages
+		if report.Explicit {
+			messages = context.ChatHistory
+		}
+		count := countPreviewText(messages, context.TraceText)
+		report.Text = &SendTextCounts{Input: count, Filtered: count}
+	}
+	context.sendReport = report
 	originalPreset := preset
 	if preset != nil && !finalRequest {
 		copied, err := common.DeepCopy(preset)
 		if err != nil {
 			return WorldbookPreview{}, err
 		}
-		copied.ScriptRuntime = ""
+		// Remove the dependent declarations only on this no-script copy.
+		// Final preview and relay must still verify the original approvals.
+		copied.ScriptRuntime, copied.DeliveryMode = "", ""
+		copied.CompanionScripts = nil
 		copied.ToolProtocol, copied.ReplyAdapter, copied.ToolText = nil, nil, nil
 		profile = NewAdaptationProfile(copied, config, sendRules, sendRules)
 	}
 	result, err := CompileChatAdaptation(profile, effective, context, false)
+	report.finish()
 	if err != nil {
+		if report.Stopped {
+			report.Text = nil
+			return WorldbookPreview{SendRules: report}, err
+		}
 		return WorldbookPreview{}, err
 	}
 	trace := result.Trace
 	if trace.ScriptResponse != nil && trace.ScriptResponse.tavern != nil {
 		defer trace.ScriptResponse.tavern.Close()
 	}
-	if trace.Worldbook == nil && (result.Cancelled || finalRequest) {
-		trace.Worldbook = &WorldbookPreview{Entries: []WorldbookDecision{}, Warnings: trace.Warnings}
-		if result.Cancelled {
-			trace.Worldbook.BypassReason = "request_passthrough"
-		}
-	}
+	var preview WorldbookPreview
 	if trace.Worldbook != nil {
-		preview := *trace.Worldbook
-		preview.Fingerprint = fingerprint
-		preview.DraftRevision = revision
-		preview.Phase = "before_scripts"
-		if finalRequest {
-			preview.History = trace.History
-			preview.FinalRequest = result.Request
-			preview.Phase = "final_request"
+		preview = *trace.Worldbook
+	} else if result.Cancelled || finalRequest {
+		preview = WorldbookPreview{Entries: []WorldbookDecision{}, Warnings: append([]string{}, trace.Warnings...)}
+		if result.Cancelled {
+			preview.BypassReason = "request_passthrough"
 		}
-		if !finalRequest && originalPreset != nil && originalPreset.ScriptRuntime != "" {
-			preview.PlacementPhase = "before_scripts"
-			preview.Warnings = append(preview.Warnings, "Positions shown before preset scripts; scripts were not executed")
+	} else {
+		// An inactive model or disabled book can leave no compilation trace.
+		// Preserve the revision so the editor can distinguish this result
+		// from a stale preview instead of dropping a successful response.
+		preview, err = MatchWorldbook(config, result.Request)
+		if err != nil {
+			return WorldbookPreview{}, err
 		}
-		return preview, nil
 	}
-	return MatchWorldbook(config, request)
+	preview.Fingerprint = fingerprint
+	preview.DraftRevision = revision
+	preview.Phase = "before_scripts"
+	preview.PresetModelMismatch = originalPreset != nil && profile.ActivePreset(effective.Model) == nil
+	if report.Text != nil {
+		report.Text.Worldbook = strings.Count(preview.Text, context.TraceText)
+		if profile.ActivePreset(effective.Model) == nil {
+			report.Text.Assembled = countPreviewText(result.Request.Messages, context.TraceText)
+		}
+		if finalRequest {
+			report.Text.Final = new(countPreviewText(result.Request.Messages, context.TraceText))
+			for _, tool := range result.Request.Tools {
+				report.Text.ToolDescriptions += strings.Count(tool.Function.Description, context.TraceText)
+			}
+		}
+	}
+	if result.Cancelled {
+		report.RolledBack = true
+		report.Text = nil
+	}
+	if report.Text != nil || len(report.Rules) > 0 || report.RolledBack || report.PresetDisabled {
+		preview.SendRules = report
+	}
+	if finalRequest {
+		preview.History = trace.History
+		preview.FinalRequest = result.Request
+		preview.Phase = "final_request"
+	} else if originalPreset != nil && originalPreset.ScriptRuntime != "" && !preview.PresetModelMismatch {
+		preview.PlacementPhase = "before_scripts"
+		preview.Warnings = append(preview.Warnings, "Positions shown before preset scripts; scripts were not executed")
+	}
+	return preview, nil
 }
 
 // ApplyWorldbook inserts matched lore into a message base. Callers that need

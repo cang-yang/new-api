@@ -131,9 +131,33 @@ async function renderChannelsPage(searchGate: () => Promise<void>) {
   return get
 }
 
+it('a short viewport scrolls the filters and channel actions together without collapsing the cards', async () => {
+  const original = window.matchMedia
+  vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+    ...original(query),
+    matches: query === '(max-width: 640px)' || query === '(max-height: 550px)',
+  }))
+  await renderChannelsPage(() => Promise.resolve())
+  const list = screen.getByRole('region', { name: 'Channels' })
+  expect(list).toHaveClass('overflow-y-auto')
+  expect(list).toContainElement(
+    screen.getByRole('button', { name: 'Collapse' })
+  )
+  expect(list).toContainElement(
+    screen.getByRole('button', { name: 'Open menu' })
+  )
+  await userEvent
+    .setup()
+    .click(screen.getByRole('button', { name: 'Table view' }))
+  expect(list).toContainElement(await screen.findByRole('table'))
+})
+
 it('refetches the channel list with the current filters and marks Refresh busy while it runs', async () => {
   let gate = Promise.resolve()
   const get = await renderChannelsPage(() => gate)
+  expect(screen.getByRole('region', { name: 'Channels' })).not.toHaveClass(
+    'overflow-y-auto'
+  )
   const searchCalls = () =>
     get.mock.calls.filter(([url]) => url === '/api/channel/search')
   const refresh = screen.getByRole('button', { name: 'Refresh' })

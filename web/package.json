@@ -46,6 +46,7 @@
     "@tanstack/react-virtual": "^3.14.10",
     "@visactor/react-vchart": "^2.1.7",
     "@visactor/vchart": "^2.1.7",
+    "acorn": "8.17.0",
     "ai": "^7.0.136",
     "auto-skeleton-react": "^1.0.5",
     "axios": "^1.20.0",

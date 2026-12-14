@@ -259,6 +259,8 @@ func compileReviewRules(rows []dto.TextRegexRule) ([]textregex.Rule, error) {
 			return nil, fmt.Errorf("rule %d: %w", i+1, err)
 		}
 		if row.Disabled {
+			// Keep a placeholder so diagnostics use the editor's original numbering.
+			compiled = append(compiled, textregex.Rule{})
 			continue
 		}
 		re, global, err := dto.CompileTextRegex(row.Pattern)
@@ -270,16 +272,43 @@ func compileReviewRules(rows []dto.TextRegexRule) ([]textregex.Rule, error) {
 	return compiled, nil
 }
 
+// MergeRange is relative to the client-ready draft. Decision.Start and End
+// address the review source, which may be transformed independently.
+type MergeRange struct {
+	Start int `json:"start_byte"`
+	End   int `json:"end_byte"`
+}
+
 type Decision struct {
-	Review     bool   `json:"review"`
-	Reason     string `json:"reason"`
-	Characters int    `json:"characters"`
-	Matches    []bool `json:"matches,omitempty"`
-	Start      int    `json:"start_byte"`
-	End        int    `json:"end_byte"`
-	Candidate  string `json:"-"`
-	Source     string `json:"-"`
-	Changes    []bool `json:"changes,omitempty"`
+	Preparation *Preparation `json:"preparation,omitempty"`
+	MergeTarget *MergeRange  `json:"merge_target,omitempty"`
+	MergeError  string       `json:"merge_error,omitempty"`
+	Review      bool         `json:"review"`
+	Reason      string       `json:"reason"`
+	Characters  int          `json:"characters"`
+	Matches     []bool       `json:"matches,omitempty"`
+	Start       int          `json:"start_byte"`
+	End         int          `json:"end_byte"`
+	Candidate   string       `json:"-"`
+	Source      string       `json:"-"`
+	Changes     []bool       `json:"changes,omitempty"`
+}
+
+// Preparation is also serialized into administrator logs. Keep it bounded
+// and independent of user-supplied identifiers, names, patterns and prose.
+type Preparation struct {
+	Empty      bool       `json:"empty,omitempty"`
+	Draft      []RuleStep `json:"draft,omitempty"`
+	Material   []RuleStep `json:"material,omitempty"`
+	Mode       string     `json:"mode"`
+	Conditions int        `json:"conditions"`
+	StoppedAt  string     `json:"stopped_at,omitempty"`
+}
+
+type RuleStep struct {
+	Order   int    `json:"order"`
+	Status  string `json:"status"`
+	Matches int    `json:"matches"`
 }
 
 func (p *Plan) selectPassage(text string) Decision {
@@ -330,7 +359,8 @@ func (p *Plan) evaluateCandidate(text string) (Decision, error) {
 	for _, m := range p.conditions {
 		hit, err := m.matches(text, d.Characters)
 		if err != nil {
-			return Decision{Reason: "review_regex_failed"}, err
+			d.Review, d.Reason = false, "review_regex_failed"
+			return d, err
 		}
 		d.Matches = append(d.Matches, hit)
 		if p.any {

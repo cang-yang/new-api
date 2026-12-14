@@ -18,10 +18,11 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
 import { FlaskConical, Play } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
+import { RuleCheck } from '@/components/rule-check'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -43,7 +44,12 @@ import {
   requireServerSuccess,
 } from '@/lib/server-error-message'
 
+import { channelOwnership } from '../lib/regex-ownership'
+import { ChannelCopies, OwnershipNote } from './regex-ownership'
+
 type PreviewResult = {
+  send_rules?: unknown
+  receive_rules?: { checkpoint?: string }
   output: string
   rolled_back?: boolean
   steps: Array<{
@@ -56,6 +62,7 @@ type PreviewResult = {
   warnings?: string[]
 }
 type RegexPlaygroundProps = {
+  defaultModel?: string
   scopeKey: string | number
   value: string
   presetValue?: string
@@ -73,8 +80,25 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
   const [text, setText] = useState('')
   const [stage, setStage] = useState<'send' | 'receive'>('receive')
   const [role, setRole] = useState('user')
-  const [model, setModel] = useState('')
+  const [model, setModel] = useState(props.defaultModel ?? '')
   const [depth, setDepth] = useState('0')
+  const links = useMemo(
+    () => channelOwnership(props.value, props.presetValue, props.presetModels),
+    [props.value, props.presetValue, props.presetModels]
+  )
+  const owner = links?.owner
+  const enabled =
+    stage === 'send'
+      ? links?.config.enable_send_regex
+      : links?.config.enable_embedded_regex
+  const copies =
+    owner &&
+    enabled === true &&
+    (!owner.models.length || owner.models.includes(model.trim()))
+      ? owner.copies.filter(
+          ({ rule }) => rule.stage === stage && links?.linked.has(rule.id)
+        )
+      : []
   const snapshot = JSON.stringify([
     props.value,
     props.presetValue,
@@ -118,7 +142,7 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
       }>('/api/channel/regex/preview', {
         config,
         preset,
-        model,
+        model: model.trim(),
         stage,
         role: stage === 'receive' ? 'assistant' : role,
         depth: Number(depth),
@@ -139,6 +163,7 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
   const current = preview.variables === snapshot
   const result = current ? preview.data : undefined
   const error = current ? preview.error : null
+  const cleared = result?.receive_rules?.checkpoint === 'empty'
   const disabled = props.disabled || preview.isPending
   const validDepth =
     depth.trim() !== '' && Number.isInteger(Number(depth)) && Number(depth) >= 0
@@ -164,12 +189,11 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
           'Test unsaved rules with the server regex engine. Channel rules run before enabled embedded preset rules. No upstream request is sent.'
         )}
       </p>
-      {props.presetValue?.trim() && (
-        <p className='text-muted-foreground text-xs'>
-          {t(
-            'Imported rules linked by script ID replace their embedded copy in the same direction, even when disabled. Older unlinked copies may still run twice.'
-          )}
-        </p>
+      {copies.length > 0 && (
+        <>
+          <ChannelCopies owner={owner} copies={copies} />
+          <OwnershipNote />
+        </>
       )}
       <FieldGroup className='gap-4'>
         <Field>
@@ -265,15 +289,20 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
       </Button>
       <div aria-live='polite' className='flex min-w-0 flex-col gap-3'>
         {error && (
-          <Alert variant='destructive'>
-            <AlertDescription className='break-all'>
-              {getServerErrorMessage(error, t('Regex test failed'))}
-            </AlertDescription>
-          </Alert>
+          <>
+            <Alert variant='destructive'>
+              <AlertDescription className='break-all'>
+                {getServerErrorMessage(error, t('Regex test failed'))}
+              </AlertDescription>
+            </Alert>
+            <RuleCheck error={error} receive={stage === 'receive'} />
+          </>
         )}
         {result && (
           <>
-            {result.rolled_back && (
+            <RuleCheck value={result.send_rules} />
+            <RuleCheck value={result.receive_rules} receive />
+            {result.rolled_back && !result.receive_rules?.checkpoint && (
               <Alert variant='destructive'>
                 <AlertDescription>
                   {t(
@@ -292,7 +321,7 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
             <Field>
               <div className='flex items-center justify-between gap-2'>
                 <FieldLabel htmlFor={`${id}-output`}>
-                  {result.rolled_back
+                  {result.rolled_back && !cleared
                     ? t('Original text (fallback)')
                     : t('Transformed text')}
                 </FieldLabel>
@@ -309,24 +338,26 @@ function ScopedRegexPlayground(props: RegexPlaygroundProps) {
                 className='bg-background min-h-32 max-w-full font-mono text-xs'
               />
             </Field>
-            <div className='flex min-w-0 flex-col gap-2'>
-              <p className='text-muted-foreground text-xs'>{stepsLabel}</p>
-              {result.steps.map((step, index) => (
-                <div
-                  key={step.key}
-                  className='flex min-w-0 flex-wrap items-center gap-2 text-xs'
-                >
-                  <span className='min-w-0 break-all'>
-                    {index + 1}. {step.name}
-                  </span>
-                  <Badge variant={step.changed ? 'secondary' : 'outline'}>
-                    {result.rolled_back
-                      ? t('Reverted')
-                      : t(step.changed ? 'Changed' : 'Unchanged')}
-                  </Badge>
-                </div>
-              ))}
-            </div>
+            {!result.send_rules && !result.receive_rules && (
+              <div className='flex min-w-0 flex-col gap-2'>
+                <p className='text-muted-foreground text-xs'>{stepsLabel}</p>
+                {result.steps.map((step, index) => (
+                  <div
+                    key={step.key}
+                    className='flex min-w-0 flex-wrap items-center gap-2 text-xs'
+                  >
+                    <span className='min-w-0 break-all'>
+                      {index + 1}. {step.name}
+                    </span>
+                    <Badge variant={step.changed ? 'secondary' : 'outline'}>
+                      {result.rolled_back
+                        ? t('Reverted')
+                        : t(step.changed ? 'Changed' : 'Unchanged')}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         )}
       </div>

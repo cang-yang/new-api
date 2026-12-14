@@ -395,6 +395,9 @@ func ChangeChannelAdaptation(ctx context.Context, id int, change ChannelAdaptati
 		result, err = adaptationState(&channel, &version)
 		return err
 	})
+	if err == nil && change.Action == "activate" {
+		BumpSyncTopic(SyncTopicChannels)
+	}
 	return result, err
 }
 

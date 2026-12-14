@@ -21,6 +21,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -163,6 +164,8 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 				{"invalid-json", `{"model":`, "", "error", true, false},
 				{"script-exception", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, `() => { throw new TypeError("PRIVATE EXCEPTION"); }`, "TypeError", true, false},
 				{"missing-api", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, `() => unavailablePresetAPI()`, "ReferenceError", true, false},
+				{"send-rule", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, "", "required text rule", true, true},
+				{"send-rule-no-audit", `{"model":"test-model","messages":[{"role":"user","content":"private client request"}]}`, "", "required text rule", false, false},
 				{"audit-off", `{"model":`, "", "error", false, false},
 				{"audited-failure-with-error-log-off", `{"model":`, "", "error", true, true},
 				{"logging-disabled", `{"model":`, "", "error", false, true},
@@ -183,6 +186,11 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 					ctx.Set("original_model", "test-model")
 					ctx.Set("channel_id", 101)
 					ctx.Set("channel_type", 1)
+					if strings.HasPrefix(tc.name, "send-rule") {
+						common.SetContextKey(ctx, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{
+							{ID: "private rule", Name: "private name", Stage: "send", Action: "extract", Pattern: "private pattern", MissingMatch: "error"},
+						}}})
+					}
 					if tc.script != "" {
 						preset, err := common.Marshal(map[string]any{
 							"prompts":      []any{map[string]any{"identifier": "main", "role": "system", "content": "Follow the client request."}},
@@ -208,6 +216,17 @@ func TestRelayFailureBodyAudit(t *testing.T) {
 					assert.NotContains(t, rows[0].Other, "PRIVATE EXCEPTION")
 					if tc.script != "" {
 						assert.Contains(t, rows[0].Other, `"hook":"FinalRequestProcessing"`)
+						assert.Equal(t, "script", gjson.Get(rows[0].Other, "admin_info.preparation_failure.stage").Str)
+					}
+					if strings.HasPrefix(tc.name, "send-rule") {
+						evidence := gjson.Get(rows[0].Other, "admin_info.preparation_failure")
+						assert.Equal(t, "precompile", evidence.Get("stage").Str)
+						assert.Equal(t, tc.audit, evidence.Get("send_rules").Exists())
+						if tc.audit {
+							assert.Equal(t, "required", evidence.Get("send_rules.rules.0.status").Str)
+						}
+						assert.NotContains(t, rows[0].Other, "private ")
+						assert.NotContains(t, recorder.Body.String(), "preparation_failure")
 					}
 					if !tc.audit {
 						return

@@ -17,16 +17,185 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
 import type { WorldbookConfig } from '../../lib/worldbook'
+import { WorldbookPreview } from '../worldbook-preview'
 import { WorldbookSettings } from '../worldbook-settings'
 
 afterEach(() => vi.restoreAllMocks())
+
+test('cancelling a worldbook import aborts the server request and ignores a late book after reopening', async () => {
+  const user = userEvent.setup()
+  let finish!: (value: { data: unknown }) => void
+  const pending = new Promise<{ data: unknown }>((done) => {
+    finish = done
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(() => pending)
+  const onChange = mount()
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  const file = new File(['{}'], 'test.json', { type: 'application/json' })
+  file.text = async () => '{"entries":[]}'
+  await user.upload(screen.getByLabelText('Import worldbook file'), file)
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeDisabled()
+  const cancel = screen.getByRole('button', { name: 'Cancel import' })
+  expect(cancel).toHaveClass('min-h-8', 'max-md:min-h-11')
+  await user.click(cancel)
+  expect(post.mock.calls[0][2]?.signal?.aborted).toBe(true)
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  await act(async () => {
+    finish({
+      data: {
+        success: true,
+        data: { ...config.books[0], id: 'late', name: 'Late' },
+      },
+    })
+    await pending
+  })
+  await user.click(screen.getByRole('button', { name: 'Apply changes' }))
+  expect(JSON.parse(onChange.mock.lastCall?.[0]).books).toEqual(config.books)
+})
+
+test.each(['short', 'reordered'] as const)(
+  'a %s worldbook recheck cannot replace entries with unrelated diagnostics',
+  async (kind) => {
+    const user = userEvent.setup()
+    const book = structuredClone(config.books[0])
+    book.entries.push({
+      ...book.entries[0],
+      id: 'second',
+      enabled: false,
+      content: 'Second',
+    })
+    const entries =
+      kind === 'short' ? book.entries.slice(1) : [...book.entries].reverse()
+    const error = vi.spyOn(toast, 'error')
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: { success: true, data: { ...book, entries } },
+    })
+    const onChange = mount(JSON.stringify({ ...config, books: [book] }))
+    await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+    await user.click(
+      screen.getByRole('button', { name: 'Recheck imported entries' })
+    )
+    await waitFor(() =>
+      expect(error).toHaveBeenCalledWith(
+        'Recheck results do not match the worldbook. No entries were changed.'
+      )
+    )
+    await user.click(screen.getByRole('button', { name: 'Apply changes' }))
+    expect(JSON.parse(onChange.mock.lastCall?.[0]).books).toEqual([book])
+  }
+)
+
+test('recheck updates diagnostics while preserving unknown fields, prior decisions and author data', async () => {
+  const user = userEvent.setup()
+  const book = {
+    ...config.books[0],
+    custom: 'local',
+    entries: [
+      {
+        ...config.books[0].entries[0],
+        enabled: false,
+        custom: 'entry',
+        accepted_risks: { legacy: 'keep' },
+      },
+    ],
+  }
+  const refreshed = {
+    ...config.books[0],
+    id: 'generated',
+    entries: [
+      {
+        ...config.books[0].entries[0],
+        id: 'new',
+        normalized_rules: [{ field: 'position', action: 'mapped' }],
+      },
+    ],
+  }
+  vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: refreshed },
+  })
+  const onChange = mount(JSON.stringify({ ...config, books: [book] }))
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Recheck imported entries' })
+  )
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled()
+  )
+  await user.click(screen.getByRole('button', { name: 'Apply changes' }))
+  expect(JSON.parse(onChange.mock.lastCall?.[0]).books).toEqual([
+    {
+      ...book,
+      entries: [
+        {
+          ...book.entries[0],
+          normalized_rules: refreshed.entries[0].normalized_rules,
+        },
+      ],
+    },
+  ])
+})
+
+test('stopping a worldbook recheck retains unsaved edits and discards later server results', async () => {
+  const user = userEvent.setup()
+  let finish!: (value: { data: unknown }) => void
+  const pending = new Promise<{ data: unknown }>((done) => {
+    finish = done
+  })
+  const post = vi.spyOn(api, 'post').mockImplementation(() => pending)
+  const change = mount()
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  await user.click(screen.getByRole('switch', { name: 'Required background' }))
+  await user.click(
+    screen.getByRole('button', { name: 'Recheck imported entries' })
+  )
+  await waitFor(() => expect(post).toHaveBeenCalled())
+  await user.click(screen.getByRole('button', { name: 'Stop' }))
+  expect(post.mock.calls[0][2]?.signal?.aborted).toBe(true)
+  await act(async () => {
+    finish({
+      data: {
+        success: true,
+        data: { ...config.books[0], warnings: ['stale'] },
+      },
+    })
+    await pending
+  })
+  await user.click(screen.getByRole('button', { name: 'Apply changes' }))
+  expect(JSON.parse(change.mock.lastCall?.[0]).books).toEqual([
+    { ...config.books[0], required: true },
+  ])
+})
+
+test('a cancelled local worldbook read never sends the file to the server', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post')
+  mount()
+  const file = new File(['{}'], 'local.json', { type: 'application/json' })
+  let finish!: (text: string) => void
+  const pending = new Promise<string>((done) => {
+    finish = done
+  })
+  file.text = () => pending
+  await user.click(screen.getByRole('button', { name: 'Manage worldbooks' }))
+  await user.upload(screen.getByLabelText('Import worldbook file'), file)
+  await user.click(screen.getByRole('button', { name: 'Cancel import' }))
+  await act(async () => {
+    finish('{"entries":[]}')
+    await pending
+  })
+  expect(post).not.toHaveBeenCalled()
+  expect(screen.getByRole('button', { name: 'Apply changes' })).toBeEnabled()
+})
 
 test('worldbook imports and applies every keyword in long primary and secondary lists', async () => {
   const user = userEvent.setup()
@@ -61,10 +230,14 @@ test('worldbook imports and applies every keyword in long primary and secondary 
   await user.click(
     within(dialog).getByRole('button', { name: 'Apply changes' })
   )
-  expect(post).toHaveBeenCalledWith('/api/channel/worldbook/import', {
-    name: 'places',
-    book: source,
-  })
+  expect(post).toHaveBeenCalledWith(
+    '/api/channel/worldbook/import',
+    {
+      name: 'places',
+      book: source,
+    },
+    { signal: expect.any(AbortSignal) }
+  )
   expect(JSON.parse(onChange.mock.lastCall?.[0]).books).toEqual([book])
 })
 
@@ -231,6 +404,443 @@ test('worldbook edits apply only on confirmation and preserve other entries', as
   ).toMatchObject({ content: 'Edited background', keys: ['city'] })
 })
 
+test('trace shows rule outcomes and separate counts without adding the needle to messages', async () => {
+  const user = userEvent.setup()
+  const post = vi
+    .spyOn(api, 'post')
+    .mockImplementation(async (_url, payload) => ({
+      data: {
+        success: true,
+        data: {
+          draft_revision: (payload as { draft_revision: string })
+            .draft_revision,
+          phase: 'final_request',
+          entries: [],
+          warnings: [],
+          text: '',
+          send_rules: {
+            text: {
+              input: 2,
+              filtered: 0,
+              worldbook: 1,
+              assembled: 1,
+              final: 2,
+              tool_descriptions: 0,
+            },
+            rules: [
+              {
+                name: 'Clean',
+                source: 'channel',
+                status: 'changed',
+                matches: 2,
+                checked: 1,
+                changed: 1,
+              },
+              {
+                name: 'Clean',
+                source: 'preset',
+                status: 'owned',
+                matches: 0,
+                checked: 0,
+                changed: 0,
+              },
+              {
+                name: 'Same',
+                source: 'channel',
+                status: 'matched',
+                matches: 1,
+                checked: 1,
+                changed: 0,
+              },
+            ],
+          },
+        },
+      },
+    }))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview config={config} />
+    </QueryClientProvider>
+  )
+  await user.type(
+    screen.getByLabelText('Conversation or request JSON'),
+    'sample'
+  )
+  const trace = screen.getByRole('textbox', { name: 'Trace text (optional)' })
+  await user.type(trace, 'MARK')
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  const report = await screen.findByRole('region', { name: 'Send-side rules' })
+  expect(within(report).getByText('After send rules')).toBeVisible()
+  expect(within(report).getAllByText('Clean')).toHaveLength(2)
+  expect(within(report).getByText('Managed by the channel copy')).toBeVisible()
+  expect(within(report).getByText('Matched without changes')).toBeVisible()
+  expect(post.mock.calls[0][1]).toMatchObject({
+    trace_text: 'MARK',
+    request: { messages: [{ role: 'user', content: 'sample' }] },
+  })
+  await user.clear(trace)
+  expect(screen.queryByRole('region', { name: 'Send-side rules' })).toBeNull()
+  expect(screen.getByText(/Preview is out of date/)).toBeVisible()
+})
+
+test.each(['current', 'opening'])(
+  'comparison keeps the successful side when %s fails',
+  async (failure) => {
+    const user = userEvent.setup()
+    const post = vi
+      .spyOn(api, 'post')
+      .mockImplementation(async (_url, body) => {
+        const data = body as {
+          draft_revision: string
+          sillytavern_preset: { user: string }
+        }
+        if (data.sillytavern_preset.user === failure) {
+          throw new Error('Sample failed')
+        }
+        return {
+          data: {
+            success: true,
+            data: {
+              draft_revision: data.draft_revision,
+              entries: [],
+              warnings: [],
+              final_request: { user: 'available-side' },
+            },
+          },
+        }
+      })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorldbookPreview
+          config={config}
+          presetValue='{"user":"current"}'
+          comparePreset='{"user":"opening"}'
+        />
+      </QueryClientProvider>
+    )
+    await user.type(
+      screen.getByLabelText('Conversation or request JSON'),
+      'sample'
+    )
+    await user.click(screen.getByRole('button', { name: 'Compare requests' }))
+    expect(await screen.findByText(/available-side/)).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      failure === 'opening' ? 'When the editor opened' : 'Current edit'
+    )
+    expect(screen.queryByText('No changes')).toBeNull()
+    expect(post).toHaveBeenCalledTimes(2)
+  }
+)
+test('comparison aborts both previews on cancel and accepts a new run even when old responses arrive late', async () => {
+  const user = userEvent.setup()
+  const pending: Array<() => void> = []
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const data = body as {
+      draft_revision: string
+      sillytavern_preset: { user: string }
+    }
+    const old = pending.length < 2
+    if (old) await new Promise<void>((resolve) => pending.push(resolve))
+    return {
+      data: {
+        success: true,
+        data: {
+          draft_revision: data.draft_revision,
+          entries: [],
+          warnings: [],
+          final_request: {
+            [old ? 'old' : 'fresh']: data.sillytavern_preset.user,
+          },
+        },
+      },
+    }
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview
+        config={config}
+        presetValue='{"user":"current"}'
+        comparePreset='{"user":"opening"}'
+      />
+    </QueryClientProvider>
+  )
+  await user.type(
+    screen.getByLabelText('Conversation or request JSON'),
+    'sample'
+  )
+  const compare = () => screen.getByRole('button', { name: 'Compare requests' })
+  await user.click(compare())
+  await user.click(
+    await screen.findByRole('button', { name: 'Cancel preview' })
+  )
+  expect(pending).toHaveLength(2)
+  for (const call of post.mock.calls) {
+    expect((call[2] as { signal: AbortSignal }).signal.aborted).toBe(true)
+  }
+  await user.click(compare())
+  expect(await screen.findByText('/fresh')).toBeVisible()
+  pending.forEach((resolve) => resolve())
+  await user.tab()
+  expect(screen.queryByText('/old')).toBeNull()
+  expect(screen.getByText('/fresh')).toBeVisible()
+})
+test.each(['added', 'removed'])(
+  'one %s instruction does not mark 150 unchanged messages as modified',
+  async (direction) => {
+    const history = Array.from({ length: 150 }, (_, index) => ({
+      role: 'user',
+      content: `history-${index}`,
+    }))
+    const full = [{ role: 'system', content: 'one instruction' }, ...history]
+    const user = userEvent.setup()
+    vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+      const data = body as {
+        draft_revision: string
+        sillytavern_preset: { user: string }
+      }
+      const messages =
+        (data.sillytavern_preset.user === 'current') === (direction === 'added')
+          ? full
+          : history
+      return {
+        data: {
+          success: true,
+          data: {
+            draft_revision: data.draft_revision,
+            entries: [],
+            warnings: [],
+            final_request: { messages },
+          },
+        },
+      }
+    })
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorldbookPreview
+          config={config}
+          presetValue='{"user":"current"}'
+          comparePreset='{"user":"opening"}'
+        />
+      </QueryClientProvider>
+    )
+    await user.type(
+      screen.getByLabelText('Conversation or request JSON'),
+      'sample'
+    )
+    await user.click(screen.getByRole('button', { name: 'Compare requests' }))
+    await screen.findByText('Final request preview (no model call)')
+    expect(screen.queryByText('First 100 differences shown')).toBeNull()
+    expect(screen.getByText('/messages/0')).toBeVisible()
+    expect(
+      screen.getByText(direction === 'added' ? 'Added' : 'Removed')
+    ).toBeVisible()
+  }
+)
+test('request comparison rejects a mismatched baseline revision without hiding the current request', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => {
+    const data = body as {
+      draft_revision: string
+      sillytavern_preset: { user: string }
+    }
+    const fresh = data.sillytavern_preset.user === 'current'
+    return {
+      data: {
+        success: true,
+        data: {
+          draft_revision: fresh ? data.draft_revision : 'expired',
+          entries: [],
+          warnings: [],
+          final_request: { user: fresh ? 'live-value' : 'outdated-value' },
+        },
+      },
+    }
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview
+        config={config}
+        presetValue='{"user":"current"}'
+        comparePreset='{"user":"opening"}'
+      />
+    </QueryClientProvider>
+  )
+  await user.type(
+    screen.getByLabelText('Conversation or request JSON'),
+    'sample'
+  )
+  await user.click(screen.getByRole('button', { name: 'Compare requests' }))
+  expect(await screen.findByText(/live-value/)).toBeVisible()
+  expect(screen.getByRole('alert')).toHaveTextContent('Comparison unavailable')
+  expect(screen.queryByText(/outdated-value/)).toBeNull()
+})
+test('strict send failures identify the rule without displaying an applied or final result', async () => {
+  vi.spyOn(api, 'post').mockRejectedValue({
+    response: {
+      data: {
+        message: 'Regex test failed',
+        send_rules: {
+          stopped: true,
+          rules: [
+            {
+              name: 'Broken',
+              source: 'channel',
+              status: 'invalid',
+              changed: 0,
+              checked: 0,
+              matches: 0,
+            },
+          ],
+        },
+      },
+    },
+  })
+  const user = userEvent.setup()
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview config={config} />
+    </QueryClientProvider>
+  )
+  await user.type(
+    screen.getByLabelText('Conversation or request JSON'),
+    'sample'
+  )
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  expect(await screen.findByText('Broken')).toBeVisible()
+  expect(screen.queryByText('Final request preview (no model call)')).toBeNull()
+})
+
+test('matching before scripts never reports a script change or an unknown worldbook issue', async () => {
+  const user = userEvent.setup()
+  vi.spyOn(api, 'post').mockImplementation(async (_url, body) => ({
+    data: {
+      success: true,
+      data: {
+        draft_revision: (body as { draft_revision: string }).draft_revision,
+        phase: 'before_scripts',
+        placement_phase: 'before_scripts',
+        text: '',
+        entries: [],
+        warnings: [
+          'Positions shown before preset scripts; scripts were not executed',
+        ],
+      },
+    },
+  }))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview config={config} />
+    </QueryClientProvider>
+  )
+  await user.type(screen.getByLabelText('Conversation or request JSON'), 'city')
+  await user.click(screen.getByRole('button', { name: 'Run matching test' }))
+  expect(await screen.findByText('No background will be added.')).toBeVisible()
+  expect(screen.queryByText(/A script changed the messages/)).toBeNull()
+  expect(
+    screen.queryByText(/worldbook reported a compatibility issue/)
+  ).toBeNull()
+  expect(
+    screen.getByText('Matching complete. Preset scripts did not run.')
+  ).toBeVisible()
+})
+
+test('preview sends the chosen model but never overrides a JSON model or duplicates the context', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockImplementation(async (_url, body) => ({
+    data: {
+      success: true,
+      data: {
+        draft_revision: (body as { draft_revision: string }).draft_revision,
+        phase: 'final_request',
+        text: '',
+        entries: [],
+        warnings: [],
+        preset_model_mismatch: true,
+        final_request: { messages: [] },
+      },
+    },
+  }))
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview config={config} defaultModel='example' />
+    </QueryClientProvider>
+  )
+  const input = screen.getByLabelText('Conversation or request JSON')
+  await user.type(input, 'a')
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  expect(
+    await screen.findByText(
+      'The model did not match the preset filter. The preset was skipped.'
+    )
+  ).toBeVisible()
+  expect(post.mock.calls[0][1]).toMatchObject({ request: { model: 'example' } })
+  const model = screen.getByRole('textbox', { name: 'Test model' })
+  await user.clear(model)
+  await user.type(model, 'second')
+  expect(screen.getByText(/Preview is out of date/)).toBeVisible()
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  await waitFor(() =>
+    expect(post.mock.calls[1][1]).toMatchObject({
+      request: { model: 'second' },
+    })
+  )
+  await user.clear(input)
+  const json = {
+    model: 'explicit',
+    messages: [{ role: 'user', content: 'test' }],
+  }
+  await user.paste(
+    JSON.stringify({ ...json, _sillytavern_context: { user: 'reader' } })
+  )
+  expect(model).toHaveValue('explicit')
+  expect(model).toHaveAttribute('readonly')
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  await waitFor(() =>
+    expect(post.mock.calls[2][1]).toMatchObject({
+      request: json,
+      context: { user: 'reader' },
+    })
+  )
+  expect(post.mock.calls[2][1]).not.toHaveProperty(
+    'request._sillytavern_context'
+  )
+  await user.clear(input)
+  expect(model).toHaveValue('second')
+  expect(model).not.toHaveAttribute('readonly')
+})
+
+test('invalid preview samples stay local and explain how to recover without exposing the payload', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post')
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <WorldbookPreview config={config} />
+    </QueryClientProvider>
+  )
+  const input = screen.getByLabelText('Conversation or request JSON')
+  await user.click(input)
+  await user.paste('{"model":"private-sample",')
+  await user.click(
+    screen.getByRole('button', { name: 'Preview final request' })
+  )
+  expect(await screen.findByText('Invalid JSON')).toBeVisible()
+  expect(screen.getByRole('alert')).not.toHaveTextContent('private-sample')
+  expect(input).toHaveValue('{"model":"private-sample",')
+  expect(post).not.toHaveBeenCalled()
+  await user.clear(input)
+  expect(screen.queryByText('Invalid JSON')).toBeNull()
+})
+
 test('preview uses backend results and disappears when input changes', async () => {
   const user = userEvent.setup()
   const post = vi
@@ -287,7 +897,8 @@ test('preview uses backend results and disappears when input changes', async () 
       config,
       request: { messages: [{ role: 'user', content: 'city' }] },
       draft_revision: expect.any(String),
-    })
+    }),
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
   await user.type(
     screen.getByLabelText('Conversation or request JSON'),

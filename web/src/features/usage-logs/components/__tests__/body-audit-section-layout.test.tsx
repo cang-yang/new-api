@@ -28,11 +28,17 @@ import type { BodyAudit } from '../../types'
 import { BodyAuditSection } from '../dialogs/body-audit-section'
 import { DetailsDialog } from '../dialogs/details-dialog'
 
-const { getAudit, executeReplay, previewReplay } = vi.hoisted(() => ({
-  getAudit: vi.fn(),
-  executeReplay: vi.fn(),
-  previewReplay: vi.fn(),
-}))
+const { getAudit, getStageDelivery, executeReplay, previewReplay } = vi.hoisted(
+  () => ({
+    getAudit: vi.fn(),
+    getStageDelivery: vi.fn(async () => ({
+      body: '{"choices":[{"message":{"content":"Accepted manuscript"}}]}',
+      encoding: 'utf-8',
+    })),
+    executeReplay: vi.fn(),
+    previewReplay: vi.fn(),
+  })
+)
 vi.mock('../../api', () => ({
   getBodyAudit: getAudit,
   getReplayCapture: async (_id: string, stage: string, attempt: number) => {
@@ -48,10 +54,7 @@ vi.mock('../../api', () => ({
         }
       : null
   },
-  getStageDelivery: async () => ({
-    body: '{"choices":[{"message":{"content":"Accepted manuscript"}}]}',
-    encoding: 'utf-8',
-  }),
+  getStageDelivery,
   executeBodyAuditReplay: executeReplay,
   previewBodyAuditReplay: previewReplay,
 }))
@@ -405,7 +408,54 @@ test('execution loads attempt bodies on demand and preserves configuration prove
   }
   audit.attempts = [
     first,
-    { ...first, id: 2, attempt_no: 1, request_body: '{"x":2}' },
+    {
+      ...first,
+      id: 2,
+      attempt_no: 1,
+      request_body: '{"x":2}',
+      config_snapshot: {
+        ...first.config_snapshot,
+        canonical_json: {
+          sillytavern_preset: {
+            diagnostics: {
+              stages: [
+                {
+                  stage: 'precompile',
+                  status: 'completed',
+                  details: {
+                    rules: [
+                      {
+                        order: 3,
+                        source: 'channel',
+                        status: 'no_match',
+                        checked: 1,
+                        matches: 0,
+                        changed: 0,
+                      },
+                    ],
+                  },
+                },
+                {
+                  stage: 'output_processing',
+                  status: 'completed',
+                  details: { changed: true },
+                },
+                {
+                  stage: 'regex',
+                  status: 'fallback',
+                  details: {
+                    checkpoint: 'before_receive',
+                    rolled_back: true,
+                    reason: 'unsupported_macro',
+                    rules: [{ order: 7, source: 'preset', status: 'invalid' }],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    },
   ]
   const user = userEvent.setup()
   mount()
@@ -438,10 +488,162 @@ test('execution loads attempt bodies on demand and preserves configuration prove
   expect(
     screen.queryByRole('button', { name: 'Copy raw body' })
   ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Send-side rules' }))
+  expect(screen.getByText('3 · Channel')).toBeVisible()
+  expect(screen.getByText('No match')).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Receive-side rules' }))
+  expect(screen.getByText('7 · Preset')).toBeVisible()
+  expect(screen.getByText('Output processing changed the reply.')).toBeVisible()
+  expect(screen.getByText('Unsupported preset macro')).toBeVisible()
+  expect(screen.queryByText('Intermediate steps (reverted)')).toBeNull()
+  expect(
+    screen
+      .getByText('Unsupported preset macro')
+      .compareDocumentPosition(
+        screen.getByText('Output processing changed the reply.')
+      ) & Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy()
+  expect(
+    screen.getByText('Kept the reply from before receive rules.')
+  ).toBeVisible()
+  expect(screen.queryByText('3 · Channel')).toBeNull()
+  await user.click(screen.getByRole('button', { name: /Attempt 1 .*#1/ }))
+  expect(
+    screen.queryByRole('button', { name: 'Receive-side rules' })
+  ).toBeNull()
+  expect(screen.queryByText('7 · Preset')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Send-side rules' })).toBeNull()
+  expect(screen.queryByText('3 · Channel')).toBeNull()
   expect(executeReplay).not.toHaveBeenCalled()
   expect(previewReplay).not.toHaveBeenCalled()
 })
 
+test('review preparation shows historical rule outcomes without fetching or replaying a draft', async () => {
+  const user = userEvent.setup()
+  const workflow = {
+    outcome: 'skipped',
+    draft: { channel_id: 1, model: 'A' },
+    review: { channel_id: 2, model: 'B' },
+    decision: {
+      review: false,
+      reason: 'conditions_not_met',
+      characters: 13,
+      start_byte: 0,
+      end_byte: 17,
+      matches: [true, false],
+      preparation: {
+        mode: 'all',
+        conditions: 2,
+        draft: [
+          { order: 1, status: 'disabled', matches: 0 },
+          { order: 2, status: 'matched', matches: 3 },
+        ],
+        material: [{ order: 1, status: 'no_match', matches: 0 }],
+      },
+    },
+    attempts: [
+      {
+        stage: 'draft' as const,
+        attempt: 1,
+        outcome: 'accepted',
+        output_id: 'accepted',
+      },
+    ],
+  }
+  mount(true, workflow)
+  await user.click(
+    await screen.findByRole('button', { name: 'Review preparation' })
+  )
+  expect(screen.getByText('Matched without changes')).toBeVisible()
+  expect(screen.getByText('No match')).toBeVisible()
+  expect(screen.getByText('Match all conditions')).toBeVisible()
+  expect(screen.getByText('Not matched')).toBeVisible()
+  expect(screen.queryByText('Accepted manuscript')).toBeNull()
+  expect(getStageDelivery).not.toHaveBeenCalled()
+  await user.click(screen.getByRole('button', { name: 'Final reply' }))
+  expect(await screen.findByText('Delivered answer')).toBeVisible()
+  expect(previewReplay).not.toHaveBeenCalled()
+  expect(executeReplay).not.toHaveBeenCalled()
+})
+
+test('empty review output stops before conditions and does not display a false zero character count', async () => {
+  mount(true, {
+    outcome: 'skipped',
+    draft: { channel_id: 1, model: 'A' },
+    review: { channel_id: 2, model: 'B' },
+    attempts: [{ stage: 'draft', attempt: 1, outcome: 'accepted' }],
+    decision: {
+      review: false,
+      reason: 'review_regex_failed',
+      characters: 0,
+      start_byte: 0,
+      end_byte: 0,
+      preparation: {
+        mode: 'any',
+        conditions: 1,
+        stopped_at: 'material',
+        empty: true,
+        material: [{ order: 1, status: 'changed', matches: 0 }],
+      },
+    },
+  })
+  const user = userEvent.setup()
+  await user.click(
+    await screen.findByRole('button', { name: 'Review preparation' })
+  )
+  expect(
+    screen.getByText('The review copy was empty after this step.')
+  ).toBeVisible()
+  expect(screen.queryByText(/Character count/)).toBeNull()
+  expect(screen.queryByText('Not matched')).toBeNull()
+})
+
+test.each([true, false])(
+  'partial review uses only an explicit client draft range, present=%s',
+  async (recorded) => {
+    const user = userEvent.setup()
+    mount(true, {
+      outcome: 'fallback',
+      partial: true,
+      draft: { channel_id: 1, model: 'A' },
+      review: { channel_id: 2, model: 'B' },
+      decision: {
+        review: true,
+        reason: 'matched',
+        characters: 4,
+        start_byte: 0,
+        end_byte: 4,
+        ...(recorded
+          ? {
+              merge_target: { start_byte: 9, end_byte: 19 },
+              merge_error: 'merge_limit',
+            }
+          : {}),
+      },
+      attempts: [
+        {
+          stage: 'draft',
+          attempt: 1,
+          outcome: 'accepted',
+          output_id: 'accepted',
+        },
+        { stage: 'review', attempt: 1, outcome: 'accepted' },
+      ],
+    })
+    await user.click(
+      await screen.findByRole('button', { name: 'Accepted draft' })
+    )
+    expect(await screen.findByText('Accepted manuscript')).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Review preparation' })
+    ).toBeNull()
+    expect(screen.queryByText('Acce')).toBeNull()
+    if (recorded) {
+      expect(screen.getByText('manuscript')).toBeInTheDocument()
+      expect(screen.getByText(/review_reason_merge_limit/)).toBeVisible()
+    }
+  }
+)
 test('reads the accepted draft or compares it to delivery without replaying', async () => {
   const user = userEvent.setup()
   mount(true, {
@@ -465,6 +667,35 @@ test('reads the accepted draft or compares it to delivery without replaying', as
   expect(screen.getByText(/Delivered/, { selector: 'ins' })).toBeVisible()
   expect(previewReplay).not.toHaveBeenCalled()
   expect(executeReplay).not.toHaveBeenCalled()
+})
+
+test('a missing review capture never opens an unrelated attempt or reports a previous retry as the final cause', async () => {
+  mount(true, {
+    outcome: 'fallback',
+    draft: { channel_id: 1, model: 'd' },
+    review: { channel_id: 2, model: 'r' },
+    attempts: [
+      {
+        stage: 'review',
+        attempt: 1,
+        outcome: 'retry',
+        reason: 'previous_failure',
+        status: 502,
+      },
+      {
+        stage: 'review',
+        attempt: 2,
+        outcome: 'failed',
+        reason: 'response_validation',
+        audit_id: 99,
+      },
+    ],
+  })
+  expect(
+    await screen.findByText(/Review channel.*response_validation/)
+  ).toBeVisible()
+  expect(screen.queryByText(/previous_failure/)).toBeNull()
+  expect(screen.queryByRole('button', { name: /Attempt response/ })).toBeNull()
 })
 
 test('a review transport success does not hide a subsequent stage failure', async () => {
@@ -506,15 +737,198 @@ test('a review transport success does not hide a subsequent stage failure', asyn
       },
     ],
   })
+  expect(await screen.findByText('Delivered answer')).toBeVisible()
+  expect(
+    screen.getByText(
+      /Upstream response.*HTTP 200.*Stage status 500.*response_validation.*time_budget/
+    )
+  ).toBeVisible()
+  expect(screen.queryByText('Wire manuscript')).not.toBeInTheDocument()
   await user.click(
-    await screen.findByRole('tab', { name: 'Execution details' })
+    screen.getByRole('button', { name: /Attempt response.*2141/ })
   )
   expect(await screen.findByText('Wire manuscript')).toBeVisible()
+  expect(previewReplay).not.toHaveBeenCalled()
+  expect(executeReplay).not.toHaveBeenCalled()
   expect(screen.getByRole('button', { name: /2141.*HTTP 200/ })).toBeVisible()
   expect(
     screen.getByText(/Stage status 500.*response_validation.*time_budget/)
   ).toBeVisible()
 })
+
+test.each([true, false])(
+  'a failed review preparation stays distinct from the only real upstream call, receive=%s',
+  async (receive) => {
+    const user = userEvent.setup()
+    audit.trace = {
+      id: 1,
+      status: 'succeeded',
+      outcome: 'composite',
+      source: 'relay',
+      final_attempt_id: 0,
+      client_terminal_kind: 'protocol_terminal',
+      completed_at: 1,
+    }
+    audit.attempts = [
+      {
+        id: 12,
+        attempt_no: 0,
+        channel_id: 10,
+        http_status: 200,
+        state: 'succeeded',
+        complete: true,
+        response_body: '{"choices":[{"message":{"content":"A response"}}]}',
+      } as NonNullable<BodyAudit['attempts']>[number],
+    ]
+    mount(true, {
+      outcome: 'fallback',
+      dispatches: 1,
+      draft: { channel_id: 10, model: 'a' },
+      review: { channel_id: 20, model: 'b' },
+      attempts: [
+        { stage: 'draft', attempt: 1, outcome: 'accepted', audit_id: 12 },
+        {
+          stage: 'review',
+          attempt: 1,
+          outcome: 'failed',
+          preparation_failure: receive
+            ? {
+                stage: 'regex',
+                receive_rules: {
+                  stopped: true,
+                  rules: [
+                    {
+                      source: 'channel',
+                      order: 4,
+                      status: 'unsupported',
+                      checked: 0,
+                      matches: 0,
+                      changed: 0,
+                    },
+                  ],
+                },
+              }
+            : {
+                stage: 'precompile',
+                send_rules: {
+                  stopped: true,
+                  rules: [
+                    {
+                      source: 'channel',
+                      order: 4,
+                      status: 'required',
+                      matches: 0,
+                      checked: 1,
+                      changed: 0,
+                    },
+                  ],
+                },
+              },
+        },
+      ],
+    })
+    expect(
+      await screen.findByText(
+        receive
+          ? /Review channel.*Failed before sending upstream.*Receive-side rules.*Rule #4.*Unsupported preset macro/
+          : /Review channel.*Failed before sending upstream.*Rule #4.*Required match missing/
+      )
+    ).toBeVisible()
+    expect(screen.getByText('Delivered answer')).toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'Execution details' }))
+    expect(screen.getByText('4 · Channel')).toBeVisible()
+    expect(
+      screen.getByRole('button', {
+        name: /B .*#20.*Failed before sending upstream/,
+      })
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByRole('button', { name: /#20.*HTTP/ })).toBeNull()
+    expect(
+      screen.queryByRole('button', { name: 'Resend captured upstream input' })
+    ).toBeNull()
+    await user.click(screen.getByRole('button', { name: /A .*#10.*HTTP 200/ }))
+    expect(await screen.findByText('A response')).toBeVisible()
+    expect(screen.queryByText('4 · Channel')).toBeNull()
+    expect(executeReplay).not.toHaveBeenCalled()
+    expect(previewReplay).not.toHaveBeenCalled()
+  }
+)
+
+test.each([true, false])(
+  'local script preparation is explained only on admin surfaces, admin=%s',
+  async (isAdmin) => {
+    const user = userEvent.setup()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const log = usageLogSchema.parse({
+      id: 1,
+      user_id: 1,
+      created_at: 1,
+      type: 5,
+      content: '',
+      request_id: 'request-1',
+      other: JSON.stringify({
+        admin_info: {
+          preparation_failure: {
+            stage: 'script',
+            script: {
+              hook: 'FinalRequestProcessing',
+              kind: 'TypeError',
+              module_line: 42,
+              module_column: 7,
+            },
+          },
+        },
+      }),
+    })
+    audit.trace = {
+      id: 1,
+      status: 'failed',
+      outcome: 'local_error',
+      source: 'relay',
+      final_attempt_id: 0,
+      client_terminal_kind: 'not_sent',
+      completed_at: 1,
+    }
+    audit.attempts = []
+    render(
+      <I18nextProvider i18n={i18n}>
+        <QueryClientProvider client={client}>
+          <DetailsDialog
+            log={log}
+            open
+            onOpenChange={() => {}}
+            isAdmin={isAdmin}
+            isRoot={isAdmin}
+          />
+        </QueryClientProvider>
+      </I18nextProvider>
+    )
+    if (!isAdmin) {
+      expect(screen.queryByText(/FinalRequestProcessing/)).toBeNull()
+      return
+    }
+    expect(
+      screen.getByText(/Preset script.*FinalRequestProcessing.*TypeError.*42:7/)
+    ).toBeVisible()
+    await user.click(
+      screen.getByRole('button', { name: 'Open audit workspace' })
+    )
+    await user.click(
+      await screen.findByRole('tab', { name: 'Execution details' })
+    )
+    expect(
+      within(screen.getByRole('region', { name: 'Body Audit' })).getByText(
+        /FinalRequestProcessing.*TypeError/
+      )
+    ).toBeVisible()
+    expect(
+      screen.queryByRole('button', { name: 'Attempt response' })
+    ).toBeNull()
+    expect(executeReplay).not.toHaveBeenCalled()
+  }
+)
 
 test('the real log dialog enters one workspace and returns focus to its entry', async () => {
   const user = userEvent.setup()

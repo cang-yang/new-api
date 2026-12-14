@@ -42,11 +42,17 @@ import type { useChannelPriorityOrder } from './use-channel-priority-order'
 
 function scrollParent(element: HTMLElement): HTMLElement {
   let parent = element.parentElement
+  let nearest: HTMLElement | undefined
   while (parent) {
-    if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) return parent
+    if (/(auto|scroll)/.test(getComputedStyle(parent).overflowY)) {
+      // On short screens the filters and list scroll together. The inner
+      // card/table wrapper still has overflow:auto, but no vertical range.
+      nearest ??= parent
+      if (parent.scrollHeight > parent.clientHeight) return parent
+    }
     parent = parent.parentElement
   }
-  return document.documentElement
+  return nearest ?? document.documentElement
 }
 
 function animateDragTransform(

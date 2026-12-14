@@ -64,6 +64,97 @@ test('renders the adaptation timeline with decision metadata', () => {
   expect(screen.getAllByText('Decision details')).toHaveLength(2)
 })
 
+test('shows only complete request effect records for completed preset stages', () => {
+  const effect = {
+    hook_ran: true,
+    messages_changed: false,
+    options_changed: true,
+    limited: true,
+  }
+  render(
+    <I18nextProvider i18n={i18n}>
+      <AuditDiagnostics
+        value={{
+          stages: [
+            {
+              stage: 'preset',
+              status: 'completed',
+              details: { request_script_executed: true },
+            },
+            {
+              stage: 'preset',
+              status: 'completed',
+              details: { request_effect: { ...effect, limited: 'false' } },
+            },
+            {
+              stage: 'preset',
+              status: 'failed',
+              details: { request_effect: effect },
+            },
+            {
+              stage: 'preset',
+              status: 'completed',
+              details: { request_effect: effect },
+            },
+          ],
+        }}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('Request callback ran.')).toBeVisible()
+  expect(screen.getByText('Tools or request settings changed.')).toBeVisible()
+  expect(
+    screen.getByText('The request script caught an unsupported operation.')
+  ).toBeVisible()
+  expect(screen.queryByText('Messages changed.')).toBeNull()
+})
+
+test('shows recorded send rule outcomes and original positions without expanding JSON', () => {
+  render(
+    <I18nextProvider i18n={i18n}>
+      <AuditDiagnostics
+        value={{
+          stages: [
+            {
+              stage: 'precompile',
+              status: 'fallback',
+              details: {
+                rolled_back: true,
+                total: 70,
+                rules: [
+                  {
+                    order: 1,
+                    source: 'channel',
+                    status: 'changed',
+                    matches: 2,
+                    checked: 1,
+                    changed: 1,
+                  },
+                  {
+                    order: 68,
+                    source: 'preset',
+                    status: 'required',
+                    matches: 0,
+                    checked: 1,
+                    changed: 0,
+                  },
+                ],
+              },
+            },
+          ],
+        }}
+      />
+    </I18nextProvider>
+  )
+  expect(screen.getByText('Required match missing')).toBeVisible()
+  expect(screen.getByText('68 · Preset')).toBeVisible()
+  expect(
+    screen.getByText('Checked 1 text fields · 2 matches · 1 fields changed')
+  ).toBeVisible()
+  expect(screen.getByText('2 / 70')).toBeVisible()
+  expect(screen.getByText('Intermediate steps (reverted)')).toBeVisible()
+})
+
 test('an unknown failed stage never appears as completed', () => {
   render(
     <I18nextProvider i18n={i18n}>
@@ -110,6 +201,7 @@ test('shows the first changed reply and the input status without opening raw dat
                 exact: 1,
                 tool_replies: 2,
                 latest_input: 'exact',
+                preset_last_user_expansions: 2,
                 changed_turn: 1,
                 source_chars: 1125,
                 result_chars: 177,
@@ -123,6 +215,11 @@ test('shows the first changed reply and the input status without opening raw dat
   expect(screen.getByText('History check')).toBeVisible()
   expect(screen.getByText(/Reply 1: 1,125 → 177 characters/)).toBeVisible()
   expect(screen.getByText('Latest input matched')).toBeVisible()
+  expect(
+    screen.getByText(
+      'Preset macro expansions: lastUserMessage × 2 (not additional chat turns)'
+    )
+  ).toBeVisible()
 })
 
 test('shows an earlier changed user input even when the latest input matches', () => {

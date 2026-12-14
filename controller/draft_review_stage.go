@@ -84,6 +84,14 @@ type preparedDraftStage struct {
 	writer *stageSink
 }
 
+// Carry only safe diagnostics across disposal of a failed child context.
+type stagePreparationError struct {
+	error
+	failure *service.PreparationFailure
+}
+
+func (e *stagePreparationError) Unwrap() error { return e.error }
+
 func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Channel, raw []byte, modelName, material string) (*preparedDraftStage, error) {
 	// Preserve unknown client fields for adapters that use passthrough or body
 	// storage. Never round-trip the entire original through the reduced chat DTO.
@@ -162,9 +170,11 @@ func prepareDraftStage(parent *gin.Context, ctx context.Context, ch *model.Chann
 		return nil, err
 	}
 	if _, err = prepareChannelAdaptation(child, info, &req); err != nil {
+		trace, _ := info.PresetAudit.(service.PresetCompileTrace)
+		failure := service.DescribePreparationFailure(err, trace.Diagnostics)
 		service.ClosePresetScriptResponse(child)
 		common.CleanupBodyStorage(child)
-		return nil, err
+		return nil, &stagePreparationError{error: err, failure: failure}
 	}
 	return &preparedDraftStage{ctx: child, info: info, writer: sink}, nil
 }

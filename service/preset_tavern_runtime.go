@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -37,16 +38,18 @@ type presetTavernScript struct {
 }
 
 type presetTavernSession struct {
-	requestContext context.Context
-	mu             sync.Mutex
-	runtime        *moejs.Runtime
-	module         *moejs.Module
-	closed         bool
-	failed         bool
-	finished       bool
-	diagnostic     presetTavernDiagnostic
-	diagnostics    []presetTavernDiagnostic
-	scriptNames    map[string]string
+	requestContext     context.Context
+	mu                 sync.Mutex
+	runtime            *moejs.Runtime
+	module             *moejs.Module
+	closed             bool
+	failed             bool
+	finished           bool
+	requestListenerRan bool
+	replyListenerRan   bool
+	diagnostic         presetTavernDiagnostic
+	diagnostics        []presetTavernDiagnostic
+	scriptNames        map[string]string
 }
 
 // Diagnostics contain only host-selected classifications and configuration
@@ -250,6 +253,15 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 					return err
 				}
 			} else if script.Type == "script" {
+				if len(config.CompanionScripts) != 0 {
+					hash, selected := config.CompanionScripts[script.ID]
+					if !selected {
+						continue
+					}
+					if hash != fmt.Sprintf("%x", sha256.Sum256([]byte(script.Content))) {
+						return fmt.Errorf("selected helper changed; confirm its current version")
+					}
+				}
 				active = append(active, script)
 			} else {
 				return fmt.Errorf("unsupported Tavern script tree entry")
@@ -260,6 +272,9 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	if err := visit(preset.Extensions.Helper.Scripts, 0); err != nil {
 		return nil, nil, err
 	}
+	if len(config.CompanionScripts) != 0 && len(active) != len(config.CompanionScripts) {
+		return nil, nil, fmt.Errorf("selected helper is missing or disabled")
+	}
 	if len(active) == 0 || len(active) > 32 || len(config.ScriptModules) > 64 {
 		return nil, nil, fmt.Errorf("Tavern runtime requires 1 to 32 enabled scripts and at most 64 bundled modules")
 	}
@@ -268,6 +283,10 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	sources := map[string]string{}
 	total := 0
 	for name, source := range config.ScriptModules {
+		if len(config.CompanionScripts) != 0 {
+			// Companion approval covers the inline source only, not its imports.
+			continue
+		}
 		if strings.HasPrefix(name, "preset:") || name == "" {
 			return nil, nil, fmt.Errorf("invalid bundled module identifier")
 		}
@@ -349,7 +368,14 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	// loads. It cannot be invoked by script code to forge diagnostic fields.
 	if err := session.runtime.SetGlobal("__tavernDiagnostic", moejs.NativeFunc(func(_ *moejs.Realm, _ moejs.Value, args []moejs.Value) (moejs.Value, error) {
 		phase, id, capability := moejs.Arg(args, 0).String(), moejs.Arg(args, 1).String(), moejs.Arg(args, 2).String()
-		allowed := []string{"script-failed", "jquery-dom", "concurrent-or-nested-events", "unawaited-event", "unawaited-async-work", "text-message-only", "message-swipes", "chat-reload", "hidden-messages", "browser-dom", "external-io"}
+		if len(args) > 3 && moejs.Arg(args, 3).String() == "host-listener" {
+			if phase == "message_received" || phase == "generation_ended" {
+				session.replyListenerRan = true
+			} else {
+				session.requestListenerRan = true
+			}
+		}
+		allowed := []string{"script-failed", "jquery-dom", "concurrent-or-nested-events", "unawaited-event", "unawaited-async-work", "text-message-only", "message-swipes", "chat-reload", "hidden-messages", "browser-dom", "external-io", "variable-path", "script-scope", "preset-scope"}
 		if !slices.Contains(allowed, capability) {
 			switch capability {
 			case "event:CHARACTER_MESSAGE_RENDERED", "event:USER_MESSAGE_RENDERED", "event:APP_READY", "event:CHAT_ID_CHANGED", "event:MESSAGE_EDITED", "event:MESSAGE_SWIPED", "event:GENERATION_STOPPED":
@@ -397,6 +423,7 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 		"request": json.RawMessage(before), "scripts": entries, "user": macro.user, "char": macro.char,
 		"chatID": macro.chatID, "variables": macro.vars, "globalVariables": macro.globalVars,
 		"dataHost": dataHost, "floors": offsets,
+		"entryOverrides": config.EntryOverrides, "regexOverrides": config.RegexOverrides,
 	}, &result); err != nil {
 		return nil, nil, err
 	}
@@ -414,5 +441,5 @@ func prepareTavernScripts(config *dto.SillyTavernPresetConfig, request *dto.Gene
 	accepted = true
 	return &PresetScriptResponse{tavern: session, fingerprint: presetScriptFingerprint(config),
 		requestMessagesChanged: !samePresetValue(initialMessages, request.Messages),
-		requestInputMessages:   len(initialMessages), requestOutputMessages: len(request.Messages), requestHookExecuted: true}, warnings, nil
+		requestInputMessages:   len(initialMessages), requestOutputMessages: len(request.Messages), requestHookExecuted: session.requestListenerRan}, warnings, nil
 }

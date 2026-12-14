@@ -56,6 +56,7 @@ import { type SubmitErrorHandler, useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   sideDrawerContentClassName,
   sideDrawerFooterClassName,
@@ -160,6 +161,7 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../../constants'
+import type { PendingImport } from '../../hooks/use-channel-import'
 import { useChannelKeyDisclosure } from '../../hooks/use-channel-key-disclosure'
 import {
   useChannelModelDiscovery,
@@ -190,7 +192,11 @@ import {
   findMissingModelsInMapping,
   validateModelMappingJson,
 } from '../../lib'
-import { adaptationBundleFromForm } from '../../lib/adaptation-lifecycle'
+import {
+  adaptationBundleFromForm,
+  importedPresetFields,
+  adaptationKeys,
+} from '../../lib/adaptation-lifecycle'
 import {
   getChannelConfigurationSection,
   getChannelConfigurationState,
@@ -198,6 +204,7 @@ import {
   type ChannelConfigurationSection,
   type ChannelProviderTarget,
 } from '../../lib/channel-configuration'
+import { channelPresetFields } from '../../lib/channel-form'
 import {
   getChannelPluginExtensions,
   supportsChannelPluginExtensions,
@@ -205,15 +212,22 @@ import {
 } from '../../lib/channel-plugin-extensions'
 import { getChannelTypeConfig } from '../../lib/channel-type-config'
 import {
+  planRegexImport,
+  type RegexSource,
+} from '../../lib/preset-regex-upgrade'
+import {
   applyScriptPreparation,
   discoverPresetScripts,
   hasSPreset,
   preparePresetScripts,
+  type ScriptFileReport,
 } from '../../lib/preset-script-preparation'
 import {
-  collectPresetRegexScripts,
-  mergePresetRegexScripts,
-} from '../../lib/regex-rules'
+  needsUpgradeReview,
+  planPresetUpgrade,
+  type UpgradePlan,
+} from '../../lib/preset-upgrade'
+import { mergePresetRegexScripts } from '../../lib/regex-rules'
 import {
   importPresetConfiguration,
   parsePresetEditor,
@@ -245,7 +259,12 @@ import {
   type PassthroughKind,
 } from '../dialogs/passthrough-warning-dialog'
 import { PluginLoginDialog } from '../dialogs/plugin-login-dialog'
-import { PresetRegexImportDialog } from '../dialogs/preset-regex-import-dialog'
+import {
+  PresetRegexImportDialog,
+  PresetRegexImportNotice,
+  PresetRegexSourceDialog,
+} from '../dialogs/preset-regex-import-dialog'
+import { PresetUpgradeDialog } from '../dialogs/preset-upgrade-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import {
   ModelMappingBatchDialog,
@@ -259,6 +278,7 @@ import {
 import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { AdaptationScopeCheck } from '../preset-capability-report'
+import type { PresetCheckStatus } from '../preset-import-check'
 import { RegexSettings } from '../regex-settings'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { SillyTavernPresetEditor } from '../sillytavern-preset-editor'
@@ -518,7 +538,13 @@ export function ChannelMutateDrawer({
     ((action: MissingModelsAction) => void) | null
   >(null)
   const channelFormRef = useRef<HTMLFormElement>(null)
+  const submitButtonRef = useRef<HTMLButtonElement>(null)
+  const restoreSaveFocus = useRef(false)
+  const [failedSave, setFailedSave] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const presetFileInputRef = useRef<HTMLInputElement | null>(null)
+  const presetImportButtonRef = useRef<HTMLButtonElement>(null)
+  const presetEditRef = useRef<HTMLButtonElement>(null)
   const [modelConfiguration, setModelConfiguration] = useState<{
     pluginKey?: string
   } | null>(null)
@@ -526,11 +552,24 @@ export function ChannelMutateDrawer({
   const [advancedCustomEditorOpen, setAdvancedCustomEditorOpen] =
     useState(false)
   const [pendingPresetRegex, setPendingPresetRegex] = useState<{
-    presetValue: string
-    scripts: unknown[]
+    config: UpgradePlan['candidate']
+    plan: ReturnType<typeof planRegexImport>
+    choosing: boolean
+    choose: (source: RegexSource) => void
+    apply: (stages: Array<'send' | 'receive'>, reuse: boolean) => void
   } | null>(null)
   const [presetDragActive, setPresetDragActive] = useState(false)
-  const [preparingPreset, setPreparingPreset] = useState(false)
+  const [upgrade, setUpgrade] = useState<{
+    plan: UpgradePlan
+    apply: (config: UpgradePlan['candidate']) => void
+  } | null>(null)
+  const [presetImport, setPresetImport] = useState<{
+    file: string
+    dependencies: boolean
+  }>()
+  const [presetImportError, setPresetImportError] = useState('')
+  const [packageRead, setPackageRead] = useState<PendingImport>()
+  const importErrorRef = useRef<HTMLDivElement>(null)
   const [clipboardConnectionInfo, setClipboardConnectionInfo] =
     useState<ChannelConnectionInfo | null>(null)
   // Outlives the drawer: "Save and log in" closes it, then logs in.
@@ -551,16 +590,27 @@ export function ChannelMutateDrawer({
   }
   const channelId = currentRow?.id ?? null
   const presetScope = useMemo(() => ({ channelId, open }), [channelId, open])
+  const [fileReport, setFileReport] = useState<ScriptFileReport>()
+  const [regexNotice, setRegexNotice] = useState<{
+    preset: string
+    result: ReturnType<typeof mergePresetRegexScripts>
+  }>()
   const presetImportScope = useRef<typeof presetScope | null>(null)
-  const presetImportSequence = useRef(0)
-  const presetPreparationAbort = useRef<AbortController | null>(null)
+  const importAbort = useRef<AbortController | null>(null)
   useLayoutEffect(() => {
     presetImportScope.current = presetScope
+    setRegexNotice(undefined)
+    setFileReport(undefined)
+    restoreSaveFocus.current = false
+    setFailedSave(false)
+    setConfirmDiscard(false)
+    setUpgrade(null)
     setPendingPresetRegex(null)
-    setPreparingPreset(false)
+    setPresetImport(undefined)
+    setPresetImportError('')
     return () => {
       presetImportScope.current = null
-      presetPreparationAbort.current?.abort()
+      importAbort.current?.abort()
     }
   }, [presetScope])
   const sensitiveLocked = isEditing && !canEditSensitive
@@ -683,123 +733,305 @@ export function ChannelMutateDrawer({
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })
 
+  const cancelPresetImport = () => {
+    packageRead?.cancel()
+    importAbort.current?.abort()
+    setPresetImport(undefined)
+    setPresetImportError('')
+    setUpgrade(null)
+    setPendingPresetRegex(null)
+  }
+
   const importPresetFile = async (
     file: File,
     onChange: (value: string) => void
   ) => {
     const importScope = presetScope
-    const sequence = ++presetImportSequence.current
-    presetPreparationAbort.current?.abort()
-    setPreparingPreset(false)
-    const previousValue = form.getValues('sillytavern_preset')
+    cancelPresetImport()
     if (
       !file.name.toLowerCase().endsWith('.json') &&
       file.type !== 'application/json'
     ) {
-      toast.error(t('Choose a JSON preset file'))
+      setPresetImportError('Choose a JSON preset file')
       return
     }
     if (file.size > 6 * 1024 * 1024) {
-      toast.error(t('Preset JSON must be smaller than 6 MB'))
+      setPresetImportError('Preset JSON must be smaller than 6 MB')
       return
     }
-    try {
-      const imported: unknown = JSON.parse(await file.text())
+    const controller = new AbortController()
+    importAbort.current = controller
+    const previousValue = form.getValues('sillytavern_preset')
+    const previousRules = form.getValues('response_text_filter') || ''
+    const previousFields = JSON.stringify(channelPresetFields(form.getValues()))
+    const isCurrent = () =>
+      !controller.signal.aborted &&
+      presetImportScope.current === importScope &&
+      importScope.open
+    const canApply = () => {
+      if (!isCurrent()) return false
       if (
-        presetImportScope.current !== importScope ||
-        !importScope.open ||
-        sequence !== presetImportSequence.current
+        form.getValues('sillytavern_preset') === previousValue &&
+        (form.getValues('response_text_filter') || '') === previousRules &&
+        JSON.stringify(channelPresetFields(form.getValues())) === previousFields
       ) {
-        return
+        return true
       }
+      setPresetImportError(
+        'Preset changed while importing. Import it again to keep the latest edits.'
+      )
+      return false
+    }
+    setPresetImport({ file: file.name, dependencies: false })
+    try {
+      const contents = await file.text()
+      if (!canApply()) return
+      const imported: unknown = JSON.parse(contents)
       let config = await importPresetConfiguration(
         imported,
         previousValue || '',
         file.name
       )
+      let report: ScriptFileReport | undefined
+      if (!canApply()) return
       if (
         (config.script_runtime === 'tavern-v1' ||
           (!Object.hasOwn(config, 'script_runtime') && !hasSPreset(config))) &&
         discoverPresetScripts(config).some((script) => script.enabled)
       ) {
-        setPreparingPreset(true)
-        const controller = new AbortController()
-        presetPreparationAbort.current = controller
+        setPresetImport({ file: file.name, dependencies: true })
         try {
           const result = await preparePresetScripts(config, controller.signal)
-          if (controller.signal.aborted) return
-          config = applyScriptPreparation(
-            config,
-            result,
-            !previousValue &&
-              !Object.hasOwn(imported as Record<string, unknown>, 'preset')
-          )
+          if (!canApply()) return
+          const checked = applyScriptPreparation(config, result)
+          config = checked.config
+          report = checked.report
         } catch (error) {
-          if (controller.signal.aborted) return
-          if (
-            presetImportScope.current === importScope &&
-            sequence === presetImportSequence.current
-          ) {
-            handleServerError(error)
-          }
+          if (!canApply()) return
+          handleServerError(error)
         }
       }
-      if (
-        presetImportScope.current !== importScope ||
-        !importScope.open ||
-        sequence !== presetImportSequence.current ||
-        form.getValues('sillytavern_preset') !== previousValue
-      ) {
-        return
-      }
-      const presetValue = JSON.stringify(config)
-      onChange(presetValue)
-      const conflicts: string[] = []
-      const scripts = collectPresetRegexScripts(config.preset, {
-        source: config.regex_conflict_source,
-        conflicts,
-      })
-      setPendingPresetRegex(
-        Array.isArray(scripts) &&
-          scripts.length > 0 &&
-          (!conflicts.length || !!config.regex_conflict_source)
-          ? { presetValue, scripts }
-          : null
+      const isPresetConfig = Object.hasOwn(
+        imported as Record<string, unknown>,
+        'preset'
       )
-      toast.success(t('Preset imported. Save the channel to apply it.'))
-    } catch (error) {
-      if (
-        presetImportScope.current !== importScope ||
-        !importScope.open ||
-        sequence !== presetImportSequence.current
-      ) {
-        return
+      const plan = isPresetConfig
+        ? null
+        : await planPresetUpgrade(
+            previousValue || '',
+            config,
+            controller.signal
+          )
+      const previousConfig = isPresetConfig
+        ? parsePresetEditor(previousValue || '')?.config
+        : plan?.old?.config
+      const apply = (config: UpgradePlan['candidate']) => {
+        if (!isCurrent()) return
+        setUpgrade(null)
+        setPendingPresetRegex(null)
+        if (!canApply()) return
+        const presetValue = JSON.stringify(config)
+        const regexPlan = planRegexImport(previousRules, previousConfig, config)
+        const { scripts, review } = regexPlan
+        // Resolve the preset and its optional channel copies together. Neither
+        // the editor nor the sample checker sees an interim pair of versions.
+        const finish = (stages: Array<'send' | 'receive'>, reuse: boolean) => {
+          if (!canApply()) {
+            if (isCurrent()) setPendingPresetRegex(null)
+            return
+          }
+          const rules = reuse && review ? review.relinkedValue : previousRules
+          let merged: ReturnType<typeof mergePresetRegexScripts> | undefined
+          if (stages.length) {
+            try {
+              merged = mergePresetRegexScripts(
+                rules,
+                scripts,
+                stages,
+                config.source_preset_id as string
+              )
+            } catch (error) {
+              toast.error(
+                error instanceof Error
+                  ? t(error.message)
+                  : t('Invalid SillyTavern regex script')
+              )
+              return
+            }
+          }
+          const nextRules = merged?.value ?? rules
+          if (nextRules !== previousRules) {
+            form.setValue('response_text_filter', nextRules, {
+              shouldDirty: true,
+              shouldValidate: true,
+            })
+          }
+          if (isPresetConfig) {
+            for (const [field, value] of importedPresetFields(config)) {
+              form.setValue(field, value, {
+                shouldDirty: true,
+                shouldValidate: true,
+              })
+            }
+          }
+          setFileReport(report)
+          onChange(presetValue)
+          setPendingPresetRegex(null)
+          // On first import the editor button only mounts after the dialog
+          // unmounts, too late for its finalFocus ref to resolve.
+          if (!previousValue && scripts.length) {
+            requestAnimationFrame(() => {
+              if (isCurrent()) presetEditRef.current?.focus()
+            })
+          }
+          setRegexNotice(
+            merged ? { preset: presetValue, result: merged } : undefined
+          )
+        }
+        if (scripts.length || review || regexPlan.compare) {
+          setPendingPresetRegex({
+            config,
+            plan: regexPlan,
+            choosing: regexPlan.compare,
+            choose: (source) =>
+              apply({ ...config, regex_conflict_source: source }),
+            apply: finish,
+          })
+        } else finish([], false)
       }
-      toast.error(
+      if (!canApply()) return
+      if (plan && needsUpgradeReview(plan)) {
+        setUpgrade({ plan, apply })
+      } else apply(plan?.candidate ?? config)
+    } catch (error) {
+      if (!isCurrent()) return
+      setPresetImportError(
         error instanceof Error &&
           error.message ===
             'Preset contains conflicting copies of the same regex rule.'
-          ? t('Preset contains conflicting copies of the same regex rule.')
-          : t('Import a valid SillyTavern Chat Completion preset')
+          ? 'Preset contains conflicting copies of the same regex rule.'
+          : 'Import a valid SillyTavern Chat Completion preset'
       )
     } finally {
-      if (
-        presetImportScope.current === importScope &&
-        sequence === presetImportSequence.current
-      ) {
-        setPreparingPreset(false)
-      }
+      if (isCurrent()) setPresetImport(undefined)
     }
   }
 
   // Watch values once for conditional fields and configuration indicators.
   const formValues = form.watch()
+  const previewModel = formValues.models?.split(',')[0]?.trim()
+  const previewOverrides = JSON.stringify(channelPresetFields(formValues))
+  const rawPreset = formValues.sillytavern_preset
+  const presetConfig = useMemo(
+    () => parseSettingsRecord(rawPreset),
+    [rawPreset]
+  )
+  const checkTarget = useMemo(
+    () => ({
+      scope: presetScope,
+      config: {
+        ...presetConfig,
+        ...(JSON.parse(previewOverrides) as Record<string, unknown>),
+      },
+    }),
+    [presetScope, presetConfig, previewOverrides]
+  )
+  // Leave malformed input intact for the preview's validation message.
+  const previewPreset = useMemo(
+    () =>
+      Object.keys(presetConfig).length
+        ? JSON.stringify(checkTarget.config)
+        : rawPreset,
+    [presetConfig, checkTarget, rawPreset]
+  )
   const multiKeyMode = formValues.multi_key_mode
   const multiKeyType = formValues.multi_key_type
   const keyMode = formValues.key_mode
   const currentGroups = formValues.group
   const currentType = formValues.type
   const composite = currentType === CHANNEL_TYPE_DRAFT_REVIEW
+  const checkRef = useRef<HTMLDivElement>(null)
+  const [presetCheck, setPresetCheck] = useState<{
+    target: typeof checkTarget
+    status: PresetCheckStatus
+  }>()
+  useLayoutEffect(() => {
+    setPresetCheck(undefined)
+  }, [checkTarget])
+  const onCheckStatus = useCallback(
+    (status: PresetCheckStatus) => {
+      setPresetCheck({ target: checkTarget, status })
+    },
+    [checkTarget]
+  )
+  const savedFields = form.formState.defaultValues
+  const checkRequired =
+    !composite &&
+    !sensitiveLocked &&
+    !!checkTarget.config.script_runtime &&
+    (formValues.sillytavern_preset !== savedFields?.sillytavern_preset ||
+      previewOverrides !==
+        JSON.stringify(channelPresetFields(savedFields ?? {})))
+  const checkStatus =
+    presetCheck?.target === checkTarget ? presetCheck.status : 'checking'
+  const importFile = packageRead?.name ?? presetImport?.file
+  const checkingImport = !composite && importFile !== undefined
+  const awaitingImportDecision =
+    !composite && !sensitiveLocked && !!(upgrade || pendingPresetRegex)
+  const checkWarning = checkRequired && checkStatus === 'warning'
+  const saveBlocked =
+    checkingImport ||
+    awaitingImportDecision ||
+    (checkRequired && checkStatus !== 'ready' && !checkWarning)
+  const importFailed = !composite && !!presetImportError && !saveBlocked
+  const showCheckNotice =
+    !showProviderPicker &&
+    !awaitingImportDecision &&
+    (saveBlocked || ((checkWarning || importFailed) && !failedSave))
+  let saveDescription = failedSave ? 'channel-save-error' : undefined
+  if (showCheckNotice) saveDescription = 'channel-preset-check'
+  const saveGate = useRef({
+    target: checkTarget,
+    blocked: saveBlocked,
+  })
+  useLayoutEffect(() => {
+    saveGate.current = {
+      target: checkTarget,
+      blocked: saveBlocked,
+    }
+  }, [checkTarget, saveBlocked])
+  const showPresetCheck = useCallback(() => {
+    setConfigurationSection('request')
+    requestAnimationFrame(() => {
+      checkRef.current?.focus({ preventScroll: true })
+      checkRef.current?.scrollIntoView?.({ block: 'center' })
+    })
+  }, [])
+  let noticeAction = t('Review preset check')
+  let handleNotice = showPresetCheck
+  if (checkingImport) {
+    noticeAction = t('Cancel import')
+    handleNotice = cancelPresetImport
+  } else if (importFailed) {
+    noticeAction = t('View details')
+    handleNotice = () => {
+      setConfigurationSection('request')
+      requestAnimationFrame(() => {
+        importErrorRef.current?.focus({ preventScroll: true })
+        importErrorRef.current?.scrollIntoView?.({ block: 'center' })
+      })
+    }
+  }
+  let checkMessage = t('Checking preset locally…')
+  if (importFailed) {
+    checkMessage = t('Import failed. The current preset was not replaced.')
+  } else if (checkWarning) {
+    checkMessage = t('Preset check has warnings. You can still save.')
+  } else if (checkStatus === 'failed') {
+    checkMessage = t('Resolve the preset issue before saving.')
+  } else if (checkStatus === 'unavailable') {
+    checkMessage = t('Preset check incomplete. Retry before saving.')
+  }
   const baseUrlPlaceholder = [CHANNEL_TYPE_VLLM, CHANNEL_TYPE_SGLANG].includes(
     currentType
   )
@@ -1152,6 +1384,20 @@ export function ChannelMutateDrawer({
     isEditing || pluginLogin,
     boundTaskPlugin
   )
+  if (!composite && (saveBlocked || checkWarning || importFailed)) {
+    let indicator: ChannelConfigurationStatus = 'error'
+    if (checkingImport || awaitingImportDecision) indicator = 'checking'
+    else if (importFailed || checkWarning) indicator = 'warning'
+    else if (checkStatus === 'checking') {
+      indicator = 'checking'
+    }
+    if (configuration.sections.request !== 'error') {
+      configuration.sections.request = indicator
+    }
+    if (configuration.blocks.requestProcessing !== 'error') {
+      configuration.blocks.requestProcessing = indicator
+    }
+  }
 
   // Extract redirect models from model_mapping (target values)
   const redirectModelList = useMemo(
@@ -1789,18 +2035,6 @@ export function ChannelMutateDrawer({
     [requestMappingDraft, openRedirectPanel, raiseMappingDraft]
   )
 
-  // Handle successful submission
-  const handleSuccess = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-    if (channelId) {
-      queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.detail(channelId),
-      })
-    }
-    onOpenChange(false)
-    setOpen(null)
-  }, [channelId, queryClient, onOpenChange, setOpen])
-
   // Show missing models confirmation dialog
   const confirmMissingModelMappings = useCallback(
     (missingModels: string[]): Promise<MissingModelsAction> => {
@@ -1886,10 +2120,77 @@ export function ChannelMutateDrawer({
     baselineChannel: loadedForm.current?.channel,
     isEditing,
     isMultiKeyChannel,
-    onSuccess: handleSuccess,
   })
 
   const isSubmitting = channelMutation.isPending || form.formState.isSubmitting
+  useEffect(() => {
+    if (isSubmitting || !failedSave || !restoreSaveFocus.current) return
+    restoreSaveFocus.current = false
+    if (document.activeElement === document.body) {
+      submitButtonRef.current?.focus({ preventScroll: true })
+    }
+  }, [failedSave, isSubmitting])
+
+  const saveChannel = useCallback(
+    async (data: ChannelFormValues) => {
+      if (presetImportScope.current !== presetScope) return
+      // Keyboard submission and asynchronous confirmation dialogs must honor
+      // the same revision as the visible save button.
+      if (
+        data.type !== CHANNEL_TYPE_DRAFT_REVIEW &&
+        (saveGate.current.blocked ||
+          saveGate.current.target !== checkTarget ||
+          data.sillytavern_preset !== form.getValues('sillytavern_preset') ||
+          JSON.stringify(channelPresetFields(data)) !==
+            JSON.stringify(channelPresetFields(form.getValues())))
+      ) {
+        showPresetCheck()
+        return
+      }
+      setFailedSave(false)
+      let result
+      try {
+        result = await channelMutation.mutateAsync(data)
+      } catch (error) {
+        if (presetImportScope.current === presetScope) {
+          handleServerError(
+            error,
+            isEditing
+              ? t(ERROR_MESSAGES.UPDATE_FAILED)
+              : t(ERROR_MESSAGES.CREATE_FAILED)
+          )
+          restoreSaveFocus.current = true
+          setFailedSave(true)
+        }
+        return
+      }
+      // Invalidate the submitted channel even when another drawer has since opened.
+      queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      if (channelId) {
+        queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.detail(channelId),
+        })
+      }
+      if (presetImportScope.current !== presetScope) return
+      toast.success(t(result.messageKey))
+      onOpenChange(false)
+      setOpen(null)
+      return result
+    },
+    [
+      channelMutation,
+      checkTarget,
+      showPresetCheck,
+      form,
+      presetScope,
+      isEditing,
+      t,
+      queryClient,
+      channelId,
+      onOpenChange,
+      setOpen,
+    ]
+  )
 
   // Submit handler
   const onSubmit = useCallback(
@@ -1902,11 +2203,7 @@ export function ChannelMutateDrawer({
           toast.error(t('Please fix the highlighted fields before saving'))
           return
         }
-        try {
-          await channelMutation.mutateAsync(data)
-        } catch {
-          /* mutation displays the error */
-        }
+        await saveChannel(data)
         return
       }
       // Validate key is required when creating
@@ -2046,17 +2343,13 @@ export function ChannelMutateDrawer({
       const loginPlugin = pluginLogin ? boundTaskPlugin : undefined
       if (loginPlugin) data.key = ''
 
-      try {
-        const result = await channelMutation.mutateAsync(data)
-        if (!isEditing && loginPlugin && result.channelId) {
-          setLoginRequest({
-            channelId: result.channelId,
-            keyIndex: null,
-            plugin: loginPlugin,
-          })
-        }
-      } catch {
-        // The mutation reports the server error; keep the draft open for correction.
+      const result = await saveChannel(data)
+      if (!isEditing && loginPlugin && result?.channelId) {
+        setLoginRequest({
+          channelId: result.channelId,
+          keyIndex: null,
+          plugin: loginPlugin,
+        })
       }
     },
     [
@@ -2071,7 +2364,7 @@ export function ChannelMutateDrawer({
       form,
       confirmMissingModelMappings,
       confirmStatusCodeRisk,
-      channelMutation,
+      saveChannel,
       t,
     ]
   )
@@ -2109,13 +2402,24 @@ export function ChannelMutateDrawer({
   }, [pendingErrorFocus, configurationSection, showProviderPicker])
 
   // Handle drawer close
+  const closeChannel = useCallback(() => {
+    if (isSubmitting) return
+    setConfirmDiscard(false)
+    onOpenChange(false)
+    form.reset(CHANNEL_FORM_DEFAULT_VALUES)
+    setClipboardConnectionInfo(null)
+  }, [isSubmitting, onOpenChange, form])
+
   const handleOpenChange = useCallback<
     NonNullable<ComponentProps<typeof Sheet>['onOpenChange']>
   >(
     (v, details) => {
-      if (!v && isSubmitting) return
+      if (v) return onOpenChange(true)
+      if (isSubmitting) {
+        details.cancel()
+        return
+      }
       if (
-        !v &&
         showProviderPicker &&
         providerTarget &&
         details.reason === 'escape-key'
@@ -2124,13 +2428,40 @@ export function ChannelMutateDrawer({
         setChoosingProvider(false)
         return
       }
-      onOpenChange(v)
-      if (!v) {
-        form.reset(CHANNEL_FORM_DEFAULT_VALUES)
-        setClipboardConnectionInfo(null)
+      const loaded = loadedForm.current
+      const values = form.getValues()
+      // Provider selection pre-fills new channels. Only guard actual adaptation edits there.
+      const changed = isEditing
+        ? loaded &&
+          loaded.channelId === channelId &&
+          loaded.snapshot !== JSON.stringify(values)
+        : failedSave ||
+          (Object.keys(values) as (keyof ChannelFormValues)[]).some(
+            (key) =>
+              (adaptationKeys.some((field) => field === key) ||
+                key.startsWith('sillytavern_') ||
+                (composite && key === 'other')) &&
+              values[key] !== CHANNEL_FORM_DEFAULT_VALUES[key]
+          )
+      if (changed) {
+        details.cancel()
+        setConfirmDiscard(true)
+        return
       }
+      closeChannel()
     },
-    [onOpenChange, form, isSubmitting, showProviderPicker, providerTarget]
+    [
+      onOpenChange,
+      form,
+      isSubmitting,
+      showProviderPicker,
+      providerTarget,
+      closeChannel,
+      isEditing,
+      channelId,
+      composite,
+      failedSave,
+    ]
   )
 
   const proxyFields = (
@@ -3110,6 +3441,7 @@ export function ChannelMutateDrawer({
               </div>
               <FormControl>
                 <JsonCodeEditor
+                  tabNavigation
                   value={field.value || ''}
                   onChange={field.onChange}
                   name={field.name}
@@ -3197,8 +3529,8 @@ export function ChannelMutateDrawer({
               <FormMessage />
               <AdaptationScopeCheck
                 scope={field.value}
-                defaultModel={formValues.models?.split(',')[0]?.trim()}
-                presetValue={formValues.sillytavern_preset}
+                defaultModel={previewModel}
+                presetValue={previewPreset}
                 worldbookValue={formValues.worldbook}
                 filterValue={formValues.response_text_filter}
                 disabled={sensitiveLocked || isSubmitting}
@@ -3223,10 +3555,11 @@ export function ChannelMutateDrawer({
                 </div>
               </div>
               <RegexSettings
-                scopeKey={channelId ?? 'new'}
+                defaultModel={previewModel}
+                scopeKey={`${channelId}:${open}`}
                 value={field.value || ''}
                 onChange={field.onChange}
-                presetValue={formValues.sillytavern_preset}
+                presetValue={previewPreset}
                 presetModels={formValues.sillytavern_models}
                 disabled={sensitiveLocked || isSubmitting}
               />
@@ -3242,9 +3575,10 @@ export function ChannelMutateDrawer({
             <FormItem className='space-y-3 border-t pt-4'>
               <WorldbookSettings
                 channelType={currentType}
-                scopeKey={channelId ?? 'new'}
+                scopeKey={`${channelId}:${open}`}
                 value={field.value || ''}
-                presetValue={formValues.sillytavern_preset}
+                defaultModel={previewModel}
+                presetValue={previewPreset}
                 sendRulesValue={formValues.response_text_filter}
                 adaptationScope={formValues.adaptation_scope}
                 onChange={field.onChange}
@@ -3296,7 +3630,8 @@ export function ChannelMutateDrawer({
                       setPresetDragActive(false)
                       if (sensitiveLocked || isSubmitting) return
                       if (event.dataTransfer.files.length !== 1) {
-                        toast.error(t('Choose one JSON preset file'))
+                        cancelPresetImport()
+                        setPresetImportError('Choose one JSON preset file')
                         return
                       }
                       void importPresetFile(
@@ -3306,6 +3641,7 @@ export function ChannelMutateDrawer({
                     }}
                   >
                     <Button
+                      ref={presetImportButtonRef}
                       type='button'
                       variant={field.value ? 'outline' : 'default'}
                       size='sm'
@@ -3337,7 +3673,12 @@ export function ChannelMutateDrawer({
                       type='button'
                       variant='ghost'
                       size='sm'
-                      onClick={() => field.onChange('')}
+                      onClick={() => {
+                        cancelPresetImport()
+                        setFileReport(undefined)
+                        setRegexNotice(undefined)
+                        field.onChange('')
+                      }}
                       disabled={sensitiveLocked || isSubmitting}
                     >
                       {t('Clear')}
@@ -3345,10 +3686,16 @@ export function ChannelMutateDrawer({
                   )}
                 </div>
               </div>
-              {preparingPreset && (
-                <p role='status' className='text-muted-foreground text-sm'>
-                  {t('Preparing script dependencies…')}
-                </p>
+              {regexNotice &&
+                field.value === regexNotice.preset &&
+                formValues.response_text_filter ===
+                  regexNotice.result.value && (
+                  <PresetRegexImportNotice {...regexNotice.result} />
+                )}
+              {presetImportError && (
+                <Alert ref={importErrorRef} tabIndex={-1} variant='destructive'>
+                  <AlertDescription>{t(presetImportError)}</AlertDescription>
+                </Alert>
               )}
               <FormControl>
                 <input
@@ -3373,8 +3720,32 @@ export function ChannelMutateDrawer({
               </FormControl>
               {field.value && (
                 <SillyTavernPresetEditor
+                  key={`${channelId}:${open}`}
+                  editButtonRef={presetEditRef}
+                  fileReport={fileReport}
+                  onFileReport={setFileReport}
+                  checkConfig={checkTarget.config}
+                  checkForSave={checkRequired}
+                  checkRef={checkRef}
+                  onCheckStatus={onCheckStatus}
+                  onJumpToSave={
+                    saveBlocked
+                      ? undefined
+                      : () => submitButtonRef.current?.focus()
+                  }
+                  defaultModel={previewModel}
+                  previewFields={channelPresetFields(formValues)}
                   channelType={currentType}
+                  worldbookValue={formValues.worldbook}
+                  sendRulesValue={formValues.response_text_filter}
+                  adaptationScope={formValues.adaptation_scope}
                   savedValue={form.formState.defaultValues?.sillytavern_preset}
+                  savedPreviewFields={
+                    isEditing &&
+                    form.formState.defaultValues?.sillytavern_preset
+                      ? channelPresetFields(form.formState.defaultValues)
+                      : undefined
+                  }
                   value={field.value}
                   onChange={field.onChange}
                   disabled={sensitiveLocked || isSubmitting}
@@ -3713,6 +4084,7 @@ export function ChannelMutateDrawer({
               </div>
               <FormControl>
                 <JsonCodeEditor
+                  tabNavigation
                   value={field.value || ''}
                   onChange={field.onChange}
                   name={field.name}
@@ -5737,6 +6109,9 @@ export function ChannelMutateDrawer({
         request={
           <>
             <AdaptationConfigTransfer
+              onImportStart={cancelPresetImport}
+              onPending={setPackageRead}
+              key={`${channelId}:${open}:${channelData?.data?.adaptation_digest}`}
               channel={channelData?.data}
               disabled={sensitiveLocked || isSubmitting}
             />
@@ -5825,9 +6200,15 @@ export function ChannelMutateDrawer({
       <Sheet open={open} onOpenChange={handleOpenChange}>
         <SheetContent
           side={drawerSide}
-          className={sideDrawerContentClassName('overflow-clip sm:max-w-7xl')}
+          className={sideDrawerContentClassName(
+            'overflow-clip sm:max-w-7xl data-[nested-dialog-open]:[&_[data-slot=sheet-footer]]:invisible'
+          )}
         >
-          <SheetHeader className={sideDrawerHeaderClassName('pr-12 sm:pr-14')}>
+          <SheetHeader
+            className={sideDrawerHeaderClassName(
+              'pr-12 sm:pr-14 [@media(max-height:550px)]:py-2'
+            )}
+          >
             <div className='flex flex-col gap-2'>
               <div className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
                 <div className='flex min-w-0 items-center gap-2 sm:gap-3'>
@@ -5916,6 +6297,8 @@ export function ChannelMutateDrawer({
                   )}
                   <SheetDescription
                     className={cn(
+                      !showProviderPicker &&
+                        '[@media(max-height:550px)]:sr-only',
                       showProviderPicker && providerTarget && 'truncate'
                     )}
                     title={
@@ -6011,10 +6394,21 @@ export function ChannelMutateDrawer({
             <form
               id='channel-form'
               ref={channelFormRef}
-              onSubmit={form.handleSubmit(onSubmit, onInvalid)}
+              onSubmit={(event) => {
+                // Enter and requestSubmit must not initiate validation while
+                // importing: its disabled state would cancel the read first.
+                if (saveGate.current.blocked) {
+                  event.preventDefault()
+                  if (!checkingImport && !awaitingImportDecision) {
+                    showPresetCheck()
+                  }
+                  return
+                }
+                return form.handleSubmit(onSubmit, onInvalid)(event)
+              }}
               className={sideDrawerFormClassName(
                 cn(
-                  'gap-5',
+                  'gap-5 [@media(max-height:550px)]:py-2',
                   (!isEditing ||
                     (!isChannelDetailLoading && channelData?.data)) &&
                     'overflow-hidden',
@@ -6027,7 +6421,55 @@ export function ChannelMutateDrawer({
             </form>
           </Form>
 
-          <SheetFooter className={sideDrawerFooterClassName()}>
+          <SheetFooter
+            className={sideDrawerFooterClassName(
+              'max-md:[&>button]:min-h-11 [@media(max-height:550px)]:py-2'
+            )}
+          >
+            {showCheckNotice && (
+              <div className='col-span-2 flex min-w-0 flex-wrap items-center gap-x-2 text-sm sm:me-auto'>
+                <span
+                  id='channel-preset-check'
+                  role='status'
+                  className='min-w-0 [overflow-wrap:anywhere]'
+                >
+                  {checkingImport ? (
+                    <>
+                      <span>
+                        {presetImport?.dependencies
+                          ? t('Preparing script dependencies…')
+                          : t('Importing...')}
+                      </span>{' '}
+                      <bdi
+                        className='inline-block max-w-36 truncate align-bottom'
+                        title={importFile}
+                      >
+                        {importFile}
+                      </bdi>
+                    </>
+                  ) : (
+                    checkMessage
+                  )}
+                </span>
+                <Button
+                  type='button'
+                  variant='link'
+                  className='h-auto min-h-11 max-w-full px-0 whitespace-normal md:min-h-8'
+                  onClick={handleNotice}
+                >
+                  {noticeAction}
+                </Button>
+              </div>
+            )}
+            {failedSave && !saveBlocked && !showProviderPicker && (
+              <p
+                role='status'
+                id='channel-save-error'
+                className='text-destructive col-span-2 my-auto text-sm sm:me-auto'
+              >
+                {t('Save failed. Your changes are still here.')}
+              </p>
+            )}
             {showProviderPicker && providerTarget ? (
               <Button
                 type='button'
@@ -6046,11 +6488,13 @@ export function ChannelMutateDrawer({
             )}
             {!showProviderPicker && (
               <Button
+                ref={submitButtonRef}
+                aria-describedby={saveDescription}
                 form='channel-form'
                 type='submit'
                 disabled={
                   isSubmitting ||
-                  preparingPreset ||
+                  saveBlocked ||
                   ((!isEditing || composite) && !canEditSensitive) ||
                   (isEditing && !channelData?.data)
                 }
@@ -6093,6 +6537,18 @@ export function ChannelMutateDrawer({
               disabled={isSubmitting}
             />
           )}
+          <ConfirmDialog
+            open={confirmDiscard}
+            onOpenChange={setConfirmDiscard}
+            title={t('Discard unsaved changes?')}
+            desc={t('Closing this channel will discard your unsaved settings.')}
+            cancelBtnText={t('Keep editing')}
+            confirmText={t('Discard changes')}
+            handleConfirm={closeChannel}
+            disabled={isSubmitting}
+            destructive
+            className='[&_[data-slot=alert-dialog-footer]_button]:min-h-11'
+          />
         </SheetContent>
       </Sheet>
 
@@ -6151,60 +6607,54 @@ export function ChannelMutateDrawer({
         />
       )}
 
-      {open && pendingPresetRegex && !sensitiveLocked && (
-        <PresetRegexImportDialog
-          key={pendingPresetRegex.presetValue}
-          scripts={pendingPresetRegex.scripts}
-          onClose={() => setPendingPresetRegex(null)}
-          onImport={(stages) => {
-            if (
-              form.getValues('sillytavern_preset') !==
-              pendingPresetRegex.presetValue
-            ) {
-              toast.error(
-                t(
-                  'Preset changed while importing. Import it again to keep the latest edits.'
-                )
-              )
-              setPendingPresetRegex(null)
-              return
-            }
-            try {
-              const merged = mergePresetRegexScripts(
-                form.getValues('response_text_filter') || '',
-                pendingPresetRegex.scripts,
-                stages,
-                parsePresetEditor(pendingPresetRegex.presetValue)?.config
-                  .source_preset_id as string | undefined
-              )
-              form.setValue('response_text_filter', merged.value, {
-                shouldDirty: true,
-                shouldValidate: true,
-              })
-              setPendingPresetRegex(null)
-              toast.success(
-                t(
-                  '{{count}} regex rules imported. Save the channel to apply them.',
-                  { count: merged.added }
-                )
-              )
-              if (merged.warnings.length) {
-                toast.warning(
-                  t('Unsupported scripts were imported disabled: {{names}}', {
-                    names: merged.warnings.join(', '),
-                  })
-                )
-              }
-            } catch (error) {
-              toast.error(
-                error instanceof Error
-                  ? error.message
-                  : t('Invalid SillyTavern regex script')
-              )
-            }
-          }}
+      {open && upgrade && !sensitiveLocked && !isSubmitting && (
+        <PresetUpgradeDialog
+          plan={upgrade.plan}
+          finalFocus={presetEditRef}
+          onApply={upgrade.apply}
+          onClose={() => setUpgrade(null)}
         />
       )}
+      {open &&
+        pendingPresetRegex &&
+        !sensitiveLocked &&
+        pendingPresetRegex.choosing && (
+          <PresetRegexSourceDialog
+            config={pendingPresetRegex.config}
+            copies={pendingPresetRegex.plan.copies}
+            source={pendingPresetRegex.plan.source}
+            finalFocus={rawPreset ? presetEditRef : presetImportButtonRef}
+            onCancel={cancelPresetImport}
+            onContinue={pendingPresetRegex.choose}
+          />
+        )}
+      {open &&
+        pendingPresetRegex &&
+        !sensitiveLocked &&
+        !pendingPresetRegex.choosing && (
+          <PresetRegexImportDialog
+            key={String(pendingPresetRegex.config.source_preset_id)}
+            finalFocus={rawPreset ? presetEditRef : presetImportButtonRef}
+            currentValue={formValues.response_text_filter}
+            sourcePresetID={
+              pendingPresetRegex.config.source_preset_id as string
+            }
+            scripts={pendingPresetRegex.plan.scripts}
+            review={pendingPresetRegex.plan.review}
+            source={pendingPresetRegex.plan.source}
+            onCompare={
+              pendingPresetRegex.plan.copies.length
+                ? () =>
+                    setPendingPresetRegex({
+                      ...pendingPresetRegex,
+                      choosing: true,
+                    })
+                : undefined
+            }
+            onClose={cancelPresetImport}
+            onImport={pendingPresetRegex.apply}
+          />
+        )}
 
       <SecureVerificationDialog {...verification.dialogProps} />
 

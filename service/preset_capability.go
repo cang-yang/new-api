@@ -1,8 +1,10 @@
 package service
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"slices"
 	"sort"
@@ -30,6 +32,11 @@ type PresetCapabilityNotice struct {
 }
 
 type PresetCapabilityReport struct {
+	SampleResult        string                   `json:"sample_result,omitempty"`
+	SampleContext       bool                     `json:"sample_context,omitempty"`
+	RequestProbe        map[string]any           `json:"request_probe,omitempty"`
+	ReplyProbe          string                   `json:"reply_probe,omitempty"`
+	ScriptDiagnostics   []presetTavernDiagnostic `json:"script_diagnostics,omitempty"`
 	HistoryProbe        *HistoryIntegrity        `json:"history_probe,omitempty"`
 	HistoryProbeFailure FailureStage             `json:"history_probe_failure,omitempty"`
 	Name                string                   `json:"name"`
@@ -48,9 +55,70 @@ type PresetCapabilityReport struct {
 	HistoryTools        []string                 `json:"history_tools,omitempty"`
 }
 
+// The editor may identify a configured script, but a dynamic import path
+// can contain request data. Never return the module or exception to this UI.
+func PresetEditorScriptFailure(err error) []presetTavernDiagnostic {
+	var d presetTavernDiagnostic
+	if !errors.As(err, &d) {
+		return nil
+	}
+	d.Module = ""
+	return []presetTavernDiagnostic{d}
+}
+
 // The management UI can exercise real compilation separately from source
 // discovery. A discovery probe must never bless its own unapproved tool.
 func (report *PresetCapabilityReport) CheckHistory(config *dto.SillyTavernPresetConfig) {
+	report.CheckHistoryContext(context.Background(), config)
+}
+
+// Only local capability checks supply sample identities and empty marker slots.
+// Real compilations must still receive explicit context from the client.
+func presetInspectionContext(config *dto.SillyTavernPresetConfig, preset *dto.SillyTavernPreset, sample *dto.GeneralOpenAIRequest) SillyTavernContext {
+	if config.ContextMode != "exact" {
+		return SillyTavernContext{}
+	}
+	c := SillyTavernContext{
+		User: config.User, Char: config.Char, Markers: map[string]string{},
+		ChatHistory: sample.Messages, DialogueExamples: [][]dto.Message{},
+	}
+	if c.User == "" {
+		c.User = "Sample user"
+	}
+	if c.Char == "" {
+		c.Char = "Sample assistant"
+	}
+	for _, p := range preset.Prompts {
+		if p.Marker {
+			c.Markers[p.Identifier] = ""
+		}
+	}
+	return c
+}
+
+func (report *PresetCapabilityReport) CheckHistoryContext(ctx context.Context, config *dto.SillyTavernPresetConfig) {
+	report.SampleResult = ""
+	defer func() {
+		if config == nil || report.ProbeStatus != "completed" || ctx.Err() != nil {
+			return
+		}
+		report.SampleResult = "ready"
+		switch {
+		case report.ReplySourceIssue != "" || report.HistoryProbeFailure != "":
+			report.SampleResult = "blocked"
+		case report.ReplyProbe == "failed" || report.ReplyProbe == "empty":
+			// A sample is not an upstream response. Explicit preservation permits
+			// saving with a warning, not a guarantee that delivery is possible.
+			report.SampleResult = "blocked"
+			if AdaptationFailureMode(config, FailureStageOutputProcessing) == FailurePreserve {
+				report.SampleResult = "warning"
+			}
+		case report.ReplyProbe == "limited" || len(report.ScriptDiagnostics) > 0:
+			report.SampleResult = "warning"
+		}
+	}()
+	report.HistoryProbe, report.HistoryProbeFailure, report.ReplyProbe, report.ScriptDiagnostics = nil, "", "", nil
+	report.RequestProbe = nil
 	if config == nil || report.ProbeStatus != "completed" || report.ReplySourceIssue != "" {
 		return
 	}
@@ -61,16 +129,75 @@ func (report *PresetCapabilityReport) CheckHistory(config *dto.SillyTavernPreset
 		{Role: "assistant", Content: "Second item: B."},
 		{Role: "user", Content: "List both items."},
 	}}
-	got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), sample, SillyTavernContext{}, false)
+	var probeContext SillyTavernContext
+	if config.ContextMode == "exact" {
+		preset, err := config.ParseAndValidate()
+		if err != nil || preset == nil {
+			report.HistoryProbeFailure = FailureStagePreflight
+			return
+		}
+		probeContext = presetInspectionContext(config, preset, sample)
+	}
+	probeContext.RequestContext = ctx
+	got, err := CompileChatAdaptation(NewAdaptationProfile(config, nil, nil, nil), sample, probeContext, false)
 	if err != nil {
 		report.HistoryProbeFailure = AdaptationErrorStage(err)
+		report.ScriptDiagnostics = PresetEditorScriptFailure(err)
 		return
-	}
-	if response := got.Trace.ScriptResponse; response != nil && response.tavern != nil {
-		response.tavern.Close()
 	}
 	report.HistoryProbe = got.Trace.History
 	report.HistoryProbeFailure = got.Trace.CancelledAt
+	response := got.Trace.ScriptResponse
+	if !got.Cancelled {
+		report.RequestProbe = response.requestEffect()
+	}
+	if response == nil {
+		return
+	}
+	var requestIssues []presetTavernDiagnostic
+	if response.tavern != nil {
+		defer response.tavern.Close()
+		requestIssues = response.tavern.diagnostics
+		response.tavern.diagnostics = nil
+		response.tavern.replyListenerRan = false
+	}
+	spreset := response.settings != nil && response.settings.OutputPreprocessing.Enabled
+	if got.Cancelled || (!spreset && response.tavern == nil) {
+		return
+	}
+	// Only exercise text hooks on the same isolated realm, not tool selection,
+	// provider transport, client validation, or the configured recovery policy.
+	const reply = "Sample reply: A and B."
+	output, err := response.processText(reply, time.Now().Add(time.Second))
+	// Prioritize a terminal error, then caught reply issues. A noisy import
+	// must not exhaust the diagnostics budget before the reply is exercised.
+	report.ScriptDiagnostics = PresetEditorScriptFailure(err)
+	if response.tavern != nil {
+		for _, issues := range [][]presetTavernDiagnostic{response.tavern.diagnostics, requestIssues} {
+			for _, issue := range issues {
+				if len(report.ScriptDiagnostics) == 16 {
+					break
+				}
+				if !slices.Contains(report.ScriptDiagnostics, issue) {
+					report.ScriptDiagnostics = append(report.ScriptDiagnostics, issue)
+				}
+			}
+		}
+	}
+	switch {
+	case err != nil:
+		report.ReplyProbe = "failed"
+	case strings.TrimSpace(output) == "":
+		report.ReplyProbe = "empty"
+	case !spreset && !response.tavern.replyListenerRan:
+		report.ReplyProbe = "no_listener"
+	case response.tavern != nil && len(response.tavern.diagnostics) > 0:
+		report.ReplyProbe = "limited"
+	case output != reply:
+		report.ReplyProbe = "changed"
+	default:
+		report.ReplyProbe = "unchanged"
+	}
 }
 
 type AdaptationScenario struct {
@@ -282,6 +409,66 @@ func BuildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *d
 	return clonePresetCapabilityReport(report)
 }
 
+// ValidatePresetChange runs only outside write transactions. It never changes
+// a saved configuration or uses a capability report supplied by the caller.
+func ValidatePresetChange(ctx context.Context, config, previous *dto.SillyTavernPresetConfig) error {
+	if config == nil || config.ScriptRuntime == "" {
+		return nil
+	}
+	if previous != nil {
+		// The channel form fills omitted defaults on unrelated edits.
+		normalized := func(c dto.SillyTavernPresetConfig) dto.SillyTavernPresetConfig {
+			if c.ParameterPolicy == "" {
+				c.ParameterPolicy = "preset"
+			}
+			if c.PostProcessing == "" {
+				c.PostProcessing = "none"
+			}
+			if c.ContextMode == "" {
+				c.ContextMode = "compatibility"
+			}
+			if c.ReferenceSource == "" {
+				c.ReferenceSource = "newapi"
+			}
+			return c
+		}
+		if samePresetValue(normalized(*config), normalized(*previous)) {
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	report, err := BuildPresetCapabilityReport(config, nil)
+	if err != nil {
+		if len(PresetEditorScriptFailure(err)) > 0 {
+			return common.NewMessage("Preset check did not finish successfully.")
+		}
+		return err
+	}
+	if report.ReplySourceIssue != "" {
+		return report.validateConfiguredSources(config)
+	}
+	report.CheckHistoryContext(ctx, config)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	switch report.SampleResult {
+	case "ready", "warning":
+		return nil
+	case "blocked":
+		if report.HistoryProbeFailure != "" {
+			return common.NewMessage("Multi-turn check failed")
+		}
+		if report.ReplyProbe == "empty" {
+			return common.NewMessage("The script returned an empty sample reply.")
+		}
+		return common.NewMessage("The reply script failed on the sample.")
+	default:
+		return common.NewMessage("Preset check incomplete. Retry before saving.")
+	}
+}
+
 // ValidatePresetReplySources runs the existing bounded, cached discovery before
 // a management write. It must not be called while holding a database write lock.
 // Runtime compilation still validates request-dependent tools independently.
@@ -347,7 +534,9 @@ func buildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *d
 	}
 	// Discover the candidate's actual sources without validating old approvals.
 	// Live compilation still checks the pinned fingerprint and delivery contract.
-	compiled, trace, err := CompileSillyTavernPreset(config, probe, SillyTavernContext{discoverSources: true})
+	probeContext := presetInspectionContext(config, preset, probe)
+	probeContext.discoverSources = true
+	compiled, trace, err := CompileSillyTavernPreset(config, probe, probeContext)
 	if err != nil {
 		return nil, err
 	}
@@ -355,6 +544,7 @@ func buildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *d
 		trace.ScriptResponse.tavern.Close()
 	}
 	report := &PresetCapabilityReport{
+		SampleContext:    trace.Mode == "exact",
 		Name:             preset.Name,
 		Mode:             trace.Mode,
 		Model:            probe.Model,
@@ -389,6 +579,10 @@ func buildPresetCapabilityReport(config *dto.SillyTavernPresetConfig, request *d
 	}
 	if trace.ScriptResponse != nil {
 		response := trace.ScriptResponse
+		report.RequestProbe = response.requestEffect()
+		if response.tavern != nil {
+			report.ScriptDiagnostics = slices.Clone(response.tavern.diagnostics)
+		}
 		for name := range response.historyTools {
 			report.HistoryTools = append(report.HistoryTools, name)
 		}

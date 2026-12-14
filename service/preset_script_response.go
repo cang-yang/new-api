@@ -27,7 +27,7 @@ func (p *PresetScriptResponse) restoreTools(body []byte, stream bool, deadline t
 	if p.protocol != nil && p.protocol.audit.Activated {
 		return p.protocol.restoreTerminal(p, body, stream, deadline)
 	}
-	if p.tavern != nil || p.settings == nil {
+	if p.settings == nil {
 		return body, nil
 	}
 	settings := p.settings.OutputPreprocessing
@@ -89,6 +89,13 @@ func (p *PresetScriptResponse) formatOwnedCalls(calls []*presetToolTextCall, str
 }
 
 func (p *PresetScriptResponse) processText(text string, deadline time.Time) (string, error) {
+	if p.settings != nil && p.settings.OutputPreprocessing.Enabled {
+		var err error
+		text, err = p.processSPresetText(text, deadline)
+		if err != nil {
+			return "", err
+		}
+	}
 	if p.tavern != nil {
 		var output string
 		if !deadline.IsZero() && time.Now().After(deadline) {
@@ -102,10 +109,11 @@ func (p *PresetScriptResponse) processText(text string, deadline time.Time) (str
 		}
 		return output, err
 	}
+	return text, nil
+}
+
+func (p *PresetScriptResponse) processSPresetText(text string, deadline time.Time) (string, error) {
 	settings := p.settings.OutputPreprocessing
-	if !settings.Enabled {
-		return text, nil
-	}
 	var result struct {
 		Output *string `json:"output"`
 		Hold   string  `json:"hold"`

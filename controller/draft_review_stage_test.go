@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
@@ -29,10 +30,14 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	service.InitHttpClient()
 	db := setupModelListControllerTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.Token{}, &model.Log{}, &model.UserSubscription{}))
-	require.NoError(t, db.AutoMigrate(&model.BodyAudit{}, &model.AuditTrace{}, &model.AuditAttempt{}, &model.AuditConfigSnapshot{}, &model.AuditBlob{}, &model.AuditWireSend{}))
-	audit, limit := constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB
-	constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB = true, 1
-	t.Cleanup(func() { constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB = audit, limit })
+	require.NoError(t, db.AutoMigrate(&model.BodyAudit{}, &model.AuditTrace{}, &model.AuditAttempt{}, &model.AuditConfigSnapshot{}, &model.AuditBlob{}, &model.AuditWireSend{}, &model.AuditReplayGrant{}))
+	// This router bypasses startup. A zero retention window lets the first
+	// cleanup delete this very trace when the draft crosses a second boundary.
+	audit, limit, days := constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB, constant.BodyAuditRetentionDays
+	constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB, constant.BodyAuditRetentionDays = true, 1, 7
+	t.Cleanup(func() {
+		constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB, constant.BodyAuditRetentionDays = audit, limit, days
+	})
 	cache, logs, prices := common.MemoryCacheEnabled, common.LogConsumeEnabled, ratio_setting.ModelPrice2JSONString()
 	common.MemoryCacheEnabled, common.LogConsumeEnabled = false, true
 	t.Cleanup(func() {
@@ -91,7 +96,16 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 		defer up.Close()
 		ch := &model.Channel{Name: name, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI, Key: "test", BaseURL: &up.URL, Models: "gpt-4o-mini", Group: "default"}
 		if i == 0 {
-			ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "A-only", Stage: "receive", Action: "replace", Pattern: "^source-", Replacement: ""}}}})
+			ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{
+				{ID: "A-only", Stage: "receive", Action: "replace", Pattern: "^source-", Replacement: ""},
+				{ID: "A-private-id", Stage: "send", Action: "replace", Pattern: "write", Replacement: "$0"},
+				{ID: "A-stop", Stage: "send", Action: "extract", Pattern: `^(?!stop-A).+`, Replacement: "$0", MissingMatch: "error"},
+			}}})
+		} else {
+			ch.SetOtherSettings(dto.ChannelOtherSettings{ResponseTextFilter: &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{
+				{ID: "B-private-id", Stage: "send", Action: "replace", Pattern: "never-matched-by-client", Replacement: "$0"},
+				{ID: "B-stop", Stage: "send", Action: "extract", Pattern: `^(?!stop-B).+`, Replacement: "$0", MissingMatch: "error"},
+			}}})
 		}
 		require.NoError(t, db.Create(ch).Error)
 		require.NoError(t, ch.AddAbilities(db))
@@ -153,6 +167,25 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.Len(t, attempts, 3)
 	require.Equal(t, refs[0].ID, attempts[0].ChannelId)
 	require.Equal(t, refs[1].ID, attempts[2].ChannelId)
+	snapshots, err := model.GetAuditConfigSnapshots([]int64{attempts[0].ConfigSnapshotId, attempts[1].ConfigSnapshotId, attempts[2].ConfigSnapshotId})
+	require.NoError(t, err)
+	for i, status := range []string{"matched", "no_match", "no_match"} {
+		raw := snapshots[attempts[i].ConfigSnapshotId].CanonicalJson
+		step := gjson.GetBytes(raw, `sillytavern_preset.diagnostics.stages.#(stage=="precompile").details.rules.0`)
+		require.Equal(t, status, step.Get("status").Str)
+		require.Equal(t, []int64{2, 1, 1}[i], step.Get("order").Int())
+		require.Equal(t, int64(1), step.Get("checked").Int())
+		received := gjson.GetBytes(raw, `sillytavern_preset.diagnostics.stages.#(stage=="regex").details.rules.0`)
+		if i == 0 {
+			require.Equal(t, "changed", received.Get("status").Str)
+			require.Equal(t, int64(1), received.Get("order").Int())
+			require.Equal(t, int64(1), received.Get("matches").Int())
+		} else {
+			require.False(t, received.Exists())
+		}
+		require.NotContains(t, string(raw), "-private-id")
+		require.NotContains(t, string(raw), "never-matched-by-client")
+	}
 	// The rejected HTTP 200 still has wire evidence, but is not an accepted manuscript.
 	for i, want := range []string{"draft", "", "review"} {
 		child, err := model.GetBodyAuditByRequestId(fmt.Sprintf("%s-%d", trace.RequestId, i+1))
@@ -172,6 +205,13 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.Len(t, rows, 1)
 	require.Equal(t, parent.Id, rows[0].ChannelId)
 	require.Contains(t, rows[0].Other, "busy")
+	decision := gjson.Get(rows[0].Other, "admin_info.draft_review.decision")
+	require.Equal(t, "changed", decision.Get("preparation.draft.0.status").String())
+	require.EqualValues(t, 1, decision.Get("preparation.draft.0.matches").Int())
+	require.Equal(t, "all", decision.Get("preparation.mode").String())
+	require.True(t, decision.Get("matches.0").Bool())
+	require.NotContains(t, decision.Raw, "review-only")
+	require.NotContains(t, decision.Raw, "source-")
 	var metadata struct {
 		Admin struct {
 			Workflow struct {
@@ -314,6 +354,75 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 		}
 	}
 	failReview.Store(false)
+	for _, tc := range []struct {
+		input, outcome string
+		calls, order   int
+	}{
+		{"stop-B", "fallback", 1, 2},
+		{"stop-A", "failed", 0, 3},
+	} {
+		previousA, previousB := counts[0].Load(), counts[1].Load()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"`+tc.input+`"}]}`))
+		if tc.calls == 1 {
+			require.Equal(t, 200, rec.Code)
+			require.Contains(t, rec.Body.String(), `"content":"draft"`)
+		} else {
+			require.GreaterOrEqual(t, rec.Code, 400)
+		}
+		require.Equal(t, previousA+int32(tc.calls), counts[0].Load())
+		require.Equal(t, previousB, counts[1].Load())
+		id := rec.Header().Get("X-Test-Trace")
+		var records []model.Log
+		require.NoError(t, db.Where("request_id = ?", id).Find(&records).Error)
+		require.Len(t, records, 1)
+		wf := gjson.Get(records[0].Other, "admin_info.draft_review")
+		require.Equal(t, tc.outcome, wf.Get("outcome").Str)
+		require.Equal(t, int64(tc.calls), wf.Get("dispatches").Int())
+		locals := wf.Get("attempts").Array()
+		require.Len(t, locals, tc.calls+1)
+		stopped := locals[tc.calls]
+		require.False(t, stopped.Get("upstream_status").Exists())
+		require.False(t, stopped.Get("audit_id").Exists())
+		bundle, err := model.GetAuditTraceByRequestId(id)
+		require.NoError(t, err)
+		wireAttempts, err := model.ListAuditAttempts(bundle.Id)
+		require.NoError(t, err)
+		require.Len(t, wireAttempts, tc.calls)
+		require.Equal(t, "precompile", stopped.Get("preparation_failure.stage").Str)
+		require.Equal(t, int64(tc.order), stopped.Get(`preparation_failure.send_rules.rules.#(status=="required").order`).Int())
+		require.NotContains(t, wf.Raw, tc.input)
+		require.NotContains(t, wf.Raw, "-private-id")
+		mine, _, err := model.GetUserLogs(u.Id, model.LogFilter{RequestId: id}, 0, 10)
+		require.NoError(t, err)
+		require.Len(t, mine, 1)
+		require.NotContains(t, mine[0].Other, "preparation_failure")
+	}
+	t.Run("B receive rules rejected before transport", func(t *testing.T) {
+		var review model.Channel
+		require.NoError(t, db.First(&review, refs[1].ID).Error)
+		originalSettings := review.OtherSettings
+		t.Cleanup(func() { require.NoError(t, db.Model(&review).Update("settings", originalSettings).Error) })
+		settings := review.GetOtherSettings()
+		settings.SillyTavernPreset = &dto.SillyTavernPresetConfig{EnableEmbeddedRegex: true, RegexFailurePolicy: "error", Preset: []byte(`{"prompts":[{"identifier":"main","content":"test"}],"prompt_order":[{"order":[{"identifier":"main","enabled":true}]}],"extensions":{"regex_scripts":[{"id":"macro-private-id","placement":[2],"findRegex":"x","replaceString":"{{user}}"}]}}`)}
+		review.SetOtherSettings(settings)
+		require.NoError(t, db.Model(&review).Update("settings", review.OtherSettings).Error)
+		beforeA, beforeB := counts[0].Load(), counts[1].Load()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write"}]}`))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Contains(t, rec.Body.String(), `"content":"draft"`)
+		require.Equal(t, beforeA+1, counts[0].Load())
+		require.Equal(t, beforeB, counts[1].Load())
+		var row model.Log
+		require.NoError(t, db.Where("request_id = ?", rec.Header().Get("X-Test-Trace")).First(&row).Error)
+		b := gjson.Get(row.Other, "admin_info.draft_review.attempts.1")
+		require.False(t, b.Get("audit_id").Exists())
+		require.False(t, b.Get("upstream_status").Exists())
+		require.Equal(t, "regex", b.Get("preparation_failure.stage").Str)
+		require.Equal(t, "unsupported", b.Get("preparation_failure.receive_rules.rules.0.status").Str)
+		require.NotContains(t, b.Raw, "-private-id")
+	})
 	// Recheck the public alias on B: a concurrent revocation must not
 	// dispatch the review or leak the draft via the soft-failure fallback.
 	revokeAfterDraft.Store(true)
@@ -445,6 +554,11 @@ func TestDraftReviewPreviewUsesIdenticalTransformedMaterialForConditionsAndRevie
 		require.Equal(t, tc.sent, got.Data.Material)
 		require.Equal(t, "审：正文", got.Data.Candidate)
 		require.Equal(t, 4, got.Data.Result.Decision.Characters)
+		trace := gjson.GetBytes(rec.Body.Bytes(), "data.result.decision.preparation")
+		require.Equal(t, "changed", trace.Get("draft.0.status").String())
+		require.Equal(t, "changed", trace.Get("material.0.status").String())
+		require.EqualValues(t, 1, trace.Get("material.0.matches").Int())
+		require.Equal(t, tc.sent != "", gjson.GetBytes(rec.Body.Bytes(), "data.result.decision.matches.0").Bool())
 	}
 }
 

@@ -54,19 +54,52 @@ type Result struct {
 	Attempts []Attempt `json:"attempts"`
 }
 
-func applyReviewRules(text string, rules []textregex.Rule, d *Decision, deadline time.Time) (string, error) {
+func pendingRules(rules []textregex.Rule) []RuleStep {
+	steps := make([]RuleStep, len(rules))
 	for i, rule := range rules {
+		steps[i] = RuleStep{Order: i + 1, Status: "not_run"}
+		if rule.Pattern == nil {
+			steps[i].Status = "disabled"
+		}
+	}
+	return steps
+}
+
+func applyReviewRules(text string, rules []textregex.Rule, steps []RuleStep, d *Decision, deadline time.Time) (string, error) {
+	for i, rule := range rules {
+		step := &steps[i]
+		if step.Status == "disabled" {
+			continue
+		}
 		if time.Now().After(deadline) {
+			step.Status = "failed"
 			return "", errors.New("review regex execution limit exceeded")
 		}
-		next, err := rule.Replace(text, TextLimit)
+		next, err := rule.ReplaceCounting(text, TextLimit, &step.Matches)
 		if err != nil {
+			step.Status = "failed"
+			if errors.Is(err, textregex.ErrRequiredMatch) {
+				step.Status = "required"
+			}
 			return "", fmt.Errorf("review rule %d: %w", i+1, err)
 		}
-		d.Changes = append(d.Changes, next != text)
+		changed := next != text
+		switch {
+		case changed:
+			step.Status = "changed"
+		case step.Matches > 0:
+			step.Status = "matched"
+		default:
+			step.Status = "no_match"
+		}
+		d.Changes = append(d.Changes, changed)
 		text = next
 	}
-	if len(text) > TextLimit || !utf8.ValidString(text) || strings.TrimSpace(text) == "" {
+	if len(text) > TextLimit || !utf8.ValidString(text) {
+		return "", errors.New("empty or oversized review input")
+	}
+	if strings.TrimSpace(text) == "" {
+		d.Preparation.Empty = true
 		return "", errors.New("empty or oversized review input")
 	}
 	return text, nil
@@ -101,15 +134,23 @@ func (p *Plan) prepareSource(source string, deadline time.Time) (Decision, error
 	if len(source) > TextLimit || !utf8.ValidString(source) || strings.TrimSpace(source) == "" {
 		return Decision{Reason: "review_source_unavailable"}, errors.New("could not read the original draft")
 	}
-	d := Decision{}
-	source, err := applyReviewRules(source, p.draftRules, &d, deadline)
+	trace := &Preparation{Draft: pendingRules(p.draftRules), Material: pendingRules(p.materialRules), Mode: "always", Conditions: len(p.conditions)}
+	if p.any {
+		trace.Mode = "any"
+	} else if len(p.conditions) > 0 {
+		trace.Mode = "all"
+	}
+	d := Decision{Preparation: trace}
+	source, err := applyReviewRules(source, p.draftRules, trace.Draft, &d, deadline)
 	if err != nil {
+		trace.StoppedAt = "draft"
 		d.Reason = "review_regex_failed"
 		return d, err
 	}
 	selection := p.selectPassage(source)
 	d.Start, d.End, d.Source = selection.Start, selection.End, source
 	if selection.Reason != "" {
+		trace.StoppedAt = "capture"
 		d.Reason = selection.Reason
 		if selection.Reason == "review_regex_failed" {
 			return d, errors.New("review capture failed")
@@ -117,12 +158,17 @@ func (p *Plan) prepareSource(source string, deadline time.Time) (Decision, error
 		return d, nil
 	}
 	material := strings.Replace(p.template, "{{draft}}", source[d.Start:d.End], 1)
-	material, err = applyReviewRules(material, p.materialRules, &d, deadline)
+	material, err = applyReviewRules(material, p.materialRules, trace.Material, &d, deadline)
 	if err != nil {
+		trace.StoppedAt = "material"
 		d.Reason = "review_regex_failed"
 		return d, err
 	}
 	decision, err := p.evaluateCandidate(material)
+	decision.Preparation = trace
+	if err != nil {
+		trace.StoppedAt = "conditions"
+	}
 	decision.Start, decision.End = d.Start, d.End
 	decision.Source, decision.Candidate, decision.Changes = source, material, d.Changes
 	return decision, err
@@ -158,6 +204,7 @@ func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 			target = Decision{End: len(a.Text)}
 		}
 		if target.Reason != "" {
+			d.Preparation.StoppedAt = "target"
 			d.Review, d.Reason = false, "review_source_unavailable"
 			if p.strict {
 				return result, errors.New("could not locate the replacement in the client draft")
@@ -165,6 +212,9 @@ func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 			result.Outcome, result.Text = "skipped", a.Text
 			return result, nil
 		}
+	}
+	if p.partial {
+		d.MergeTarget = &MergeRange{Start: target.Start, End: target.End}
 	}
 	b, f := p.runStage(ctx, Review, d.Candidate, p.b, send, &result)
 	if f != nil {
@@ -181,6 +231,7 @@ func (p *Plan) Run(ctx context.Context, send Dispatch) (Result, error) {
 	result.Text = b.Text
 	if p.partial {
 		if len(a.Text)-(target.End-target.Start)+len(b.Text) > TextLimit {
+			d.MergeError = "merge_limit"
 			if p.strict {
 				return result, errors.New("merged draft exceeds limit")
 			}

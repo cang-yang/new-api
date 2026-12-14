@@ -38,6 +38,7 @@ type ConfirmDialogProps = {
   desc: React.JSX.Element | string
   cancelBtnText?: string
   confirmText?: React.ReactNode
+  secondaryAction?: React.ReactNode
   destructive?: boolean
   handleConfirm: () => void
   isLoading?: boolean
@@ -54,6 +55,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
     children,
     className,
     confirmText,
+    secondaryAction,
     cancelBtnText,
     destructive,
     isLoading,
@@ -76,6 +78,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
           <AlertDialogCancel disabled={isLoading}>
             {cancelBtnText ?? t('Cancel')}
           </AlertDialogCancel>
+          {secondaryAction}
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={handleConfirm}

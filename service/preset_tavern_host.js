@@ -5,7 +5,7 @@ let checkMetadata;
 const report = globalThis.__tavernDiagnostic;
 delete globalThis.__tavernDiagnostic;
 let phase = 'import', pendingWork = 0;
-const context = () => report(phase, currentScript, 'script-failed');
+const context = (hostEvent = false) => report(phase, currentScript, 'script-failed', hostEvent ? 'host-listener' : '');
 const listeners = new Map(), scriptData = new Map(), messageData = new Map();
 const copy = value => JSON.parse(JSON.stringify(value));
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -50,7 +50,8 @@ function remove(event, listener, owner = currentScript) {
   listeners.set(event, (listeners.get(event) || []).filter(item => item.fn !== listener || item.owner !== owner));
 }
 let eventActive = false;
-async function emit(event, ...args) {
+const emit = (event, ...args) => dispatch(false, event, ...args);
+async function dispatch(hostEvent, event, ...args) {
   // A gateway realm has no per-iframe async context. Reject overlapping and
   // nested dispatch rather than attributing a resumed callback to another script.
   if (eventActive) return reject('concurrent-or-nested-events');
@@ -63,7 +64,7 @@ async function emit(event, ...args) {
       const previousPhase = phase;
       currentScript = item.owner;
       phase = Object.values(events).includes(event) ? event : 'custom-event';
-      context();
+      context(hostEvent);
       try {
         await item.fn(...args);
         if (pendingWork) reject('unawaited-async-work');
@@ -141,45 +142,51 @@ async function setChatMessages(changes, options = {}) {
   }
   for (const [index,value] of data) messageData.set(index,value);
 }
-function variableTable(options = {type:'chat'}) {
+function variableTable(options = {type:'chat'}, reading = false) {
   if (!object(options)) throw new TypeError('Invalid variable options');
   const type = options.type ?? 'chat';
+  if (type === 'preset') return [input, 'presetVariables'];
   if (type === 'chat' || type === 'global') return [input, type === 'chat' ? 'variables' : 'globalVariables'];
   if (type === 'script') {
-    const id = options.script_id || currentScript;
+    const id = currentScript;
     if (!scriptData.has(id)) throw new RangeError('Unknown script');
     return [scriptData, id];
   }
   if (type === 'message') {
-    const id = indexOf(options.message_id ?? 'latest');
+    const latest = options.message_id === undefined || options.message_id === 'latest';
+    let id = indexOf(latest ? -1 : options.message_id);
     if (!messages[id]) throw new RangeError('Message missing');
+    if (reading && latest) {
+      while (id >= 0 && messages[id].role === 'system') id--;
+    }
     return [messageData, id];
   }
   return reject('variable-scope:' + type);
 }
 function getVariables(options) {
-  const [table,key] = variableTable(options);
+  const [table,key] = variableTable(options, true);
   return copy((table instanceof Map ? table.get(key) : table[key]) || {});
 }
 function replaceVariables(value, options) {
-  if (!object(value)) throw new TypeError('Variables must be an object');
   const [table,key] = variableTable(options);
-  if (table instanceof Map) table.set(key, copy(value)); else table[key] = copy(value);
+  storeVariables(table,key,value);
+}
+function storeVariables(table, key, value) {
+  if (!object(value)) throw new TypeError('Variables must be an object');
+  const saved = copy(value);
+  if (table instanceof Map) table.set(key, saved); else table[key] = saved;
+  return copy(saved);
 }
 function updateVariablesWith(updater, options) {
-  // Resolve a relative script/message scope before yielding to an async updater.
-  const resolved = {...(options || {type:'chat'})};
-  if (resolved.type === 'script' && !resolved.script_id) resolved.script_id = currentScript;
-  if (resolved.type === 'message') resolved.message_id = indexOf(resolved.message_id ?? 'latest');
-  const result = updater(getVariables(resolved));
+  // Pin the destination before yielding; never resolve a negative index twice.
+  const [table,key] = variableTable(options);
+  const result = updater(getVariables(options));
   if (result && typeof result.then === 'function') {
     pendingWork++;
-    return Promise.resolve(result).then(value => {
-      replaceVariables(value, resolved); return getVariables(resolved);
-    }).finally(() => {pendingWork--;});
+    return Promise.resolve(result).then(value => storeVariables(table,key,value))
+      .finally(() => {pendingWork--;});
   }
-  replaceVariables(result, resolved);
-  return getVariables(resolved);
+  return storeVariables(table,key,result);
 }
 function mergeVariables(target, source, defaults = false) {
   if (!object(source)) throw new TypeError('Variables must be an object');
@@ -187,7 +194,7 @@ function mergeVariables(target, source, defaults = false) {
     for (const key of Object.keys(from)) {
       const value = from[key], present = Object.hasOwn(into, key);
       const previous = present ? into[key] : undefined;
-      if ((object(value) && object(previous)) || (Array.isArray(value) && Array.isArray(previous))) {
+      if (object(value) && object(previous)) {
         merge(previous, value);
       } else if (!defaults || !present) {
         Object.defineProperty(into, key, {value:copy(value),enumerable:true,writable:true,configurable:true});
@@ -198,14 +205,119 @@ function mergeVariables(target, source, defaults = false) {
   return merge(target, source);
 }
 function getAllVariables() {
-  const merged = mergeVariables({}, input.globalVariables || {});
-  mergeVariables(merged, getVariables({type:'script'}));
-  mergeVariables(merged, input.variables || {});
-  for (let index = 0; index < messages.length; index++)
-    mergeVariables(merged, messageData.get(index) || {});
-  return merged;
+  // This is a script scope, not a rendered message iframe.
+  return copy({...input.globalVariables, ...getVariables({type:'script'}), ...input.variables});
+}
+function deleteVariable(path, options) {
+  if (typeof path !== 'string' || path.length > 4096) return reject('variable-path');
+  const variables = updateVariablesWith(root => {
+    const keys = [];
+    if (Object.hasOwn(root,path)) keys.push(path);
+    else {
+      // Common dotted, numeric and quoted bracket paths. Reject incomplete
+      // paths rather than deleting a matching prefix.
+      const token = /(?:^|\.)([^.[\]]+)|\[(?:(\d+)|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')\]/gy;
+      let offset = 0;
+      while (offset < path.length) {
+        const part = token.exec(path);
+        if (!part || keys.length >= 128) return reject('variable-path');
+        keys.push(part[1] ?? part[2] ?? (part[3] ?? part[4]).replace(/\\(.)/g,'$1'));
+        offset = token.lastIndex;
+      }
+    }
+    if (!keys.length) return reject('variable-path');
+    let parent = root;
+    for (const key of keys.slice(0,-1)) {
+      if ((!object(parent) && !Array.isArray(parent)) || !Object.hasOwn(parent,key)) return root;
+      parent = parent[key];
+    }
+    const leaf = keys.at(-1);
+    if ((object(parent) || Array.isArray(parent)) && Object.hasOwn(parent,leaf)) delete parent[leaf];
+    return root;
+  }, options);
+  // Like unset, a path that was already absent is also a successful removal.
+  return {variables,delete_occurred:true};
+}
+// Return snapshots, never references to settings, other channels or the host.
+function getScriptTrees(options) {
+  if (options?.type !== 'preset') return reject('script-scope');
+  return copy(input.dataHost.settings.extensions?.tavern_helper?.scripts ?? []);
+}
+// getPreset exposes Tavern Helper's view. getContext().chatCompletionSettings
+// must keep the original file format for scripts reading the raw settings.
+function presetRegexView(rule) {
+  const placement = Array.isArray(rule.placement) ? rule.placement : [];
+  const overrides = input.regexOverrides ?? {};
+  const overridden = typeof rule.id === 'string' && Object.hasOwn(overrides,rule.id);
+  return {
+    id:rule.id, script_name:rule.scriptName, enabled:overridden ? overrides[rule.id] : !rule.disabled,
+    find_regex:rule.findRegex, replace_string:rule.replaceString,
+    trim_strings:rule.trimStrings ?? [],
+    source:{
+      user_input:placement.includes(1), ai_output:placement.includes(2),
+      slash_command:placement.includes(3), world_info:placement.includes(5),
+      reasoning:placement.includes(6),
+    },
+    destination:{display:rule.markdownOnly,prompt:rule.promptOnly},
+    run_on_edit:rule.runOnEdit,
+    min_depth:typeof rule.minDepth === 'number' ? rule.minDepth : null,
+    max_depth:typeof rule.maxDepth === 'number' ? rule.maxDepth : null,
+  };
+}
+function getPreset(name) {
+  if (name !== 'in_use') return reject('preset-scope');
+  const source = input.dataHost.settings;
+  const orders = source.prompt_order;
+  const order = (orders.find(o => o.character_id === 100001) ?? orders[0]).order;
+  const prompts = [], prompts_unused = [];
+  const pool = new Map(source.prompts.map(p => [p.identifier, p]));
+  function entry(p, enabled) {
+    const result = {id:p.identifier, name:p.name ?? p.identifier, role:p.role || 'system', enabled};
+    if (!p.marker) result.content = p.content ?? '';
+    if (!p.system_prompt || p.marker) {
+      result.position = p.injection_position === 1
+        ? {type:'in_chat',depth:p.injection_depth ?? 4,order:p.injection_order ?? 100}
+        : {type:'relative'};
+    }
+    if (p.extra) result.extra = p.extra;
+    return result;
+  }
+  for (const item of order) {
+    if (pool.has(item.identifier)) prompts.push(entry(pool.get(item.identifier), !!item.enabled));
+    pool.delete(item.identifier);
+  }
+  // An unused prompt's own preference is independent of active prompt order.
+  const overrides = input.entryOverrides ?? {};
+  for (const p of pool.values()) {
+    const enabled = Object.hasOwn(overrides,p.identifier) ? overrides[p.identifier] : (p.enabled ?? true);
+    prompts_unused.push(entry(p,enabled));
+  }
+  const settings = {
+    max_context:source.openai_max_context, max_completion_tokens:source.openai_max_tokens,
+    reply_count:source.n, should_stream:!!source.stream_openai,
+    request_thoughts:!!source.show_thoughts, enable_function_calling:!!source.function_calling,
+    wrap_user_messages_in_quotes:!!source.wrap_in_quotes,
+    character_name_prefix:({'-1':'none',0:'default',1:'completion',2:'content'})[Number(source.names_behavior)],
+    allow_sending_images:source.image_inlining ? (source.inline_image_quality ?? 'auto') : 'disabled',
+    allow_sending_videos:!!source.video_inlining,
+  };
+  // Prefer the imported preset over any stale runtime aliases in the file.
+  const aliases = {
+    temperature:'temp_openai', frequency_penalty:'freq_pen_openai', presence_penalty:'pres_pen_openai',
+    repetition_penalty:'repetition_penalty_openai', top_p:'top_p_openai', top_k:'top_k_openai',
+    top_a:'top_a_openai', min_p:'min_p_openai',
+  };
+  for (const [key, alias] of Object.entries(aliases)) settings[key] = source[key] ?? source[alias];
+  for (const key of ['seed','squash_system_messages','reasoning_effort','request_images','enable_web_search'])
+    settings[key] = source[key];
+  const extensions = copy(source.extensions ?? {});
+  extensions.regex_scripts = Array.isArray(extensions.regex_scripts)
+    ? extensions.regex_scripts.filter(object).map(presetRegexView) : [];
+  if (extensions.tavern_helper) extensions.tavern_helper.variables = copy(input.presetVariables);
+  return {settings,prompts:copy(prompts),prompts_unused:copy(prompts_unused),extensions};
 }
 const api = {
+  getPreset, getScriptTrees,
   tavern_events,
   eventOn: (event,fn) => subscribe(event,fn),
   eventOnce: (event,fn) => subscribe(event,fn,'once'),
@@ -219,7 +331,7 @@ const api = {
   getVariables, replaceVariables, updateVariablesWith,
   insertOrAssignVariables: (value,options) => updateVariablesWith(v=>mergeVariables(v,value), options),
   insertVariables: (value,options) => updateVariablesWith(v=>mergeVariables(v,value,true), options),
-  getAllVariables,
+  getAllVariables, deleteVariable,
   $: value => { if (typeof value !== 'function') return reject('jquery-dom'); ready.push({fn:value,owner:currentScript}); },
 };
 Object.assign(globalThis, api);
@@ -231,6 +343,8 @@ for (const name of ['fetch', 'XMLHttpRequest', 'WebSocket'])
 globalThis.console = Object.freeze({log(){},warn(){},error(){},info(){},debug(){}});
 export async function start(serialized) {
   input = JSON.parse(serialized);
+  const presetVariables = input.dataHost.settings.extensions?.tavern_helper?.variables;
+  input.presetVariables = object(presetVariables) ? copy(presetVariables) : {};
   request = input.request;
   messages = (input.floors ?? []).map(index=>request.messages[index]);
   const history = presetHistoryView({messages}, input.dataHost);
@@ -258,12 +372,12 @@ export async function start(serialized) {
       if (eventActive || pendingWork) return reject('unawaited-async-work');
     }
   }
-  await emit(events.GENERATION_STARTED, 'normal', {}, false);
-  await emit(events.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
+  await dispatch(true, events.GENERATION_STARTED, 'normal', {}, false);
+  await dispatch(true, events.GENERATION_AFTER_COMMANDS, 'normal', {}, false);
   const prompt = {chat:request.messages,dryRun:false};
-  await emit(events.CHAT_COMPLETION_PROMPT_READY, prompt);
+  await dispatch(true, events.CHAT_COMPLETION_PROMPT_READY, prompt);
   request.messages = prompt.chat;
-  await emit(events.CHAT_COMPLETION_SETTINGS_READY, request);
+  await dispatch(true, events.CHAT_COMPLETION_SETTINGS_READY, request);
   checkMetadata();
   return JSON.stringify({request,diagnostics});
 }
@@ -272,8 +386,8 @@ export async function finish(serialized) {
   messages.push({role:'assistant',content:text});
   const id = messages.length - 1;
   visible?.push({mes:text, name:input.char, is_user:false,is_system:false,extra:{}});
-  await emit(events.MESSAGE_RECEIVED, id, 'normal');
-  await emit(events.GENERATION_ENDED, id);
+  await dispatch(true, events.MESSAGE_RECEIVED, id, 'normal');
+  await dispatch(true, events.GENERATION_ENDED, id);
   if (!messages[id] || typeof messages[id].content !== 'string')
     throw new TypeError('Final response must be text');
   checkMetadata();

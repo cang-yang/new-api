@@ -19,7 +19,10 @@ For commercial licensing, please contact support@quantumnous.com
 import { useTranslation } from 'react-i18next'
 
 import { HistoryCheck } from '@/components/history-check'
+import { RequestScriptEffect } from '@/components/request-script-effect'
+import { RuleCheck } from '@/components/rule-check'
 import { StatusBadge, type StatusVariant } from '@/components/status-badge'
+import { Button } from '@/components/ui/button'
 
 import { ReadingViewport, TextBlock } from './reader'
 
@@ -110,6 +113,27 @@ const stageSummaryKeys: Record<string, Record<string, string>> = {
 }
 
 function diagnosticSummary(stage: DiagnosticStage, t: (key: string) => string) {
+  const details = asRecord(stage.details)
+  if (stage.stage === 'output_processing') {
+    if (details?.checkpoint === 'restored_reply') {
+      return t('Reverted to the restored reply before output scripts.')
+    }
+    if (stage.status === 'completed' && details?.changed === true) {
+      return t('Output processing changed the reply.')
+    }
+    if (stage.status === 'completed' && details?.changed === false) {
+      return t('Output processing left the reply unchanged.')
+    }
+  }
+  if (
+    stage.stage === 'response_restore' &&
+    details?.reason === 'upstream_returned_text_instead_of_reply_tool'
+  ) {
+    return t('The upstream returned text instead of a reply tool.')
+  }
+  if (stage.stage === 'regex' && details?.reason === 'structured_no_fields') {
+    return t('No JSON fields selected.')
+  }
   if (Number(asRecord(stage.details)?.identical_deliveries) > 1) {
     return t('Repeated private replies produced one identical result')
   }
@@ -148,9 +172,53 @@ function diagnosticStages(value: unknown): DiagnosticStage[] {
   })
 }
 
-export function AuditDiagnostics(props: { value: unknown }) {
+function receiveStages(value: unknown) {
+  return diagnosticStages(value).filter((s) =>
+    [
+      'response_restore',
+      'output_processing',
+      'regex',
+      'response_validation',
+    ].includes(s.stage)
+  )
+}
+
+export function ReceiveCheckButton(props: {
+  value: unknown
+  active: boolean
+  onClick: () => void
+}) {
   const { t } = useTranslation()
-  const stages = diagnosticStages(props.value)
+  const available = receiveStages(props.value).some((stage) => {
+    const details = asRecord(stage.details)
+    return (
+      stage.status === 'fallback' ||
+      stage.status === 'failed' ||
+      (stage.stage === 'output_processing' &&
+        typeof details?.changed === 'boolean') ||
+      (stage.stage === 'regex' &&
+        (Array.isArray(details?.rules) ||
+          details?.reason === 'structured_no_fields'))
+    )
+  })
+  if (!available) return null
+  return (
+    <Button
+      size='sm'
+      variant={props.active ? 'secondary' : 'ghost'}
+      aria-pressed={props.active}
+      onClick={props.onClick}
+    >
+      {t('Receive-side rules')}
+    </Button>
+  )
+}
+
+export function AuditDiagnostics(props: { value: unknown; receive?: boolean }) {
+  const { t } = useTranslation()
+  const stages = props.receive
+    ? receiveStages(props.value)
+    : diagnosticStages(props.value)
   const schemaVersion = asRecord(props.value)?.schema_version
 
   if (!stages.length) {
@@ -163,6 +231,53 @@ export function AuditDiagnostics(props: { value: unknown }) {
     )
   }
 
+  if (props.receive) {
+    const priority = (step: DiagnosticStage) => {
+      if (step.status === 'failed') return 0
+      if (step.status === 'fallback') return 1
+      if (step.stage === 'regex') return 2
+      return 3
+    }
+    return (
+      <ReadingViewport>
+        <div className='flex min-w-0 flex-col gap-3'>
+          {stages
+            .sort((a, b) => priority(a) - priority(b))
+            .map((stage) => {
+              const details = asRecord(stage.details)
+              if (
+                stage.stage === 'regex' &&
+                ((Array.isArray(details?.rules) && details.rules.length > 0) ||
+                  details?.checkpoint)
+              ) {
+                return (
+                  <RuleCheck key={stage.key} receive value={stage.details} />
+                )
+              }
+              return (
+                <div
+                  key={stage.key}
+                  className='flex min-w-0 flex-wrap items-center gap-2 border-b pb-3 text-sm last:border-0'
+                >
+                  <span className='font-medium'>
+                    {t(stageLabels[stage.stage])}
+                  </span>
+                  <StatusBadge
+                    label={t(stage.status)}
+                    variant={statusVariants[stage.status] ?? 'neutral'}
+                    size='sm'
+                    copyable={false}
+                  />
+                  <p className='text-muted-foreground min-w-0 basis-full text-xs [overflow-wrap:anywhere] sm:flex-1'>
+                    {diagnosticSummary(stage, t)}
+                  </p>
+                </div>
+              )
+            })}
+        </div>
+      </ReadingViewport>
+    )
+  }
   return (
     <ReadingViewport>
       <section data-slot='audit-diagnostics' className='space-y-5'>
@@ -210,6 +325,9 @@ export function AuditDiagnostics(props: { value: unknown }) {
                 </p>
               </div>
               <div className='min-w-0 space-y-2'>
+                {stage.stage === 'precompile' && (
+                  <RuleCheck value={stage.details} />
+                )}
                 {stage.stage === 'history' ? (
                   <HistoryCheck value={stage.details} status={stage.status} />
                 ) : (
@@ -228,6 +346,14 @@ export function AuditDiagnostics(props: { value: unknown }) {
                         : diagnosticSummary(stage, t)}
                     </p>
                   </>
+                )}
+                {stage.stage === 'preset' && stage.status === 'completed' && (
+                  <RequestScriptEffect
+                    value={asRecord(stage.details)?.request_effect}
+                  />
+                )}
+                {stage.stage === 'regex' && (
+                  <RuleCheck receive value={stage.details} />
                 )}
                 {(stage.details != null || stage.summary) && (
                   <details className='min-w-0'>

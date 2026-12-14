@@ -60,6 +60,11 @@ export function ChannelConfigurationStatusIndicator(props: {
   let label = t('Incomplete')
   let StatusIcon = CircleDashed
   let iconColor = 'text-warning'
+  if (props.status === 'checking') label = t('Checking…')
+  if (props.status === 'warning') {
+    label = t('Warning')
+    StatusIcon = CircleAlert
+  }
   if (props.status === 'error') {
     label = t('Error')
     StatusIcon = CircleAlert
@@ -123,7 +128,7 @@ export function ChannelConfiguration(props: ChannelConfigurationProps) {
       onValueChange={(value) =>
         props.onSectionChange(value as ChannelConfigurationSection)
       }
-      className='min-h-0 min-w-0 flex-1 gap-5'
+      className='min-h-0 min-w-0 flex-1 gap-5 [@media(max-height:550px)]:gap-2'
     >
       <div className='-mt-1 shrink-0 overflow-x-auto py-1'>
         <TabsList

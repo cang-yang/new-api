@@ -8,6 +8,16 @@ function freezePresetDataView(value) {
   return value;
 }
 
+// Only seed the two channel preferences; never hydrate a saved chat ledger.
+function seedRegistryControls(host) {
+  const options = host.registry_controls;
+  if (!options || (!options.mode && typeof options.deepThink !== 'boolean')) return;
+  const oracle = host.metadata.catgod_oracle ??= {};
+  const state = oracle.oracleState ??= {};
+  if (options.mode === 'chat' || options.mode === 'theater') state.mode = options.mode;
+  if (typeof options.deepThink === 'boolean') state.deepThink = options.deepThink;
+}
+
 function createPresetDataHost(settings, metadata = {}, extra = {}, metadataLimit = 262144, chat) {
   const limit = Number.isInteger(metadataLimit) && metadataLimit >= 262144 && metadataLimit <= 8388608
     ? metadataLimit : 262144;

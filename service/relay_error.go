@@ -131,6 +131,9 @@ func recordRelayError(c *gin.Context, channelError types.ChannelError, err *type
 		tokenId := c.GetInt("token_id")
 		userGroup := c.GetString("group")
 		other := model.NewLogOther()
+		if failure, ok := c.Get("preparation_failure"); ok {
+			other.SetAdmin("preparation_failure", failure)
+		}
 		if workflow, ok := c.Get("draft_review_diagnostic"); ok {
 			other.SetAdmin("draft_review", workflow)
 		}

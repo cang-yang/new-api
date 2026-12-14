@@ -18,14 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
   hasPermission,
 } from '@/lib/admin-permissions'
-import { handleServerError } from '@/lib/handle-server-error'
 import { createServerError } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -48,7 +46,6 @@ type UseChannelMutateFormParams = {
   baselineChannel?: Channel | null
   isEditing: boolean
   isMultiKeyChannel: boolean
-  onSuccess: () => void
 }
 
 const SENSITIVE_UPDATE_FIELDS = [
@@ -73,6 +70,8 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
   )
 
   return useMutation({
+    // The drawer reports errors only while the originating edit is still open.
+    meta: { errorToast: false },
     mutationFn: async (
       data: ChannelFormValues
     ): Promise<{ messageKey: string; channelId?: number }> => {
@@ -177,13 +176,6 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
         messageKey: SUCCESS_MESSAGES.CREATED,
         channelId: response.data?.ids?.[0],
       }
-    },
-    onSuccess: (result) => {
-      toast.success(t(result.messageKey))
-      props.onSuccess()
-    },
-    onError: (error: unknown) => {
-      handleServerError(error, t(ERROR_MESSAGES.CREATE_FAILED))
     },
   })
 }

@@ -16,16 +16,21 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { HistoryCheck } from '@/components/history-check'
+import { RequestScriptEffect } from '@/components/request-script-effect'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import { handleServerError } from '@/lib/handle-server-error'
+import {
+  handleServerError,
+  markServerErrorHandled,
+} from '@/lib/handle-server-error'
+import { getServerErrorMessage } from '@/lib/server-error-message'
 
 import {
   inspectPresetCapability,
@@ -33,11 +38,15 @@ import {
   type AdaptationScopeReport,
   type PresetCapabilityReport as CapabilityReport,
 } from '../api'
-import { presetRecord as record } from '../lib/preset-script-preparation'
+import {
+  presetRecord as record,
+  scriptCheckIssues,
+} from '../lib/preset-script-preparation'
 import {
   adoptDetectedReplySources,
   migrateReplyAdapter,
 } from '../lib/reply-adapter'
+import { PresetScriptCheck } from './preset-script-check'
 
 const scenarioKeys: Record<string, string> = {
   text: 'Plain text chat',
@@ -356,13 +365,24 @@ export function PresetAdapterOverview(props: {
 }
 
 export function PresetCapabilityReportSettings(props: {
+  defaultModel?: string
+  previewFields?: Record<string, unknown>
   channelType?: number
   config: Record<string, unknown>
   onChange?: (config: Record<string, unknown>) => void
   disabled?: boolean
 }) {
   const { t } = useTranslation()
-  const revision = JSON.stringify([props.config, props.channelType])
+  const modelId = useId()
+  const [override, setOverride] = useState<string>()
+  const model = override ?? props.defaultModel ?? ''
+  const revision = JSON.stringify([
+    props.config,
+    props.previewFields,
+    props.channelType,
+    model,
+  ])
+  const [failure, setFailure] = useState<{ revision: string; error: unknown }>()
   const [snapshot, setReport] = useState<{
     revision: string
     report: CapabilityReport
@@ -383,23 +403,50 @@ export function PresetCapabilityReportSettings(props: {
             )}
           </p>
         </div>
+        <Field className='min-w-0 sm:max-w-xs'>
+          <FieldLabel htmlFor={modelId}>{t('Model to check')}</FieldLabel>
+          <Input
+            id={modelId}
+            className='text-foreground min-h-11 sm:min-h-8'
+            value={model}
+            disabled={checking || props.disabled}
+            onChange={(event) => setOverride(event.target.value)}
+          />
+        </Field>
         <Button
           type='button'
           variant='outline'
           size='sm'
+          className='min-h-11 w-full sm:min-h-8 sm:w-auto'
           disabled={props.disabled || checking}
           onClick={async () => {
             setChecking(true)
+            setReport(null)
+            setFailure(undefined)
             try {
               const next = await inspectPresetCapability(
-                props.config,
-                undefined,
+                { ...props.config, ...props.previewFields },
+                model.trim()
+                  ? {
+                      model: model.trim(),
+                      messages: [{ role: 'user', content: 'capability probe' }],
+                    }
+                  : undefined,
                 undefined,
                 { channelType: props.channelType }
               )
+              if (
+                !next ||
+                !Array.isArray(next.entries) ||
+                !Array.isArray(next.tool_names) ||
+                !Array.isArray(next.capabilities)
+              ) {
+                throw new Error(t('Invalid response'))
+              }
               setReport({ revision, report: next })
             } catch (error) {
-              handleServerError(error)
+              markServerErrorHandled(error)
+              setFailure({ revision, error })
             } finally {
               setChecking(false)
             }
@@ -408,20 +455,64 @@ export function PresetCapabilityReportSettings(props: {
           {checking ? t('Checking…') : t('Check capabilities')}
         </Button>
       </div>
-      {report && (
+      {failure?.revision === revision && (
+        <>
+          <Alert variant='destructive'>
+            <AlertTitle>{t('Check failed')}</AlertTitle>
+            <AlertDescription>
+              {getServerErrorMessage(failure.error)}
+            </AlertDescription>
+          </Alert>
+          <PresetScriptCheck issues={scriptCheckIssues(failure.error)} />
+        </>
+      )}
+      {report?.probe_status === 'skipped_model' && (
+        <Alert role='status'>
+          <AlertDescription>
+            {t(
+              'The sample model is outside this preset’s model scope. Scripts were not run.'
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+      {report && report.probe_status !== 'skipped_model' && (
         <div className='flex min-w-0 flex-col gap-3'>
-          {report.history_probe_failure ? (
-            <Alert variant='destructive'>
-              <AlertTitle>{t('Multi-turn check failed')}</AlertTitle>
-              <AlertDescription>
-                {report.history_probe_failure}
-              </AlertDescription>
+          {report.probe_status === 'completed' &&
+            !report.history_probe_failure && (
+              <RequestScriptEffect sample value={report.request_probe} />
+            )}
+          <PresetScriptCheck
+            issues={report.script_diagnostics}
+            sampleContext={report.sample_context}
+            reply={report.reply_probe}
+            sampleResult={report.sample_result}
+            historyFailure={report.history_probe_failure}
+          />
+          {report.reply_source_issue && (
+            <Alert>
+              <AlertTitle>
+                {t('Reply source needs confirmation before saving.')}
+              </AlertTitle>
+              <AlertDescription>{report.reply_source_issue}</AlertDescription>
             </Alert>
-          ) : null}
+          )}
           {report.history_probe != null && (
-            <HistoryCheck value={report.history_probe} />
+            <section
+              aria-label={t('History check')}
+              className='flex min-w-0 flex-col gap-2 rounded-lg border px-2.5 py-2'
+            >
+              <h4 className='text-sm font-medium'>{t('History check')}</h4>
+              <HistoryCheck value={report.history_probe} />
+            </section>
           )}
           {report.probe_status === 'completed' &&
+            !report.reply_source_issue &&
+            !report.request_probe &&
+            !report.reply_probe &&
+            !(
+              Array.isArray(report.script_diagnostics) &&
+              report.script_diagnostics.length
+            ) &&
             !report.history_probe_failure && (
               <p className='text-muted-foreground text-xs'>
                 {t(
@@ -497,7 +588,7 @@ export function PresetCapabilityReportSettings(props: {
               })}
             </p>
           )}
-          {report.warnings.length > 0 && (
+          {report.warnings?.length > 0 && (
             <Alert
               variant={
                 report.notices?.every((notice) => notice.severity === 'info')
@@ -541,21 +632,23 @@ export function PresetCapabilityReportSettings(props: {
               </AlertDescription>
             </Alert>
           )}
-          <ul className='max-h-64 divide-y overflow-y-auto rounded-md border text-sm'>
-            {report.entries.map((entry) => (
-              <li
-                key={entry.identifier}
-                className='flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 py-2'
-              >
-                <span className='min-w-0 break-words'>
-                  {entry.name || entry.identifier}
-                </span>
-                <Badge variant={capabilityEntryVariant(entry.status)}>
-                  {capabilityEntryLabel(entry, t)}
-                </Badge>
-              </li>
-            ))}
-          </ul>
+          {!!report.entries.length && (
+            <ul className='max-h-64 divide-y overflow-y-auto rounded-md border text-sm'>
+              {report.entries.map((entry) => (
+                <li
+                  key={entry.identifier}
+                  className='flex min-w-0 flex-wrap items-center justify-between gap-2 px-3 py-2'
+                >
+                  <span className='min-w-0 break-words'>
+                    {entry.name || entry.identifier}
+                  </span>
+                  <Badge variant={capabilityEntryVariant(entry.status)}>
+                    {capabilityEntryLabel(entry, t)}
+                  </Badge>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
     </section>

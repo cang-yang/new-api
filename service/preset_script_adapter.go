@@ -57,6 +57,9 @@ type PresetScriptResponse struct {
 	usedDirectText           bool
 	requestHookExecuted      bool
 	requestMessagesChanged   bool
+	stageMessagesChanged     bool
+	requestOptionsChanged    bool
+	requestLimited           bool
 	requestInputMessages     int
 	requestOutputMessages    int
 	settings                 *spresetSettings
@@ -84,10 +87,12 @@ func presetScriptFingerprint(config *dto.SillyTavernPresetConfig) [32]byte {
 		Runtime      string
 		Entries      map[string]bool
 		Modules      map[string]string
+		Companions   map[string]string   `json:",omitempty"`
+		Controls     *dto.PresetControls `json:",omitempty"`
 		ToolProtocol *dto.SillyTavernToolProtocol
 		ReplyAdapter *dto.ReplyAdapter
 		DeliveryMode string
-	}{config.Preset, config.ScriptRuntime, config.EntryOverrides, config.ScriptModules, config.ToolProtocol, config.ReplyAdapter, config.DeliveryMode})
+	}{config.Preset, config.ScriptRuntime, config.EntryOverrides, config.ScriptModules, config.CompanionScripts, config.Controls, config.ToolProtocol, config.ReplyAdapter, config.DeliveryMode})
 	return sha256.Sum256(data)
 }
 
@@ -109,7 +114,79 @@ func parseSPresetSettings(config *dto.SillyTavernPresetConfig) (*spresetSettings
 	return envelope.Extensions.SPreset, nil
 }
 
+func (p *PresetScriptResponse) requestEffect() map[string]any {
+	if p == nil || (p.settings == nil && p.tavern == nil) {
+		return nil
+	}
+	return map[string]any{
+		"hook_ran": p.requestHookExecuted, "messages_changed": p.stageMessagesChanged,
+		"options_changed": p.requestOptionsChanged, "limited": p.requestLimited,
+	}
+}
+
+// Compare only the fields writable by applyPresetRequestChanges. The stage
+// may include declarative ChatSquash and companion edits which cancel out.
+// Keep history provenance independent of this net before/after comparison.
 func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.SillyTavernPreset, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, clientRequest *dto.GeneralOpenAIRequest) (*PresetScriptResponse, []string, error) {
+	options := func() []any {
+		return []any{request.Tools, request.ToolChoice, request.ResponseFormat, request.Stop, request.ReasoningEffort}
+	}
+	before, messages := options(), request.Messages
+	response, warnings, err := runPresetRequestHooks(config, preset, request, macro, clientRequest)
+	if err != nil || response == nil {
+		return response, warnings, err
+	}
+	after := options()
+	response.requestOptionsChanged = !reflect.DeepEqual(before, after) && !samePresetValue(before, after)
+	response.stageMessagesChanged = response.requestMessagesChanged
+	if response.settings != nil && (response.settings.ChatSquash.Enabled || response.tavern != nil) {
+		response.stageMessagesChanged = !reflect.DeepEqual(messages, request.Messages) && !samePresetValue(messages, request.Messages)
+	}
+	response.requestLimited = response.tavern != nil && len(response.tavern.diagnostics) > 0
+	return response, warnings, nil
+}
+
+func runPresetRequestHooks(config *dto.SillyTavernPresetConfig, preset *dto.SillyTavernPreset, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, clientRequest *dto.GeneralOpenAIRequest) (*PresetScriptResponse, []string, error) {
+	if len(config.CompanionScripts) > 0 {
+		// A companion may edit prose, not change roles, move history offsets,
+		// introduce tools or take ownership of the SPreset transport.
+		input := *request
+		helper, warnings, err := prepareTavernScripts(config, &input, macro, clientRequest)
+		if err != nil {
+			return nil, nil, err
+		}
+		delivered := false
+		defer func() {
+			if !delivered {
+				helper.tavern.Close()
+			}
+		}()
+		if len(input.Messages) != len(request.Messages) {
+			return nil, nil, fmt.Errorf("companion scripts must preserve message boundaries")
+		}
+		allowed := *request
+		allowed.Messages = slices.Clone(request.Messages)
+		for i, m := range input.Messages {
+			original := &allowed.Messages[i]
+			if original.IsStringContent() && m.IsStringContent() && !clientToolConversationMessage(*original) &&
+				slices.Contains([]string{"system", "user", "assistant"}, original.Role) {
+				original.SetStringContent(m.StringContent())
+			}
+		}
+		if !samePresetValue(&allowed, &input) {
+			return nil, nil, fmt.Errorf("companion scripts may edit plain message text only")
+		}
+		request.Messages = allowed.Messages
+		response, notes, err := prepareSPreset(config, preset, request, macro, clientRequest)
+		if err != nil {
+			return nil, nil, err
+		}
+		response.tavern = helper.tavern
+		response.requestMessagesChanged = response.requestMessagesChanged || helper.requestMessagesChanged
+		response.requestHookExecuted = response.requestHookExecuted || helper.requestHookExecuted
+		delivered = true
+		return response, append(warnings, notes...), nil
+	}
 	if config.ScriptRuntime == "tavern-v1" {
 		clientTools := append([]dto.ToolCallRequest(nil), request.Tools...)
 		response, warnings, err := prepareTavernScripts(config, request, macro, clientRequest)
@@ -123,6 +200,10 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		}
 		return response, warnings, nil
 	}
+	return prepareSPreset(config, preset, request, macro, clientRequest)
+}
+
+func prepareSPreset(config *dto.SillyTavernPresetConfig, preset *dto.SillyTavernPreset, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, clientRequest *dto.GeneralOpenAIRequest) (*PresetScriptResponse, []string, error) {
 	settings, err := parseSPresetSettings(config)
 	if err != nil || settings == nil {
 		return nil, nil, err
@@ -160,7 +241,7 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		enabled[identifier] = value
 	}
 	deadline := time.Now().Add(time.Second)
-	if err := applyPresetChatSquash(settings.ChatSquash, request, macro, deadline); err != nil {
+	if err := applyPresetChatSquash(settings.ChatSquash, request, macro, deadline, response); err != nil {
 		return nil, nil, err
 	}
 	for _, prompt := range preset.Prompts {
@@ -180,6 +261,7 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		}
 		request.Tools = append(request.Tools, dto.ToolCallRequest{Type: "function", Function: definition})
 		response.boundTools[definition.Name] = true
+		response.requestHookExecuted = true
 		if settings.OutputPreprocessing.ConsumeToolCalls && settings.OutputPreprocessing.ToolCallFormatter.Enabled {
 			response.replySources[definition.Name] = dto.ReplyContainer{Name: definition.Name, Formatter: true, OutputKind: "text", SourcePromptID: prompt.Identifier}
 		}
@@ -208,6 +290,12 @@ func preparePresetScripts(config *dto.SillyTavernPresetConfig, preset *dto.Silly
 		requestHost := *host
 		hookMessages := clientRequest.Messages
 		response.historyMode = detectHistoryMode(script, response.boundTools)
+		if response.historyMode == registryMode && config.Controls != nil && config.Controls.Registry != nil {
+			requestHost.RegistryControls, err = common.Marshal(config.Controls.Registry)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
 		if response.historyMode == registryMode && host.ToolSelection != nil && macro != nil {
 			requestHost.HistoryEnd = isolateRegistryToolTail(request, hookMessages, macro)
 		}

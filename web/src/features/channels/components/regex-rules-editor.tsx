@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { FileUp } from 'lucide-react'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -37,9 +37,14 @@ import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 
 import {
+  useChannelImport,
+  type PendingImport,
+} from '../hooks/use-channel-import'
+import {
   channelFormSchema,
   normalizeResponseTextFilter,
 } from '../lib/channel-form'
+import { channelOwnership } from '../lib/regex-ownership'
 import {
   editableRegexRulesSchema,
   importRegexScripts,
@@ -49,11 +54,16 @@ import {
   type RegexRule,
   type RegexRulesConfig,
 } from '../lib/regex-rules'
+import { ChannelImportProgress } from './channel-import-progress'
 import { ConfigurationExportButton } from './configuration-export-button'
 import { RegexFailurePolicy } from './regex-failure-policy'
+import { PresetLink, type ChannelLinks } from './regex-ownership'
 import { RegexRuleFields } from './regex-rule-fields'
 
 type RegexRulesEditorProps = {
+  presetValue?: string
+  presetModels?: string
+  onPending?: (operation: PendingImport | undefined) => void
   value: string
   onChange: (value: string) => void
   disabled?: boolean
@@ -69,7 +79,7 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
   const { t } = useTranslation()
   const id = useId()
   const [warning, setWarning] = useState('')
-  const [importing, setImporting] = useState(false)
+  const operation = useChannelImport(props.disabled, props.onPending)
   const [replacement, setReplacement] = useState<{
     value: Record<string, unknown>
     baseline: string
@@ -77,14 +87,7 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
   const importInput = useRef<HTMLInputElement>(null)
   const latestValue = useRef(props.value)
   latestValue.current = props.value
-  const mounted = useRef(true)
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-  const disabled = props.disabled || importing
+  const disabled = props.disabled || !!operation.pending
   let parsed: Record<string, unknown> | null = null
   try {
     const value = JSON.parse(props.value)
@@ -95,6 +98,10 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
     /* Advanced JSON remains editable. */
   }
   const result = editableRegexRulesSchema.safeParse(parsed)
+  const links = useMemo(
+    () => channelOwnership(props.value, props.presetValue, props.presetModels),
+    [props.value, props.presetValue, props.presetModels]
+  )
   let config: RegexRulesConfig | null = null
   if (!props.value.trim()) {
     config = {
@@ -263,6 +270,7 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
             <EmptyState title={t('No regex rules')} className='min-h-24' />
           )}
           <RegexRuleList
+            links={links}
             rules={config.rules}
             onChange={(rules) => save({ ...config, rules })}
             compact={props.compact}
@@ -282,16 +290,18 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
               onChange={async (e) => {
                 const file = e.target.files?.[0]
                 e.target.value = ''
-                if (!file) return
+                if (!file || disabled) return
+                setWarning('')
                 if (file.size > 6 * 1024 * 1024) {
                   setWarning(t('Regex import must be 6 MiB or smaller.'))
                   return
                 }
                 const startingValue = props.value
-                setImporting(true)
+                const signal = operation.begin(file.name)
                 try {
-                  const data: unknown = JSON.parse(await file.text())
-                  if (!mounted.current) return
+                  const contents = await file.text()
+                  if (signal.aborted) return
+                  const data: unknown = JSON.parse(contents)
                   if (latestValue.current !== startingValue) {
                     setWarning(
                       t(
@@ -360,11 +370,11 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
                       : ''
                   )
                 } catch {
-                  if (mounted.current) {
+                  if (!signal.aborted) {
                     setWarning(t('Invalid SillyTavern regex script'))
                   }
                 } finally {
-                  if (mounted.current) setImporting(false)
+                  if (!signal.aborted) operation.finish(signal)
                 }
               }}
             />
@@ -379,6 +389,9 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
               {t('Import SillyTavern regex JSON')}
             </Button>
           </Field>
+          {operation.pending && !props.onPending && (
+            <ChannelImportProgress operation={operation.pending} />
+          )}
           {warning && (
             <Alert variant='destructive'>
               <AlertDescription>{warning}</AlertDescription>
@@ -468,6 +481,7 @@ function ScopedRegexRulesEditor(props: RegexRulesEditorProps) {
 }
 
 export function RegexRuleList(props: {
+  links?: ChannelLinks
   rules: RegexRule[]
   onChange: (rules: RegexRule[]) => void
   disabled?: boolean
@@ -545,6 +559,7 @@ export function RegexRuleList(props: {
               {t('Remove rule')}
             </Button>
           </div>
+          {!props.review && <PresetLink rule={rule} links={props.links} />}
           {props.compact ? (
             <Accordion
               value={expandedRules.includes(rule.id) ? ['edit'] : []}

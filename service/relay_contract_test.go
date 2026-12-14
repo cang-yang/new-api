@@ -21,6 +21,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestRelayCorePresetPreservesClientTaskAndDelivery(t *testing.T) {
@@ -2057,6 +2058,9 @@ func TestRelayReplySourceValidatesStreamBeforeFormatting(t *testing.T) {
 }
 
 func TestRelayFallbackUsesWholePreviousCheckpoint(t *testing.T) {
+	previous := constant.BodyAuditEnabled
+	constant.BodyAuditEnabled = true
+	t.Cleanup(func() { constant.BodyAuditEnabled = previous })
 	for _, stream := range []bool{false, true} {
 		for _, outputFails := range []bool{false, true} {
 			t.Run(fmt.Sprintf("stream=%v/outputFails=%v", stream, outputFails), func(t *testing.T) {
@@ -2070,6 +2074,8 @@ func TestRelayFallbackUsesWholePreviousCheckpoint(t *testing.T) {
 				require.NoError(t, err)
 				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 				AttachPresetScriptResponse(ctx, trace)
+				diag := newAdaptationDiagnostic()
+				AttachAdaptationDiagnostic(ctx, diag)
 				filter := &dto.ResponseTextFilter{Mode: "rules", FailurePolicy: "passthrough", Rules: []dto.TextRegexRule{
 					{ID: "first", Stage: "receive", Action: "replace", Pattern: "one", Replacement: "changed"},
 					{ID: "second", Stage: "receive", Action: "replace", Pattern: "/two/g", Replacement: strings.Repeat("x", 65536)},
@@ -2091,10 +2097,22 @@ func TestRelayFallbackUsesWholePreviousCheckpoint(t *testing.T) {
 				require.NoError(t, err)
 				choices, err := responseChoices(result, stream)
 				require.NoError(t, err)
+				raw, err := common.Marshal(diag)
+				require.NoError(t, err)
+				assert.NotContains(t, string(raw), "private script failure")
+				output := gjson.GetBytes(raw, `stages.#(stage=="output_processing")`)
+				receive := gjson.GetBytes(raw, `stages.#(stage=="regex")`)
 				if outputFails {
+					assert.Equal(t, "restored_reply", output.Get("details.checkpoint").Str)
+					assert.Equal(t, "completed", receive.Get("status").Str)
+					assert.Equal(t, "changed", receive.Get("details.rules.0.status").Str)
 					require.Equal(t, "changed", choices["0"].text.String())
 					require.Equal(t, second, choices["1"].text.String())
 				} else {
+					assert.True(t, output.Get("details.changed").Bool())
+					assert.Equal(t, "before_receive", receive.Get("details.checkpoint").Str)
+					assert.True(t, receive.Get("details.rolled_back").Bool())
+					assert.Equal(t, "failed", receive.Get("details.rules.1.status").Str)
 					require.Equal(t, "one-processed", choices["0"].text.String())
 					require.Equal(t, second+"-processed", choices["1"].text.String())
 				}

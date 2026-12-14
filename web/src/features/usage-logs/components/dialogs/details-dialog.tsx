@@ -58,6 +58,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { ReviewPreparation } from '@/components/review-preparation'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -81,8 +82,9 @@ import { useAuthStore } from '@/stores/auth-store'
 import { AuditDetailFields } from '../../audit/components/audit-detail-fields'
 import type { UsageLog } from '../../data/schema'
 import {
+  preparationSummary,
   reviewAttemptLabel,
-  reviewAttemptReason,
+  reviewAttemptDetails,
 } from '../../lib/audit-workspace'
 import { getErrorIncidentSummary } from '../../lib/error-incident'
 import {
@@ -785,6 +787,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
           enabled
           requestPath={other?.request_path}
           workflow={props.isAdmin ? draftReview : undefined}
+          preparationFailure={
+            props.isAdmin ? adminInfo?.preparation_failure : undefined
+          }
           entry={auditEntry}
         />
       )}
@@ -935,6 +940,13 @@ export function DetailsDialog(props: DetailsDialogProps) {
           )}
         </div>
 
+        {props.isAdmin && adminInfo?.preparation_failure && (
+          <DetailSection label={t('Preparation failed')} variant='danger'>
+            <p className='text-sm [overflow-wrap:anywhere]'>
+              {preparationSummary(t, adminInfo.preparation_failure)}
+            </p>
+          </DetailSection>
+        )}
         {showBodyAudit && (
           <div className='bg-muted/20 flex flex-wrap items-center gap-3 rounded-lg border p-4'>
             <div className='min-w-0'>
@@ -1046,6 +1058,8 @@ export function DetailsDialog(props: DetailsDialogProps) {
               label={t('Result')}
               value={[
                 t(`review_outcome_${draftReview.outcome}`),
+                draftReview.decision?.merge_error === 'merge_limit' &&
+                  t('review_reason_merge_limit'),
                 draftReview.decision &&
                   !draftReview.decision.review &&
                   t(`review_reason_${draftReview.decision.reason}`),
@@ -1053,6 +1067,14 @@ export function DetailsDialog(props: DetailsDialogProps) {
                 .filter(Boolean)
                 .join(' · ')}
             />
+            {draftReview.decision?.preparation && (
+              <details className='min-w-0 text-sm'>
+                <summary className='min-h-11 cursor-pointer py-3 font-medium'>
+                  {t('Review preparation')}
+                </summary>
+                <ReviewPreparation decision={draftReview.decision} />
+              </details>
+            )}
             {draftReview.attempts.map((a) => {
               const ref = draftReview[a.stage]
               return (
@@ -1067,12 +1089,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
                         typeof a.elapsed_ms === 'number' &&
                           `${a.elapsed_ms} ms`,
                         reviewAttemptLabel(t, a, draftReview.outcome),
-                        a.upstream_status &&
-                          `${t('Upstream response')} · HTTP ${a.upstream_status}`,
-                        a.status && `${t('Stage status')} ${a.status}`,
-                        (a.reason || a.retry_stop) &&
-                          `${t('Reason')}: ${reviewAttemptReason(t, a)}`,
-                        a.rule,
+                        reviewAttemptDetails(t, a),
                       ]
                         .filter(Boolean)
                         .join(' · ')}

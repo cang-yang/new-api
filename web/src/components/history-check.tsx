@@ -65,6 +65,16 @@ export function HistoryCheck(props: { value: unknown; status?: string }) {
           })}
         </span>
       )}
+      {typeof data.preset_last_user_expansions === 'number' &&
+        Number.isSafeInteger(data.preset_last_user_expansions) &&
+        data.preset_last_user_expansions > 0 && (
+          <span className='basis-full [overflow-wrap:anywhere]'>
+            {t(
+              'Preset macro expansions: lastUserMessage × {{times}} (not additional chat turns)',
+              { times: number(data.preset_last_user_expansions) }
+            )}
+          </span>
+        )}
       {data.change_stage === 'script' && <span>{t('Preset script')}</span>}
       {data.change_stage === 'assembly' && <span>{t('Prompt assembly')}</span>}
       {data.change_stage === 'macro' && <span>{t('Macro expansion')}</span>}

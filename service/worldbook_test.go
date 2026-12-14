@@ -249,6 +249,170 @@ func TestWorldbookV2DepthIgnoresPresetMessagesAndPreservesToolBlocks(t *testing.
 	}
 }
 
+func TestWorldbookMatchingPreviewHasRevisionWithoutActiveBook(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{{Role: "user", Content: "question"}}}
+	for _, cfg := range []*dto.SillyTavernPresetConfig{nil, {Models: []string{"another"}, ScriptRuntime: "spreset-v1"}} {
+		result, err := PreviewWorldbookDraft(&dto.WorldbookConfig{}, cfg, nil, req, SillyTavernContext{}, "revision-a", false)
+		require.NoError(t, err)
+		require.Equal(t, "revision-a", result.DraftRevision)
+		require.Equal(t, "before_scripts", result.Phase)
+		require.NotNil(t, result.Entries)
+		require.NotNil(t, result.Warnings)
+		require.Nil(t, result.FinalRequest)
+		require.Empty(t, result.Warnings)
+		require.Equal(t, cfg != nil, result.PresetModelMismatch)
+	}
+}
+
+func TestWorldbookMatchOnlyIgnoresScriptOnlyBindings(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{{Role: "user", Content: "question"}}}
+	book := &dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{{ID: "book", Enabled: true, Entries: []dto.WorldbookEntry{{ID: "item", Enabled: true, Constant: true, Content: "lore"}}}}}
+	for _, mode := range []string{"companion", "client"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{"enabled": true, "script": `()=>{throw Error("never run in match mode")}`}})
+			if mode == "companion" {
+				cfg.CompanionScripts = map[string]string{"missing": "stale"}
+			} else {
+				cfg.DeliveryMode = "client"
+				cfg.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: "reply", ArgumentPointer: new("/answer"), OutputKind: "text"}}}
+			}
+			before, err := common.Marshal(cfg)
+			require.NoError(t, err)
+			preview, err := PreviewWorldbookDraft(book, cfg, nil, req, SillyTavernContext{}, "v", false)
+			require.NoError(t, err)
+			require.Equal(t, "lore", preview.Text)
+			require.Equal(t, "before_scripts", preview.Phase)
+			require.Nil(t, preview.FinalRequest)
+			require.NotEmpty(t, preview.Warnings)
+			after, err := common.Marshal(cfg)
+			require.NoError(t, err)
+			require.Equal(t, string(before), string(after))
+			_, err = PreviewWorldbookDraft(book, cfg, nil, req, SillyTavernContext{}, "v", true)
+			require.Error(t, err, "a match-only preview must not relax the final request checks")
+		})
+	}
+}
+
+func TestWorldbookPreviewSendEvidence(t *testing.T) {
+	cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{
+		{ID: "delete", Name: "Remove marker", Stage: "send", Action: "replace", Pattern: "/MARK/g"},
+		{ID: "same", Stage: "send", Action: "replace", Pattern: "/keep/", Replacement: "$0"},
+		{ID: "miss", Stage: "send", Action: "replace", Pattern: "/MARK/"},
+		{ID: "role", Stage: "send", Action: "replace", Pattern: "/keep/", Roles: []string{"assistant"}},
+		{ID: "depth", Stage: "send", Action: "replace", Pattern: "/keep/", MinDepth: new(1)},
+		{ID: "off", Stage: "send", Action: "replace", Disabled: true},
+		{ID: "recv", Stage: "receive", Action: "replace", Pattern: "/keep/"},
+	}}
+	request := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "MARK-MARK-keep"}}}
+	preset := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{
+		"enabled": true, "script": `({request})=>{request.messages.at(-1).content+="MARK";return request}`,
+	}})
+	book := &dto.WorldbookConfig{Enabled: true, SemanticsVersion: 2, Books: []dto.Worldbook{{ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{{ID: "e", Enabled: true, Constant: true, Content: "MARK from book"}}}}}
+	for _, final := range []bool{false, true} {
+		preview, err := PreviewWorldbookDraft(book, preset, cfg, request, SillyTavernContext{TraceText: "MARK"}, "check", final)
+		require.NoError(t, err)
+		r := preview.SendRules
+		require.NotNil(t, r)
+		require.Len(t, r.Rules, 6)
+		for i, want := range []string{"changed", "matched", "no_match", "role", "depth", "disabled"} {
+			assert.Equal(t, want, r.Rules[i].Status)
+		}
+		assert.Equal(t, 2, r.Rules[0].Matches)
+		assert.Equal(t, 1, r.Rules[0].Changed)
+		assert.Equal(t, 1, r.Rules[1].Matches)
+		require.NotNil(t, r.Text)
+		assert.Equal(t, 2, r.Text.Input)
+		assert.Zero(t, r.Text.Filtered)
+		assert.Equal(t, 1, r.Text.Worldbook)
+		assert.Equal(t, 1, r.Text.Assembled)
+		if final {
+			require.NotNil(t, r.Text.Final)
+			assert.Equal(t, 2, *r.Text.Final)
+			live, err := CompileChatAdaptation(NewAdaptationProfile(preset, book, cfg, cfg), request, SillyTavernContext{}, false)
+			require.NoError(t, err)
+			require.Equal(t, live.Request, preview.FinalRequest)
+		} else {
+			assert.Nil(t, r.Text.Final)
+		}
+		encoded, err := common.Marshal(r)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "MARK")
+		assert.NotContains(t, string(encoded), "keep")
+		assert.Equal(t, "MARK-MARK-keep", request.Messages[0].Content)
+	}
+}
+
+func TestWorldbookPreviewTracesExplicitTextAndExcludesNonText(t *testing.T) {
+	request := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "x x x"}}}
+	ctx := SillyTavernContext{TraceText: "x", ChatHistory: []dto.Message{{Role: "user", Content: "x"}}}
+	cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{{ID: "action", Stage: "send", Action: "replace", Pattern: "x", Replacement: "ok"}}}
+	book := &dto.WorldbookConfig{Enabled: true}
+	result, err := PreviewWorldbookDraft(book, nil, cfg, request, ctx, "v", true)
+	require.NoError(t, err)
+	require.NotNil(t, result.SendRules)
+	assert.True(t, result.SendRules.Explicit)
+	assert.Equal(t, 1, result.SendRules.Text.Input)
+	assert.Zero(t, result.SendRules.Text.Filtered)
+	assert.Equal(t, "ok", result.FinalRequest.Messages[0].Content)
+	assert.Equal(t, "x", ctx.ChatHistory[0].Content)
+	assert.Equal(t, "x x x", request.Messages[0].Content)
+	request.Messages = []dto.Message{{Role: "user", Content: []any{map[string]any{"type": "text", "text": "x"}, map[string]any{"type": "image_url", "image_url": map[string]any{"url": "xx"}}}}}
+	request.Tools = []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "show", Description: "xx", Parameters: []byte(`{"type":"object","description":"x"}`)}}}
+	result, err = PreviewWorldbookDraft(&dto.WorldbookConfig{}, nil, cfg, request, SillyTavernContext{TraceText: "x"}, "v", true)
+	require.NoError(t, err)
+	require.NotNil(t, result.SendRules)
+	assert.Equal(t, 1, result.SendRules.Text.Input)
+	assert.Equal(t, 2, result.SendRules.Text.ToolDescriptions)
+	assert.Zero(t, *result.SendRules.Text.Final)
+	assert.Equal(t, 1, result.SendRules.Rules[0].Checked)
+	result, err = PreviewWorldbookDraft(&dto.WorldbookConfig{}, nil, cfg, request, SillyTavernContext{TraceText: "x"}, "v", true, "plain_chat_only")
+	require.NoError(t, err)
+	assert.Nil(t, result.SendRules)
+	assert.NotEmpty(t, result.BypassReason)
+	_, err = PreviewWorldbookDraft(&dto.WorldbookConfig{}, nil, cfg, request, SillyTavernContext{TraceText: strings.Repeat("文", 257)}, "v", true)
+	require.Error(t, err)
+}
+
+func TestWorldbookPreviewSendScopeAndRollback(t *testing.T) {
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "private"}}}
+	for _, tc := range []struct {
+		name           string
+		gate           bool
+		models         []string
+		policy, status string
+		strict         bool
+	}{
+		{"gate", false, nil, "", "off", false},
+		{"model", true, []string{"other"}, "", "model", false},
+		{"rollback", true, nil, "passthrough", "changed", false},
+		{"strict", true, nil, "error", "changed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: tc.gate, Models: tc.models, FailurePolicy: tc.policy, Rules: []dto.TextRegexRule{
+				{ID: "edit", Stage: "send", Action: "replace", Pattern: "/private/", Replacement: "new"},
+				{ID: "required", Stage: "send", Action: "extract", Pattern: "/missing/", MissingMatch: "error"},
+				{ID: "next", Stage: "send", Action: "replace", Pattern: "/new/"},
+			}}
+			result, err := PreviewWorldbookDraft(&dto.WorldbookConfig{}, nil, cfg, req, SillyTavernContext{TraceText: "private"}, "x", true)
+			if tc.strict {
+				require.Error(t, err)
+				require.Nil(t, result.FinalRequest)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, "private", result.FinalRequest.Messages[0].Content)
+			}
+			require.NotNil(t, result.SendRules)
+			require.Len(t, result.SendRules.Rules, 3)
+			assert.Equal(t, tc.status, result.SendRules.Rules[0].Status)
+			if tc.status == "changed" {
+				assert.Equal(t, "required", result.SendRules.Rules[1].Status)
+				assert.Equal(t, "not_run", result.SendRules.Rules[2].Status)
+				assert.Equal(t, !tc.strict, result.SendRules.RolledBack)
+			}
+		})
+	}
+}
+
 func TestWorldbookPreviewUsesSendOnceAndSeparatesLocalScripts(t *testing.T) {
 	config := &dto.WorldbookConfig{SemanticsVersion: 2, Enabled: true, Books: []dto.Worldbook{{ID: "b", Enabled: true, Entries: []dto.WorldbookEntry{{ID: "e", Enabled: true, Keys: []string{"moon!"}, Content: "lore {{user}}"}}}}}
 	preset := scriptPresetConfig(t, map[string]any{"FinalRequestProcessing": map[string]any{

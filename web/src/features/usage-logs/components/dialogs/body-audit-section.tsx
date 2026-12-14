@@ -23,7 +23,7 @@ import { ErrorState } from '@/components/error-state'
 import { Skeleton } from '@/components/ui/skeleton'
 
 import { getBodyAudit } from '../../api'
-import type { ReviewHistory } from '../../types'
+import type { PreparationFailure, ReviewHistory } from '../../types'
 import { AuditWorkspace } from '../audit-workspace/workspace'
 
 export function BodyAuditSection(props: {
@@ -31,6 +31,7 @@ export function BodyAuditSection(props: {
   enabled: boolean
   requestPath?: string
   workflow?: ReviewHistory
+  preparationFailure?: PreparationFailure
   entry?: 'final' | 'compare' | number
 }) {
   const { t } = useTranslation()
@@ -58,6 +59,7 @@ export function BodyAuditSection(props: {
           key={props.requestId}
           audit={query.data}
           workflow={props.workflow}
+          preparationFailure={props.preparationFailure}
           entry={props.entry}
           requestPath={props.requestPath}
         />

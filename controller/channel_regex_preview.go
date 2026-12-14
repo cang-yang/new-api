@@ -38,6 +38,14 @@ func PreviewChannelRegex(c *gin.Context) {
 	}
 	preview, err := service.PreviewTextRegex(request.Config, request.Preset, request.Model, request.Stage, request.Role, request.Depth, request.Text)
 	if err != nil {
+		if preview != nil && preview.ReceiveRules != nil && len(preview.ReceiveRules.Rules) > 0 {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Regex test failed"), gin.H{"receive_rules": preview.ReceiveRules})
+			return
+		}
+		if preview != nil && preview.SendRules != nil {
+			common.ApiErrorStatus(c, http.StatusBadRequest, common.NewMessage("Regex test failed"), gin.H{"send_rules": preview.SendRules})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
 		return
 	}

@@ -352,7 +352,8 @@ function buildTypeDetailSegments(
 export function useCommonLogsColumns(
   isAdmin: boolean,
   isRoot: boolean,
-  showBillingSource = false
+  showBillingSource = false,
+  openDetails?: (log: UsageLog) => void
 ): ColumnDef<UsageLog>[] {
   const { t } = useTranslation()
   const currency = useSystemConfigStore((state) => state.config.currency)
@@ -891,19 +892,23 @@ export function useCommonLogsColumns(
               <button
                 type='button'
                 className='group border-border/60 bg-muted/30 hover:bg-muted flex h-7 max-w-[200px] items-center gap-1.5 rounded-md border px-2.5 text-left text-xs transition-colors'
-                onClick={() => setDialogOpen(true)}
+                onClick={() =>
+                  openDetails ? openDetails(log) : setDialogOpen(true)
+                }
                 title={t('Click to view full details')}
               >
                 <Eye className='size-3.5 shrink-0' aria-hidden='true' />
                 {detailPreview}
               </button>
-              <DetailsDialog
-                log={log}
-                isAdmin={isAdmin}
-                isRoot={isRoot}
-                open={dialogOpen}
-                onOpenChange={setDialogOpen}
-              />
+              {!openDetails && (
+                <DetailsDialog
+                  log={log}
+                  isAdmin={isAdmin}
+                  isRoot={isRoot}
+                  open={dialogOpen}
+                  onOpenChange={setDialogOpen}
+                />
+              )}
             </>
           )
         },
@@ -916,5 +921,5 @@ export function useCommonLogsColumns(
     return columns
     // Log formatters read currency settings from the store.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [t, isAdmin, isRoot, showBillingSource, currency])
+  }, [t, isAdmin, isRoot, showBillingSource, currency, openDetails])
 }

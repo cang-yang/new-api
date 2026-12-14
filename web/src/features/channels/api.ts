@@ -108,11 +108,19 @@ export async function changeChannelAdaptation(
   return requireServerSuccess(response.data).data
 }
 
-export async function importWorldbook(name: string, book: unknown) {
-  const response = await api.post('/api/channel/worldbook/import', {
-    name,
-    book,
-  })
+export async function importWorldbook(
+  name: string,
+  book: unknown,
+  signal?: AbortSignal
+) {
+  const response = await api.post(
+    '/api/channel/worldbook/import',
+    {
+      name,
+      book,
+    },
+    { signal }
+  )
   return worldbookBookSchema.parse(requireServerSuccess(response.data).data)
 }
 
@@ -124,22 +132,29 @@ export async function previewWorldbook(
     sendRules?: unknown
     context?: unknown
     draftRevision?: string
+    traceText?: string
     finalRequest?: boolean
     channelType?: number
     adaptationScope?: string
+    signal?: AbortSignal
   }
 ): Promise<WorldbookPreviewResult> {
-  const response = await api.post('/api/channel/worldbook/preview', {
-    config,
-    request,
-    sillytavern_preset: sillyTavernPreset,
-    send_rules: options?.sendRules,
-    context: options?.context,
-    draft_revision: options?.draftRevision,
-    final_request: options?.finalRequest,
-    channel_type: options?.channelType,
-    adaptation_scope: options?.adaptationScope,
-  })
+  const response = await api.post(
+    '/api/channel/worldbook/preview',
+    {
+      config,
+      request,
+      sillytavern_preset: sillyTavernPreset,
+      send_rules: options?.sendRules,
+      context: options?.context,
+      draft_revision: options?.draftRevision,
+      trace_text: options?.traceText,
+      final_request: options?.finalRequest,
+      channel_type: options?.channelType,
+      adaptation_scope: options?.adaptationScope,
+    },
+    { signal: options?.signal, skipErrorHandler: true }
+  )
   return requireServerSuccess(response.data).data
 }
 
@@ -159,6 +174,11 @@ export type PresetCapabilityNotice = {
 }
 
 export type PresetCapabilityReport = {
+  sample_context?: boolean
+  request_probe?: unknown
+  reply_probe?: string
+  sample_result?: 'ready' | 'warning' | 'blocked'
+  script_diagnostics?: unknown
   history_probe?: unknown
   history_probe_failure?: string
   name: string

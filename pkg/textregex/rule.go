@@ -24,8 +24,15 @@ type Rule struct {
 }
 
 var presetRegexCapture = regexp.MustCompile(`\$(\d+)|\$<([^>]+)>`)
+var ErrRequiredMatch = errors.New("required text rule did not match")
 
 func (r Rule) Replace(value string, limit int) (string, error) {
+	return r.ReplaceCounting(value, limit, nil)
+}
+
+// ReplaceCounting optionally counts matches in the same bounded pass. A
+// replacement can be identical to its input, or a miss can clear an extract.
+func (r Rule) ReplaceCounting(value string, limit int, matches *int) (string, error) {
 	// Check every append, including individual captures: checking the final
 	// result after ReplaceFunc allows a small response to allocate gigabytes.
 	if len(value) > limit {
@@ -37,7 +44,7 @@ func (r Rule) Replace(value string, limit int) (string, error) {
 	previous := 0
 	match, err := r.Pattern.FindStringMatch(value)
 	if err == nil && match == nil && r.MissingError {
-		return "", errors.New("required text rule did not match")
+		return "", ErrRequiredMatch
 	}
 	if err == nil && match == nil && r.Extract {
 		if r.MissingEmpty {
@@ -50,6 +57,9 @@ func (r Rule) Replace(value string, limit int) (string, error) {
 			return "", errors.New("embedded regex execution limit exceeded")
 		}
 		start, length := match.ByteRange()
+		if matches != nil {
+			*matches++
+		}
 		if !r.Extract {
 			if err := appendText(limit, &result, value[previous:start]); err != nil {
 				return "", err

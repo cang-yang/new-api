@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -54,7 +55,20 @@ func ChangeChannelAdaptation(c *gin.Context) {
 		common.ApiErrorT(c, "Invalid parameters")
 		return
 	}
-	state, err := model.ChangeChannelAdaptation(c.Request.Context(), id, change, validateAdaptationCandidate)
+	// Resolve the exact saved draft first. No script is run by the validation
+	// callback inside ChangeChannelAdaptation. The transaction rechecks both
+	// revision and digest before applying the inspected snapshot.
+	ctx := c.Request.Context()
+	var state *model.ChannelAdaptationState
+	if change.Action == "check" || change.Action == "activate" {
+		state, err = model.GetChannelAdaptationState(ctx, id)
+		if err == nil {
+			err = validateDraftPreset(ctx, state, change)
+		}
+	}
+	if err == nil {
+		state, err = model.ChangeChannelAdaptation(ctx, id, change, validateAdaptationCandidate)
+	}
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, model.ErrAdaptationConflict) {
@@ -72,6 +86,30 @@ func ChangeChannelAdaptation(c *gin.Context) {
 		"id": id, "action": change.Action, "revision": state.Revision, "active_revision": state.ActiveRevision,
 	})
 	common.ApiSuccess(c, state)
+}
+
+func validateDraftPreset(ctx context.Context, state *model.ChannelAdaptationState, change model.ChannelAdaptationChange) error {
+	if state.Revision != change.Revision || state.BaseDigest != change.BaseDigest {
+		return model.ErrAdaptationConflict
+	}
+	if state.Draft == nil {
+		return common.NewMessage("Save an adaptation draft before checking or activating it.")
+	}
+	if change.Action == "activate" && !state.Checked {
+		return common.NewMessage("Check this draft again before activating it.")
+	}
+	var draft, active *dto.SillyTavernPresetConfig
+	if raw := state.Draft["sillytavern_preset"]; len(raw) > 0 {
+		if err := common.Unmarshal(raw, &draft); err != nil {
+			return err
+		}
+	}
+	if raw := state.Active["sillytavern_preset"]; len(raw) > 0 {
+		if err := common.Unmarshal(raw, &active); err != nil {
+			return err
+		}
+	}
+	return service.ValidatePresetChange(ctx, draft, active)
 }
 
 func validateAdaptationCandidate(channel *model.Channel) error {

@@ -4,11 +4,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -18,6 +21,72 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestSendRuleAuditAttemptIsolation(t *testing.T) {
+	previous := constant.BodyAuditEnabled
+	t.Cleanup(func() { constant.BodyAuditEnabled = previous })
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "PRIVATE_TEXT PRIVATE_TEXT"}}}
+	for _, tc := range []struct {
+		policy, pattern, status string
+		audit                   bool
+	}{
+		{"error", "PRIVATE_TEXT", "completed", true},
+		{"passthrough", "PRIVATE_MISSING", "fallback", true},
+		{"error", "PRIVATE_MISSING", "failed", true},
+		{"error", "PRIVATE_TEXT", "", false},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			constant.BodyAuditEnabled = tc.audit
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			filter := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, FailurePolicy: tc.policy, Rules: []dto.TextRegexRule{
+				{ID: "PRIVATE_ID", Name: "PRIVATE_NAME", Stage: "send", Action: "replace", Pattern: "/PRIVATE_TEXT/g", Replacement: "PRIVATE_TEXT"},
+				{ID: "PRIVATE_EXTRACT", Stage: "send", Action: "extract", Pattern: tc.pattern, MissingMatch: "error", Replacement: "PRIVATE_REPLACE"},
+			}}
+			common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{ResponseTextFilter: filter})
+			info := &relaycommon.RelayInfo{RelayMode: relayconstant.RelayModeChatCompletions, OriginModelName: "m"}
+			_, err := prepareChannelAdaptation(c, info, req)
+			if tc.status == "failed" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			raw, err := common.Marshal(info.PresetAudit)
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "PRIVATE_")
+			stages := gjson.GetBytes(raw, `diagnostics.stages.#(stage=="precompile")#`).Array()
+			if !tc.audit {
+				assert.Empty(t, stages)
+				return
+			}
+			require.Len(t, stages, 1)
+			assert.Equal(t, tc.status, stages[0].Get("status").Str)
+			assert.Equal(t, int64(2), stages[0].Get("details.rules.0.matches").Int())
+			assert.Equal(t, "matched", stages[0].Get("details.rules.0.status").Str)
+			if tc.status != "completed" {
+				assert.Equal(t, "required", stages[0].Get("details.rules.1.status").Str)
+			}
+		})
+	}
+}
+
+func TestSendRuleAuditKeepsLateFailure(t *testing.T) {
+	cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true}
+	for i := range 67 {
+		cfg.Rules = append(cfg.Rules, dto.TextRegexRule{ID: "off" + strconv.Itoa(i), Stage: "send", Action: "replace", Disabled: true})
+	}
+	cfg.Rules = append(cfg.Rules, dto.TextRegexRule{ID: "last", Stage: "send", Action: "extract", Pattern: "missing", MissingMatch: "error"})
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}}
+	result, err := service.CompileChatAdaptation(service.NewAdaptationProfile(nil, nil, cfg, nil), req, service.SillyTavernContext{AuditSendRules: true}, false)
+	require.Error(t, err)
+	raw, err := common.Marshal(result.Trace.Diagnostics)
+	require.NoError(t, err)
+	details := gjson.GetBytes(raw, "stages.0.details")
+	assert.Equal(t, int64(68), details.Get("total").Int())
+	assert.Equal(t, int64(64), details.Get("rules.#").Int())
+	assert.Equal(t, int64(68), details.Get("rules.63.order").Int())
+	assert.Equal(t, "required", details.Get("rules.63.status").Str)
+}
 
 func TestPresetScriptEndpointScope(t *testing.T) {
 	preset := &dto.SillyTavernPresetConfig{ScriptRuntime: "spreset-v1", Models: []string{"selected"}}
@@ -287,6 +356,69 @@ func TestInvalidPresetCannotBeBypassedByRequestPassthroughPolicy(t *testing.T) {
 	assert.Equal(t, "hello", request.Messages[0].Content)
 }
 
+func TestWorldbookPreviewIdentifiesInvalidSendRuleWithoutText(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/worldbook/preview", strings.NewReader(`{
+	"config":{},"request":{"messages":[{"role":"user","content":"private text"}]},
+	"trace_text":"private","send_rules":{"mode":"rules","enable_send":true,"rules":[
+	{"id":"broken","name":"Clean","stage":"send","action":"replace","pattern":"[private"}]}}`))
+	PreviewChannelWorldbook(c)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	body := recorder.Body.String()
+	require.NotContains(t, body, "private")
+	assert.Equal(t, "Clean", gjson.Get(body, "send_rules.rules.0.name").String())
+	assert.Equal(t, "invalid", gjson.Get(body, "send_rules.rules.0.status").String())
+	assert.False(t, gjson.Get(body, "send_rules.text").Exists())
+}
+
+func TestWorldbookPreviewCombinedLimit(t *testing.T) {
+	preset := map[string]any{
+		"prompts":      []any{map[string]any{"identifier": "chatHistory", "marker": true}},
+		"prompt_order": []any{map[string]any{"order": []any{map[string]any{"identifier": "chatHistory", "enabled": true}}}},
+		"extensions":   map[string]any{"author": strings.Repeat("a", 5<<20)},
+	}
+	source, err := common.Marshal(map[string]string{"archive": strings.Repeat("b", 4<<20)})
+	require.NoError(t, err)
+	book := dto.WorldbookConfig{Enabled: true, Books: []dto.Worldbook{{ID: "book", Enabled: true, Entries: []dto.WorldbookEntry{{ID: "test", Enabled: true, Constant: true, Content: "matched", Source: source}}}}}
+	require.NoError(t, book.Validate())
+	payload, err := common.Marshal(map[string]any{
+		"config": book, "sillytavern_preset": map[string]any{"preset": preset},
+		"request":        map[string]any{"model": "m", "messages": []dto.Message{{Role: "user", Content: "hello"}}},
+		"draft_revision": "check", "final_request": true,
+	})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/worldbook/preview", strings.NewReader(string(payload)))
+	PreviewChannelWorldbook(c)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, "matched", gjson.Get(recorder.Body.String(), "data.text").String())
+	require.Equal(t, "check", gjson.Get(recorder.Body.String(), "data.draft_revision").String())
+}
+
+func TestWorldbookPreviewRejectsMalformedAndOversizedRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"malformed", `{"config":`, http.StatusBadRequest},
+		{"multiple", `{"config":{},"request":{}} {}`, http.StatusBadRequest},
+		{"too large", `{"config":{},"request":{},"extra":"` + strings.Repeat("a", 16<<20) + `"}`, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/worldbook/preview", strings.NewReader(tc.body))
+			c.Request.ContentLength = -1
+			PreviewChannelWorldbook(c)
+			require.Equal(t, tc.status, recorder.Code)
+			require.False(t, gjson.Get(recorder.Body.String(), "success").Bool())
+			require.NotEmpty(t, gjson.Get(recorder.Body.String(), "message_key").String())
+		})
+	}
+}
+
 func TestWorldbookAPIContract(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -310,6 +442,93 @@ func TestWorldbookAPIContract(t *testing.T) {
 	assert.True(t, gjson.Get(recorder.Body.String(), "data.warnings").IsArray())
 	assert.Equal(t, "system_prelude", gjson.Get(recorder.Body.String(), "data.placement.mode").String())
 	assert.Equal(t, int64(0), gjson.Get(recorder.Body.String(), "data.placement.index").Int())
+}
+
+func TestPresetCheckAndChannelWriteAgreeOnReplyFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, policy, reply, decision string
+	}{
+		{"request only", `eventOn(tavern_events.GENERATION_STARTED,()=>{})`, "", "no_listener", "ready"},
+		{"reply throws", `eventOn(tavern_events.MESSAGE_RECEIVED,()=>{throw Error("private value")})`, "", "failed", "blocked"},
+		{"reply emptied", `eventOn(tavern_events.GENERATION_ENDED,id=>setChatMessages([{message_id:id,message:" "}]))`, "", "empty", "blocked"},
+		{"preserve explicitly selected", `eventOn(tavern_events.MESSAGE_RECEIVED,()=>{throw Error("private value")})`, "preserve", "failed", "warning"},
+		{"caught browser dependency", `eventOn(tavern_events.MESSAGE_RECEIVED,()=>{try{document.title}catch{}})`, "", "limited", "warning"},
+		{"multi turn only", `eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY,({chat})=>{if(chat.length>3)throw Error("private value")})`, "", "", "blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := map[string]any{"script_runtime": "tavern-v1", "failure_policy": map[string]any{"output_processing": tc.policy}, "preset": map[string]any{
+				"prompts":      []any{map[string]any{"identifier": "chatHistory", "marker": true}},
+				"prompt_order": []any{map[string]any{"order": []any{map[string]any{"identifier": "chatHistory", "enabled": true}}}},
+				"extensions":   map[string]any{"tavern_helper": map[string]any{"scripts": []any{map[string]any{"type": "script", "id": "hook", "enabled": true, "content": tc.script}}}},
+			}}
+			body, err := common.Marshal(map[string]any{"sillytavern_preset": cfg, "check_history": true})
+			require.NoError(t, err)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/sillytavern/inspect", strings.NewReader(string(body)))
+			InspectChannelSillyTavernPreset(c)
+			require.Equal(t, http.StatusOK, rec.Code)
+			assert.NotContains(t, rec.Body.String(), "private value")
+			report := gjson.GetBytes(rec.Body.Bytes(), "data")
+			assert.Equal(t, tc.reply, report.Get("reply_probe").String())
+			assert.Equal(t, tc.decision, report.Get("sample_result").String())
+			settings, err := common.Marshal(map[string]any{"sillytavern_preset": cfg})
+			require.NoError(t, err)
+			channel := &model.Channel{Type: 1, Models: "m", OtherSettings: string(settings)}
+			err = validateChannel(channel, false)
+			draft, decodeErr := model.DecodeAdaptationBundle(channel.OtherSettings)
+			require.NoError(t, decodeErr)
+			state := &model.ChannelAdaptationState{Revision: 1, BaseDigest: "test", Checked: true, Draft: draft}
+			change := model.ChannelAdaptationChange{Revision: 1, BaseDigest: "test", Action: "activate"}
+			draftErr := validateDraftPreset(t.Context(), state, change)
+			change.Revision++
+			require.ErrorIs(t, validateDraftPreset(t.Context(), state, change), model.ErrAdaptationConflict)
+			if tc.decision == "blocked" {
+				require.Error(t, err)
+				require.EqualError(t, draftErr, err.Error())
+				assert.NotContains(t, err.Error(), "private value")
+			} else {
+				require.NoError(t, err)
+				require.NoError(t, draftErr)
+			}
+		})
+	}
+}
+
+func TestTavernEditorProbeReportsSafeDiagnostics(t *testing.T) {
+	for _, tc := range []struct {
+		name, script, capability string
+		status                   int
+	}{
+		{"import", `document.querySelector("confidential sample")`, "browser-dom", 400},
+		{"reply", `eventOn(tavern_events.MESSAGE_RECEIVED,()=>fetch("confidential sample"))`, "external-io", 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload, err := common.Marshal(map[string]any{
+				"check_history": true,
+				"sillytavern_preset": map[string]any{"script_runtime": "tavern-v1", "preset": map[string]any{
+					"prompts":      []any{map[string]any{"identifier": "chatHistory", "marker": true}},
+					"prompt_order": []any{map[string]any{"order": []any{map[string]any{"identifier": "chatHistory", "enabled": true}}}},
+					"extensions":   map[string]any{"tavern_helper": map[string]any{"scripts": []any{map[string]any{"type": "script", "id": "demo", "name": "Widget", "enabled": true, "content": tc.script}}}},
+				}},
+			})
+			require.NoError(t, err)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/sillytavern/inspect", strings.NewReader(string(payload)))
+			InspectChannelSillyTavernPreset(c)
+			require.Equal(t, tc.status, recorder.Code)
+			body := recorder.Body.String()
+			assert.NotContains(t, body, "confidential")
+			result := gjson.Parse(body)
+			if tc.status == 200 {
+				result = result.Get("data")
+				assert.Equal(t, "failed", result.Get("reply_probe").String())
+			}
+			assert.Equal(t, "Widget", result.Get("script_diagnostics.0.script_name").String())
+			assert.Equal(t, tc.capability, result.Get("script_diagnostics.0.capability").String())
+		})
+	}
 }
 
 func TestSillyTavernCapabilityAPIContract(t *testing.T) {
@@ -384,6 +603,10 @@ func TestSendRegexRejectsRoutePassthrough(t *testing.T) {
 	})
 	_, err := applySelectedRequestTextRegex(c, &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "x"}}}, "m")
 	require.ErrorContains(t, err, "disable body passthrough")
+	original := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "no match"}}}
+	got, err := applySelectedRequestTextRegex(c, original, "m")
+	require.NoError(t, err)
+	assert.Same(t, original, got)
 }
 
 func TestShouldRetryNeverSwitchesChannelAfterDownstreamBodyStarted(t *testing.T) {

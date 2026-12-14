@@ -3,7 +3,6 @@ package service
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -12,10 +11,12 @@ import (
 // TextRegexPreview runs the same bounded regex executor as live traffic, but
 // only on the caller-provided sample. It never loads or edits a channel.
 type TextRegexPreview struct {
-	Output     string                 `json:"output"`
-	Steps      []TextRegexPreviewStep `json:"steps"`
-	RolledBack bool                   `json:"rolled_back,omitempty"`
-	Warnings   []string               `json:"warnings,omitempty"`
+	SendRules    *RuleReport            `json:"send_rules,omitempty"`
+	ReceiveRules *RuleReport            `json:"receive_rules,omitempty"`
+	Output       string                 `json:"output"`
+	Steps        []TextRegexPreviewStep `json:"steps"`
+	RolledBack   bool                   `json:"rolled_back,omitempty"`
+	Warnings     []string               `json:"warnings,omitempty"`
 }
 
 type TextRegexPreviewStep struct {
@@ -36,62 +37,108 @@ func PreviewTextRegex(config *dto.ResponseTextFilter, preset *dto.SillyTavernPre
 		return nil, fmt.Errorf("regex preview input exceeds 16 KiB")
 	}
 	result := &TextRegexPreview{Output: input, Steps: []TextRegexPreviewStep{}}
+	report := &RuleReport{}
+	if stage == "send" {
+		report = newSendRuleReport(config, preset, model)
+		result.SendRules = report
+	} else {
+		result.ReceiveRules = report
+		if config != nil && activeFilter(config, model) == nil {
+			for i, rule := range config.Rules {
+				if rule.Stage == "receive" {
+					report.add("channel", i+1, rule.Name, rule.ID, "model")
+				}
+			}
+		}
+	}
+	defer func() {
+		report.finish()
+		if len(report.Rules) == 0 && !report.PresetDisabled && !report.RolledBack && !report.Stopped {
+			result.SendRules, result.ReceiveRules = nil, nil
+		}
+	}()
+	stop := func(err error) (*TextRegexPreview, error) {
+		report.Stopped = true
+		return &TextRegexPreview{SendRules: result.SendRules, ReceiveRules: result.ReceiveRules}, err
+	}
 	if config != nil && (len(config.Models) == 0 || slices.Contains(config.Models, model)) {
 		normalized, err := config.Normalized()
 		if err != nil {
-			return nil, err
+			report.invalidChannel(config, stage)
+			if stage == "receive" && config.Mode != "rules" {
+				report.add("channel", 1, "extract", "", "invalid")
+			}
+			return stop(err)
 		}
 		config = normalized
 	} else {
 		config = nil
 	}
+	var writer ResponseTextFilterWriter
+	if stage == "receive" {
+		preset = (&AdaptationProfile{Preset: preset}).ActivePreset(model)
+		writer.policy = responseFailurePolicy(preset, config, model, false)
+		if config != nil {
+			writer.config = *config
+			writer.hasFilter = config.Mode != "rules"
+			if writer.hasFilter {
+				writer.extractEvidence = report.add("channel", 1, "extract", "", "not_run")
+			}
+		}
+	}
+	rules, err := compileChannelRules(config, model, stage, report)
+	if err != nil {
+		return stop(err)
+	}
+	imported, warnings, invalid := compilePresetRules(preset, config, model, stage == "send", report)
+	rules = append(rules, imported...)
+	writer.regexes = rules
 	// Match live traffic's atomic failure policy: completed intermediate steps
 	// are diagnostic only; passthrough restores the entire original text.
 	fail := func(err error) (*TextRegexPreview, error) {
-		if textRegexRequiresStrictFailure(config, preset, model, stage == "send") {
-			return nil, err
+		if stage == "send" && textRegexRequiresStrictFailure(config, preset, model, true) || stage == "receive" && writer.mandatoryRegex() {
+			return stop(err)
 		}
-		result.Output = input
+		if stage == "receive" && writer.stageMode(FailureStageRegex) == FailureEmpty {
+			result.Output = ""
+			report.Checkpoint = "empty"
+		} else {
+			result.Output = input
+			if stage == "receive" {
+				report.Checkpoint = "before_receive"
+			}
+		}
 		result.RolledBack = true
+		report.RolledBack = true
 		result.Warnings = append(result.Warnings, err.Error())
 		return result, nil
 	}
-	if stage == "receive" && config != nil && config.Mode != "rules" {
+	if len(warnings) > 0 {
+		result.Warnings = append(result.Warnings, warnings...)
+		err := fmt.Errorf("preset regex compatibility failure; the entire rule chain was not applied")
+		if stage == "receive" && (invalid || writer.stageMode(FailureStageRegex) != FailurePreserve) {
+			return stop(err)
+		}
+		return fail(err)
+	}
+	if writer.hasFilter {
 		pattern, err := dto.CompileUserRegex(config.Pattern, false)
 		if err != nil {
-			return nil, err
+			return stop(err)
 		}
-		match, found, err := pattern.Extract(result.Output)
-		if err != nil {
-			return fail(err)
-		}
+		writer.pattern = pattern
+		writer.regexes = nil
 		before := result.Output
-		if found {
-			result.Output = match
-			if config.TrimCapture {
-				result.Output = strings.TrimSpace(result.Output)
-			}
-		} else if config.MissingMatch == "error" {
-			return fail(fmt.Errorf("required reply extraction did not match"))
-		} else if config.MissingMatch == "empty" {
-			result.Output = ""
+		result.Output, _ = writer.transform(before)
+		writer.regexes = rules
+		if writer.transformErr != nil {
+			return fail(writer.transformErr)
 		}
 		result.Steps = append(result.Steps, TextRegexPreviewStep{Name: "extract", Before: before, After: result.Output, Changed: before != result.Output})
 	}
-	rules, err := compileChannelTextRegex(config, model, stage)
-	if err != nil {
-		return nil, err
-	}
-	imported, warnings := compileEffectivePresetTextRegex(preset, config, model, stage == "send")
-	if len(warnings) > 0 {
-		result.Steps = []TextRegexPreviewStep{} // Live compatibility validation precedes all transforms.
-		result.Warnings = append(result.Warnings, warnings...)
-		return fail(fmt.Errorf("preset regex compatibility failure; the entire rule chain was not applied"))
-	}
-	rules = append(rules, imported...)
 	deadline := time.Now().Add(2 * time.Second)
 	for _, rule := range rules {
-		if stage == "send" && (!slices.Contains(rule.roles, role) || rule.minDepth != nil && *rule.minDepth >= 0 && depth < *rule.minDepth || rule.maxDepth != nil && *rule.maxDepth >= 0 && depth > *rule.maxDepth) {
+		if stage == "send" && (input == "" || !rule.accepts(role, depth)) {
 			continue
 		}
 		if time.Now().After(deadline) {

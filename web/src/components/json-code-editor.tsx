@@ -52,10 +52,34 @@ export type JsonCodeEditorProps = Omit<
   onBlur?: () => void
   textareaRef?: (element: HTMLTextAreaElement | null) => void
   disabled?: boolean
+  tabNavigation?: boolean
   heightClassName?: string
   placeholder?: string
   ariaLabel?: string
   'data-form-root'?: string
+}
+
+// Inline form fields leave Tab to the browser. Reuse the editor's selection
+// and multiline indentation logic for the conventional bracket shortcuts.
+const indent = tab('  ')
+const formIndent: Plugin = (props, event) => {
+  if (
+    !(event instanceof KeyboardEvent) ||
+    event.type !== 'keydown' ||
+    event.defaultPrevented ||
+    event.altKey ||
+    event.shiftKey ||
+    event.isComposing ||
+    !(event.ctrlKey || event.metaKey) ||
+    (event.key !== '[' && event.key !== ']')
+  ) {
+    return
+  }
+  event.preventDefault()
+  return indent(
+    props,
+    new KeyboardEvent('keydown', { key: 'Tab', shiftKey: event.key === '[' })
+  )
 }
 
 export function JsonCodeEditor({
@@ -65,6 +89,7 @@ export function JsonCodeEditor({
   onBlur,
   textareaRef,
   disabled,
+  tabNavigation = false,
   heightClassName = 'h-56 min-h-56 max-h-56',
   placeholder,
   ariaLabel,
@@ -89,11 +114,11 @@ export function JsonCodeEditor({
   const editorPlugins = useMemo<Plugin[]>(
     () => [
       history(),
-      tab('  '),
+      tabNavigation ? formIndent : indent,
       jsonSmartEnter(),
       autoClose({ '"': '"', '{': '}', '[': ']' }),
     ],
-    []
+    [tabNavigation]
   )
 
   latestValueRef.current = value
@@ -179,7 +204,7 @@ export function JsonCodeEditor({
     textareaRef?.(textarea)
 
     return () => textareaRef?.(null)
-  }, [textareaRef])
+  }, [textareaRef, editorPlugins])
 
   useEffect(() => {
     const editor = editorRef.current
@@ -201,6 +226,14 @@ export function JsonCodeEditor({
     editor.textarea.disabled = Boolean(disabled)
     editor.textarea.id = id ?? ''
     editor.textarea.name = name ?? ''
+    if (tabNavigation) {
+      editor.textarea.setAttribute(
+        'aria-keyshortcuts',
+        'Control+[ Control+] Meta+[ Meta+]'
+      )
+    } else {
+      editor.textarea.removeAttribute('aria-keyshortcuts')
+    }
 
     if (ariaLabel) {
       editor.textarea.setAttribute('aria-label', ariaLabel)
@@ -233,6 +266,7 @@ export function JsonCodeEditor({
     }
   }, [
     ariaDescribedBy,
+    tabNavigation,
     ariaInvalid,
     ariaLabel,
     disabled,

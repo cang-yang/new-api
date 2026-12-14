@@ -11,23 +11,24 @@ import (
 // HistoryIntegrity is evidence about text at the compilation boundary, not
 // proof of provider delivery. Never attach chat text or reversible identifiers.
 type HistoryIntegrity struct {
-	Inputs            int    `json:"inputs"`
-	ExactInputs       int    `json:"exact_inputs"`
-	ChangedRole       string `json:"changed_role,omitempty"`
-	ChangeStage       string `json:"change_stage,omitempty"`
-	SendChanges       int    `json:"send_changes"`
-	Protocol          string `json:"protocol,omitempty"`
-	OriginalMessages  int    `json:"original_messages"`
-	EffectiveMessages int    `json:"effective_messages"`
-	Explicit          bool   `json:"explicit"`
-	Replies           int    `json:"replies"`
-	Exact             int    `json:"exact"`
-	ToolReplies       int    `json:"tool_replies"`
-	LatestInput       string `json:"latest_input"`
-	Status            string `json:"status"`
-	ChangedTurn       int    `json:"changed_turn,omitempty"`
-	SourceChars       int    `json:"source_chars,omitempty"`
-	ResultChars       int    `json:"result_chars,omitempty"`
+	PresetLastUserExpansions int    `json:"preset_last_user_expansions,omitempty"`
+	Inputs                   int    `json:"inputs"`
+	ExactInputs              int    `json:"exact_inputs"`
+	ChangedRole              string `json:"changed_role,omitempty"`
+	ChangeStage              string `json:"change_stage,omitempty"`
+	SendChanges              int    `json:"send_changes"`
+	Protocol                 string `json:"protocol,omitempty"`
+	OriginalMessages         int    `json:"original_messages"`
+	EffectiveMessages        int    `json:"effective_messages"`
+	Explicit                 bool   `json:"explicit"`
+	Replies                  int    `json:"replies"`
+	Exact                    int    `json:"exact"`
+	ToolReplies              int    `json:"tool_replies"`
+	LatestInput              string `json:"latest_input"`
+	Status                   string `json:"status"`
+	ChangedTurn              int    `json:"changed_turn,omitempty"`
+	SourceChars              int    `json:"source_chars,omitempty"`
+	ResultChars              int    `json:"result_chars,omitempty"`
 }
 
 type historyTurn struct{ role, text string }
@@ -90,6 +91,7 @@ func historyReply(fnName, args string, response *PresetScriptResponse) (string, 
 func inspectChatHistory(plan *AdaptationBasePlan, result *dto.GeneralOpenAIRequest, trace *PresetCompileTrace, explicit bool) *HistoryIntegrity {
 	source := plan.Matched.Messages
 	report := &HistoryIntegrity{OriginalMessages: len(plan.Original.Messages), EffectiveMessages: len(source), Explicit: explicit, LatestInput: "absent", Status: "completed"}
+	report.PresetLastUserExpansions = trace.presetLastUserExpansions
 	expected, complete := historyText(source, nil)
 	var last, delivered, first string
 	for i, m := range expected {

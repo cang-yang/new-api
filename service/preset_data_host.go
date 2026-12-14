@@ -17,11 +17,20 @@ func newPresetDataHost(config *dto.SillyTavernPresetConfig) (*presetDataHost, er
 	if err := common.Unmarshal(settings["prompt_order"], &orders); err != nil {
 		return nil, err
 	}
+	active := 0
+	for i, order := range orders {
+		var id int
+		if common.Unmarshal(order["character_id"], &id) == nil && id == 100001 {
+			active = i
+			break
+		}
+	}
 	for i := range orders {
 		var entries []map[string]json.RawMessage
 		if err := common.Unmarshal(orders[i]["order"], &entries); err != nil {
 			return nil, err
 		}
+		seen := make(map[string]bool, len(entries))
 		for _, entry := range entries {
 			var identifier string
 			if err := common.Unmarshal(entry["identifier"], &identifier); err != nil {
@@ -29,6 +38,22 @@ func newPresetDataHost(config *dto.SillyTavernPresetConfig) (*presetDataHost, er
 			}
 			if enabled, exists := config.EntryOverrides[identifier]; exists {
 				entry["enabled"], _ = common.Marshal(enabled)
+			}
+			seen[identifier] = true
+		}
+		// Match the compiler's explicit activation of previously unused prompts.
+		if i == active && len(config.EntryOverrides) != 0 {
+			var prompts []struct {
+				Identifier string `json:"identifier"`
+			}
+			if err := common.Unmarshal(settings["prompts"], &prompts); err != nil {
+				return nil, err
+			}
+			for _, p := range prompts {
+				if !seen[p.Identifier] && config.EntryOverrides[p.Identifier] {
+					id, _ := common.Marshal(p.Identifier)
+					entries = append(entries, map[string]json.RawMessage{"identifier": id, "enabled": json.RawMessage("true")})
+				}
 			}
 		}
 		orders[i]["order"], _ = common.Marshal(entries)

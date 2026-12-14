@@ -32,7 +32,7 @@ type presetChatSquash struct {
 	StopEnabled       bool   `json:"enable_stop_string"`
 }
 
-func applyPresetChatSquash(settings presetChatSquash, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, deadline time.Time) error {
+func applyPresetChatSquash(settings presetChatSquash, request *dto.GeneralOpenAIRequest, macro *presetMacroContext, deadline time.Time, response *PresetScriptResponse) error {
 	if !settings.Enabled {
 		return nil
 	}
@@ -47,6 +47,9 @@ func applyPresetChatSquash(settings presetChatSquash, request *dto.GeneralOpenAI
 		for index := range request.Messages {
 			text, ok := request.Messages[index].Content.(string)
 			if ok && settings.ConditionalTag != "" && strings.Contains(text, settings.ConditionalTag) {
+				if !found {
+					request.Messages = slices.Clone(request.Messages)
+				}
 				request.Messages[index].Content = strings.ReplaceAll(text, settings.ConditionalTag, "")
 				found = true
 			}
@@ -77,6 +80,7 @@ func applyPresetChatSquash(settings presetChatSquash, request *dto.GeneralOpenAI
 			if err := runPresetScript(settings.PostScript, value, &value, deadline); err != nil {
 				return presetScriptHookError("ChatSquash post-script", err)
 			}
+			response.requestHookExecuted = true
 		}
 		output = append(output, dto.Message{Role: role, Content: value})
 		text.Reset()

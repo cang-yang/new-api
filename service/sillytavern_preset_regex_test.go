@@ -84,6 +84,58 @@ func TestPreviewTextRegexMatchesChannelScopeAndRuleOrder(t *testing.T) {
 	assert.Equal(t, "other", other.Steps[0].Name)
 }
 
+func TestPreviewTextRegexExplainsImportedRuleAndRole(t *testing.T) {
+	preset := &dto.SillyTavernPresetConfig{EnableSendRegex: true, Preset: []byte(`{"prompts":[{"identifier":"main"}],"prompt_order":[{"order":[]}],"extensions":{"regex_scripts":[{"id":"original","placement":[1],"findRegex":"/^/","replaceString":"!"},{"id":"helper","placement":[1],"findRegex":"/^/","replaceString":"hi"}]}}`)}
+	cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{{ID: "copy", Stage: "send", SourceScriptID: "original", Action: "replace", Disabled: true}}}
+	test, err := PreviewTextRegex(cfg, preset, "m", "send", "system", 0, "sample")
+	require.NoError(t, err)
+	require.NotNil(t, test.SendRules)
+	require.Len(t, test.SendRules.Rules, 3)
+	for i, status := range []string{"disabled", "owned", "role"} {
+		assert.Equal(t, status, test.SendRules.Rules[i].Status)
+	}
+	assert.Empty(t, test.Steps)
+	cfg.Models = []string{"different"}
+	test, err = PreviewTextRegex(cfg, preset, "m", "send", "user", 0, "sample")
+	require.NoError(t, err)
+	require.Equal(t, "hi!sample", test.Output)
+	require.Len(t, test.SendRules.Rules, 3)
+	assert.Equal(t, "model", test.SendRules.Rules[0].Status)
+	assert.Equal(t, "changed", test.SendRules.Rules[1].Status)
+}
+
+func TestPreviewConflictingPresetRegexScope(t *testing.T) {
+	raw := []byte(`{"prompts":[{"identifier":"main"}],"prompt_order":[{"order":[]}],"extensions":{
+		"regex_scripts":[
+			{"id":"history","placement":[2],"findRegex":"text","replaceString":"original","disabled":true},
+			{"id":"panel","placement":[2],"findRegex":"text","replaceString":"display","markdownOnly":true}
+		],
+		"SPreset":{"RegexBinding":{"regexes":[
+			{"id":"history","placement":[2],"findRegex":"text","replaceString":"edited","minDepth":10,"markdownOnly":true,"promptOnly":true},
+			{"id":"panel","placement":[2],"findRegex":"text","replaceString":"display","markdownOnly":true,"disabled":true}
+		]}}
+	}}`)
+	for _, tc := range []struct {
+		source, stage, role string
+		depth               int
+		override            map[string]bool
+		want                string
+	}{
+		{"tavern", "receive", "assistant", 0, nil, "text"},
+		{"tavern", "receive", "assistant", 0, map[string]bool{"history": true}, "original"},
+		{"spreset", "receive", "assistant", 0, nil, "text"},
+		{"spreset", "send", "assistant", 9, nil, "text"},
+		{"spreset", "send", "assistant", 10, nil, "edited"},
+		{"spreset", "send", "user", 10, nil, "text"},
+		{"spreset", "send", "assistant", 10, map[string]bool{"history": false, "panel": true}, "text"},
+	} {
+		preset := &dto.SillyTavernPresetConfig{Preset: raw, RegexConflictSource: tc.source, EnableEmbeddedRegex: true, EnableSendRegex: true, RegexOverrides: tc.override}
+		result, err := PreviewTextRegex(nil, preset, "model", tc.stage, tc.role, tc.depth, "text")
+		require.NoError(t, err)
+		assert.Equal(t, tc.want, result.Output, "%+v", tc)
+	}
+}
+
 func TestPreviewTextRegexRespectsSendGateRoleAndDepth(t *testing.T) {
 	depth := 0
 	config := &dto.ResponseTextFilter{Mode: "rules", Rules: []dto.TextRegexRule{{ID: "send", Name: "send", Stage: "send", Action: "replace", Pattern: `/secret/g`, Replacement: "clean", Roles: []string{"user"}, MaxDepth: &depth}}}
@@ -131,9 +183,72 @@ func TestPreviewTextRegexReportsAtomicFallback(t *testing.T) {
 	assert.True(t, got.RolledBack)
 	assert.NotEmpty(t, got.Warnings)
 	assert.Empty(t, got.Steps, "compatibility failures prevent the entire chain from starting")
+	require.NotNil(t, got.ReceiveRules)
+	require.Equal(t, "before_receive", got.ReceiveRules.Checkpoint)
+	require.Equal(t, "unsupported", got.ReceiveRules.Rules[1].Status)
+	strict := *config
+	strict.FailurePolicy = "error"
+	_, err = PreviewTextRegex(&strict, preset, "m", "receive", "assistant", 0, "secret")
+	require.Error(t, err)
+	depth := 1
+	strict.Rules = []dto.TextRegexRule{{ID: "history", Stage: "receive", Action: "extract", Pattern: "(secret)", MinDepth: &depth, MissingMatch: "error"}}
+	got, err = PreviewTextRegex(&strict, preset, "m", "receive", "assistant", 0, "secret")
+	require.NoError(t, err)
+	require.True(t, got.RolledBack)
+	for _, policy := range []string{"passthrough", "error"} {
+		preset.RegexFailurePolicy = policy
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		w := BeginResponseTextFilterWithPreset(ctx, config, preset, "m")
+		require.NotNil(t, w)
+		const body = `{"choices":[{"message":{"content":"secret"},"finish_reason":"stop"}]}`
+		_, err = w.WriteString(body)
+		require.NoError(t, err)
+		err = w.Finish(ctx, true)
+		if policy == "passthrough" {
+			require.NoError(t, err)
+			assert.Equal(t, body, rec.Body.String())
+		} else {
+			require.Error(t, err)
+			assert.Empty(t, rec.Body.String())
+		}
+	}
 	preset.RegexFailurePolicy = "error"
 	_, err = PreviewTextRegex(config, preset, "m", "receive", "assistant", 0, "secret")
 	require.Error(t, err, "a strict source must not be weakened by another source")
+}
+
+func TestReceiveCompatibilityPreservesOnlyValidatedCheckpoints(t *testing.T) {
+	for _, tc := range []struct {
+		pattern   string
+		mandatory bool
+		want      string
+	}{
+		{"x", false, "restored"},
+		{"[", false, ""},
+		{"x", true, ""},
+	} {
+		preset := &dto.SillyTavernPresetConfig{EnableEmbeddedRegex: true, RegexFailurePolicy: "passthrough", ToolText: &dto.SillyTavernToolText{Enabled: true, Name: "private_reply", Argument: "body"}, Preset: []byte(`{"prompts":[{"identifier":"main"}],"prompt_order":[{"order":[]}],"extensions":{"regex_scripts":[{"id":"macro","placement":[2],"findRegex":"` + tc.pattern + `","replaceString":"{{user}}"}]}}`)}
+		filter := &dto.ResponseTextFilter{Mode: "rules", FailurePolicy: "passthrough"}
+		if tc.mandatory {
+			filter.Rules = []dto.TextRegexRule{{ID: "must", Stage: "receive", Action: "extract", Pattern: "(restored)", MissingMatch: "error"}}
+		}
+		rec := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(rec)
+		w := BeginResponseTextFilterWithPreset(ctx, filter, preset, "m")
+		require.NotNil(t, w)
+		_, err := w.WriteString(`{"choices":[{"index":0,"message":{"role":"assistant","tool_calls":[{"id":"c","type":"function","function":{"name":"private_reply","arguments":"{\"body\":\"restored\"}"}}]},"finish_reason":"tool_calls"}]}`)
+		require.NoError(t, err)
+		err = w.Finish(ctx, true)
+		if tc.want == "" {
+			require.Error(t, err)
+			assert.Empty(t, rec.Body.String())
+		} else {
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, gjson.Get(rec.Body.String(), "choices.0.message.content").String())
+		}
+		assert.NotContains(t, rec.Body.String(), "private_reply")
+	}
 }
 
 func TestImportedRegexOwnsOnlyItsLinkedDirection(t *testing.T) {
@@ -248,6 +363,61 @@ func TestSendTextRegexOptInScopesAndMetadata(t *testing.T) {
 	}
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	assert.Nil(t, BeginResponseTextFilter(ctx, config, "m"), "send-only rules must not buffer streaming responses")
+}
+
+func TestSendRegexNoOpAndOrderedToolFields(t *testing.T) {
+	cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{{ID: "clean", Stage: "send", Action: "replace", Pattern: "secret", Replacement: "clean"}}}
+	const schema = `{"type":"object","properties":{"z":{"type":"string"},"a":{"type":"number"}},"required":["z","a"]}`
+	request := &dto.GeneralOpenAIRequest{Model: "m", Tools: []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "demo", Parameters: []byte(schema)}}}, Messages: []dto.Message{{Role: "user", Content: "unchanged"}}}
+	for _, pattern := range []string{"secret", "unchanged"} {
+		cfg.Rules[0].Pattern = pattern
+		cfg.Rules[0].Replacement = "$0"
+		got, err := ApplyRequestTextRegex(cfg, nil, request, "m")
+		require.NoError(t, err)
+		assert.Same(t, request, got, "an unchanged field does not require a request conversion")
+	}
+	cfg.Rules[0].Pattern = "secret"
+	cfg.Rules[0].Replacement = "clean"
+	request.Messages[0].Content = "secret"
+	got, err := ApplyRequestTextRegex(cfg, nil, request, "m")
+	require.NoError(t, err)
+	chat := got.(*dto.GeneralOpenAIRequest)
+	assert.Equal(t, schema, string(chat.Tools[0].Function.Parameters))
+	assert.Equal(t, "clean", chat.Messages[0].Content)
+	assert.Equal(t, "secret", request.Messages[0].Content)
+	cfg.Rules = append(cfg.Rules, dto.TextRegexRule{ID: "restore", Stage: "send", Action: "replace", Pattern: "clean", Replacement: "secret"})
+	restored, err := ApplyRequestTextRegex(cfg, nil, request, "m")
+	require.NoError(t, err)
+	assert.Same(t, request, restored, "the final result, not individual rule hits, determines whether conversion is needed")
+}
+
+func TestSendRegexMultipleEscapedTextFields(t *testing.T) {
+	cfg := &dto.ResponseTextFilter{Mode: "rules", EnableSend: true, Rules: []dto.TextRegexRule{{ID: "edit", Stage: "send", Action: "replace", Roles: []string{"system", "assistant", "user"}, Pattern: `/MARK/g`, Replacement: "甲\"\\\n乙"}}}
+	const tools = `[{"type":"function","name":"demo","parameters":{"type":"object","properties":{"z":{"type":"string","description":"MARK"},"a":{"type":"number"}}}}]`
+	for _, tc := range []struct {
+		request   dto.Request
+		raw       string
+		edited    []string
+		protected string
+	}{
+		{&dto.ClaudeRequest{}, `{"model":"m","system":"MARK","messages":[{"role":"user","content":[{"type":"text","text":"MARK"},{"type":"text","text":"MARK"}]},{"role":"assistant","content":[{"type":"thinking","thinking":"MARK"}]}]}`, []string{"system", "messages.0.content.0.text", "messages.0.content.1.text"}, "messages.1.content.0.thinking"},
+		{&dto.GeminiChatRequest{}, `{"contents":[{"role":"model","parts":[{"text":"MARK"},{"text":"MARK","thought":true}]}],"systemInstruction":{"parts":[{"text":"MARK"}]}}`, []string{"systemInstruction.parts.0.text", "contents.0.parts.0.text"}, "contents.0.parts.1.text"},
+		{&dto.OpenAIResponsesRequest{}, `{"model":"m","instructions":"MARK","input":"MARK","tools":` + tools + `}`, []string{"instructions", "input"}, "tools.0.parameters.properties.z.description"},
+		{&dto.GeneralOpenAIRequest{}, `{"model":"m","messages":[{"role":"system","content":"MARK"},{"role":"user","content":"MARK"},{"role":"tool","tool_call_id":"x","content":"MARK"}]}`, []string{"messages.0.content", "messages.1.content"}, "messages.2.content"},
+	} {
+		require.NoError(t, common.Unmarshal([]byte(tc.raw), tc.request))
+		got, err := ApplyRequestTextRegex(cfg, nil, tc.request, "m")
+		require.NoError(t, err)
+		raw, err := common.Marshal(got)
+		require.NoError(t, err)
+		for _, path := range tc.edited {
+			assert.Equal(t, "甲\"\\\n乙", gjson.GetBytes(raw, path).String(), path)
+		}
+		assert.Equal(t, "MARK", gjson.GetBytes(raw, tc.protected).String(), tc.protected)
+		if response, ok := got.(*dto.OpenAIResponsesRequest); ok {
+			assert.Equal(t, tools, string(response.Tools))
+		}
+	}
 }
 
 func TestSendTextRegexNativeProtocols(t *testing.T) {

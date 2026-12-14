@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -80,6 +81,54 @@ func TestDraftReviewPreservesOriginalAndRetriesOnlyFailedStage(t *testing.T) {
 	require.Equal(t, materials[2], materials[3])
 	require.Equal(t, `前<game>$1\雪</game>后`, run.Text)
 	require.Equal(t, "busy", run.Attempts[0].Rule)
+}
+
+// Scope an operator-defined output constraint to B. The client may use first
+// person in dialogue and thoughts; neither field should cause a new attempt.
+func TestReviewOnlyRuleChecksDeliveredTextWithoutChangingDraft(t *testing.T) {
+	const bad = "（我收起雨伞。）\n「我记得时间。」\n“我是来还书的。”"
+	const good = "（她收起雨伞。）\n「我记得时间。」\n“我是来还书的。”"
+	const initial = "（我推开门。）"
+	const rule = "first person in action"
+	for _, tc := range []struct {
+		name, action, second, outcome, want string
+		reviews                             int
+	}{
+		{"observe never resends", "observe", good, "reviewed", bad, 1},
+		{"retry only review", "retry", good, "reviewed", good, 2},
+		{"exhausted uses client draft", "retry", bad, "fallback", initial, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			plan, err := Compile(Config{
+				Template: "{{draft}}",
+				ReviewRetry: &Retry{Extra: new(1), Rules: []ErrorRule{{
+					Name: rule, Action: tc.action,
+					Match: Match{Type: "regex", Pattern: `(?m)^[\t ]*（[^（）\r\n]*我[^（）\r\n]*）[\t ]*\r?$`},
+				}}},
+			})
+			require.NoError(t, err)
+			drafts, reviews := 0, 0
+			got, err := plan.Run(t.Context(), func(_ context.Context, stage Stage, material string) (Reply, *Failure) {
+				if stage == Draft {
+					drafts++
+					return Reply{Text: initial, BeforeRegex: new("original manuscript")}, nil
+				}
+				reviews++
+				require.Equal(t, "original manuscript", material)
+				if reviews == 1 {
+					return Reply{Text: bad}, nil
+				}
+				return Reply{Text: tc.second}, nil
+			})
+			require.NoError(t, err)
+			require.Equal(t, 1, drafts)
+			require.Equal(t, tc.reviews, reviews)
+			require.Equal(t, tc.outcome, got.Outcome)
+			require.Equal(t, tc.want, got.Text)
+			require.Empty(t, got.Attempts[0].Rule)
+			require.Equal(t, rule, got.Attempts[1].Rule)
+		})
+	}
 }
 
 func TestDraftReviewLimitsAndFallback(t *testing.T) {
@@ -205,6 +254,51 @@ func TestReviewRulesUseOneCandidateAndNeverAlterFallback(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, "review_regex_failed", r.Decision.Reason)
 	require.Empty(t, r.Text)
+}
+
+func TestReviewPreparationReportsOriginalPositionsWithoutMixingRuns(t *testing.T) {
+	p, err := Compile(Config{
+		DraftRules: []dto.TextRegexRule{
+			{ID: "off", Disabled: true, Action: "replace", Pattern: "["},
+			{ID: "same", Action: "replace", Pattern: `/x/g`, Replacement: "$0"},
+			{ID: "pick", Action: "extract", Pattern: `x+`, Replacement: "$0", MissingMatch: "error"},
+			{ID: "miss", Action: "replace", Pattern: `never`},
+		},
+		MaterialRules: []dto.TextRegexRule{{ID: "wrap", Action: "replace", Pattern: `x+`, Replacement: "OK"}},
+		Template:      "{{draft}}", Mode: "any", Conditions: []Match{{Type: "equals", Pattern: "OK"}},
+	})
+	require.NoError(t, err)
+	first, err := p.Decide("xx")
+	require.NoError(t, err)
+	second, err := p.Decide("zz")
+	require.Error(t, err)
+	require.NotNil(t, first.Preparation)
+	require.NotNil(t, second.Preparation)
+	assert.Equal(t, []RuleStep{{1, "disabled", 0}, {2, "matched", 2}, {3, "matched", 1}, {4, "no_match", 0}}, first.Preparation.Draft)
+	assert.Equal(t, []RuleStep{{1, "changed", 1}}, first.Preparation.Material)
+	assert.Equal(t, "any", first.Preparation.Mode)
+	assert.Equal(t, []bool{true}, first.Matches)
+	assert.Equal(t, []RuleStep{{1, "disabled", 0}, {2, "no_match", 0}, {3, "required", 0}, {4, "not_run", 0}}, second.Preparation.Draft)
+	assert.Equal(t, []RuleStep{{1, "not_run", 0}}, second.Preparation.Material)
+	assert.Equal(t, "draft", second.Preparation.StoppedAt)
+	assert.Empty(t, second.Matches)
+}
+
+func TestReviewReportsEmptyOutputSeparatelyFromMissingCapture(t *testing.T) {
+	p, err := Compile(Config{Pattern: `<g>(.*?)</g>`, Group: 1, Template: "{{draft}}",
+		MaterialRules: []dto.TextRegexRule{{ID: "empty", Action: "extract", Pattern: "absent", MissingMatch: "empty", Replacement: "$0"}}})
+	require.NoError(t, err)
+	miss, err := p.Decide("no tags")
+	require.NoError(t, err)
+	require.NotNil(t, miss.Preparation)
+	assert.Equal(t, "capture", miss.Preparation.StoppedAt)
+	assert.Equal(t, "not_run", miss.Preparation.Material[0].Status)
+	empty, err := p.Decide("<g>abc</g>")
+	require.Error(t, err)
+	require.NotNil(t, empty.Preparation)
+	assert.Equal(t, "material", empty.Preparation.StoppedAt)
+	assert.True(t, empty.Preparation.Empty)
+	assert.Equal(t, []RuleStep{{1, "changed", 0}}, empty.Preparation.Material)
 }
 
 func TestDraftReviewCaptureControlsReviewInputIndependentlyOfMerge(t *testing.T) {

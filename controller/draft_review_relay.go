@@ -125,10 +125,12 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 	n := 0
 	type stageEvidence struct {
 		draftreview.Attempt
-		UpstreamStatus int    `json:"upstream_status,omitempty"`
-		AuditID        int64  `json:"audit_id,omitempty"`
-		OutputID       string `json:"output_id,omitempty"`
+		UpstreamStatus     int                         `json:"upstream_status,omitempty"`
+		AuditID            int64                       `json:"audit_id,omitempty"`
+		OutputID           string                      `json:"output_id,omitempty"`
+		PreparationFailure *service.PreparationFailure `json:"preparation_failure,omitempty"`
 	}
+	preparationFailures := make(map[int]*service.PreparationFailure)
 	var auditIDs []int64
 	var httpStatuses []int
 	run, err := p.Run(ctx, func(ctx context.Context, s draftreview.Stage, material string) (draftreview.Reply, *draftreview.Failure) {
@@ -200,6 +202,12 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 		defer stopAttempt()
 		st, e := prepareDraftStage(c, attemptCtx, child, raw, ref.Model, material)
 		if e != nil {
+			var prep *stagePreparationError
+			if errors.As(e, &prep) {
+				preparationFailures[idx] = prep.failure
+			} else {
+				preparationFailures[idx] = service.DescribePreparationFailure(e, nil)
+			}
 			return draftreview.Reply{}, &draftreview.Failure{Cause: e}
 		}
 		n++
@@ -225,7 +233,12 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 			gate.Circuit = circuit
 			defer gate.Close()
 		}
-		apiErr, _ := deliverChannelAttempt(st.ctx, types.RelayFormatOpenAI, st.info)
+		apiErr, admitted := deliverChannelAttempt(st.ctx, types.RelayFormatOpenAI, st.info)
+		if !admitted {
+			if failure, ok := st.ctx.Get("preparation_failure"); ok {
+				preparationFailures[idx], _ = failure.(*service.PreparationFailure)
+			}
+		}
 		if st.ctx.GetBool("composite_dispatched") {
 			dispatches++
 		}
@@ -263,6 +276,7 @@ func relayDraftReview(c *gin.Context, parent *relaycommon.RelayInfo, req *dto.Ge
 	attempts := make([]stageEvidence, len(run.Attempts))
 	for i, attempt := range run.Attempts {
 		attempts[i] = stageEvidence{Attempt: attempt, AuditID: auditIDs[i], UpstreamStatus: httpStatuses[i]}
+		attempts[i].PreparationFailure = preparationFailures[i]
 		if stage := pending[attempt.Stage].s; attempt.Outcome == "accepted" && stage != nil {
 			attempts[i].OutputID = service.CaptureAcceptedStage(stage.ctx, stage.writer.body.Bytes())
 		}

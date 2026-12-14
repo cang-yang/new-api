@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 // presetResponseRegex is the shared bounded executor for both channel rules and
 // preset scripts. Callers select explicit text slots and direction.
 type presetResponseRegex struct {
+	evidence     *RuleResult
 	id           string
 	name         string
 	pattern      *regexp2.Regexp
@@ -64,15 +66,27 @@ func compilePresetTextRegex(config *dto.SillyTavernPresetConfig, model string, s
 // is local to this channel and direction, including disabled copies. Never
 // mutate either configuration or keep cross-request deduplication state.
 func compileEffectivePresetTextRegex(config *dto.SillyTavernPresetConfig, channel *dto.ResponseTextFilter, model string, send bool) ([]presetResponseRegex, []string) {
+	rules, warnings, _ := compilePresetRules(config, channel, model, send, nil)
+	return rules, warnings
+}
+
+func sendPlacement(script dto.SillyTavernRegexScript) bool {
+	return (!script.MarkdownOnly || script.PromptOnly) && (slices.Contains(script.Placement, 1) || slices.Contains(script.Placement, 2))
+}
+
+// Unsupported macros can follow an explicit optional-stage policy. Invalid
+// configuration is never a compatibility fallback, even in a mixed chain.
+func compilePresetRules(config *dto.SillyTavernPresetConfig, channel *dto.ResponseTextFilter, model string, send bool, report *RuleReport) ([]presetResponseRegex, []string, bool) {
 	if config == nil || (send && !config.EnableSendRegex) || (!send && !config.EnableEmbeddedRegex) || (len(config.Models) > 0 && !slices.Contains(config.Models, model)) {
-		return nil, nil
+		return nil, nil, false
 	}
 	preset, err := config.ParseAndValidate()
 	if err != nil {
-		return nil, []string{err.Error()}
+		return nil, []string{err.Error()}, true
 	}
 	var compiled []presetResponseRegex
 	var warnings []string
+	invalid := false
 	owned := make(map[string]bool)
 	if channel != nil && channel.Mode == "rules" && (len(channel.Models) == 0 || slices.Contains(channel.Models, model)) {
 		stage := "receive"
@@ -85,8 +99,15 @@ func compileEffectivePresetTextRegex(config *dto.SillyTavernPresetConfig, channe
 			}
 		}
 	}
-	for _, script := range preset.Extensions.RegexScripts {
-		if owned[script.ID] {
+	for i, script := range preset.Extensions.RegexScripts {
+		if send && !sendPlacement(script) || !send && (!slices.Contains(script.Placement, 2) || script.PromptOnly != script.MarkdownOnly) {
+			continue
+		}
+		step := report.add("preset", i+1, script.ScriptName, script.ID, "not_run")
+		if owned[script.CopyID()] {
+			if step != nil {
+				step.Status = "owned"
+			}
 			continue
 		}
 		enabled := !script.Disabled
@@ -94,13 +115,13 @@ func compileEffectivePresetTextRegex(config *dto.SillyTavernPresetConfig, channe
 			enabled = override
 		}
 		if !enabled || script.FindRegex == "" {
+			if step != nil {
+				step.Status = "disabled"
+			}
 			continue
 		}
 		roles := []string{"assistant"}
 		if send {
-			if script.MarkdownOnly && !script.PromptOnly {
-				continue
-			}
 			roles = nil
 			if slices.Contains(script.Placement, 1) {
 				roles = append(roles, "user")
@@ -108,16 +129,26 @@ func compileEffectivePresetTextRegex(config *dto.SillyTavernPresetConfig, channe
 			if slices.Contains(script.Placement, 2) {
 				roles = append(roles, "assistant")
 			}
-			if len(roles) == 0 {
-				continue
-			}
-		} else if !slices.Contains(script.Placement, 2) || script.PromptOnly && !script.MarkdownOnly || script.MarkdownOnly && !script.PromptOnly {
-			continue
 		}
 		if !send && script.MinDepth != nil && *script.MinDepth > 0 {
+			if step != nil {
+				step.Status = "depth"
+			}
+			continue
+		}
+		re, global, err := dto.CompileTextRegex(script.FindRegex)
+		if err != nil {
+			invalid = true
+			if step != nil {
+				step.Status = "invalid"
+			}
+			warnings = append(warnings, fmt.Sprintf("embedded regex %q cannot be compiled; the entire chain follows the failure policy", script.ID))
 			continue
 		}
 		if script.SubstituteRegex != 0 {
+			if step != nil {
+				step.Status = "unsupported"
+			}
 			warnings = append(warnings, fmt.Sprintf("embedded regex %q requires unsupported find-pattern macro substitution; the entire chain follows the failure policy", script.ID))
 			continue
 		}
@@ -127,29 +158,40 @@ func compileEffectivePresetTextRegex(config *dto.SillyTavernPresetConfig, channe
 			unsupportedMacro = unsupportedMacro || strings.Contains(trim, "{{")
 		}
 		if unsupportedMacro {
+			if step != nil {
+				step.Status = "unsupported"
+			}
 			warnings = append(warnings, fmt.Sprintf("embedded regex %q requires unsupported replacement/trim macros; the entire chain follows the failure policy", script.ID))
 			continue
 		}
-		re, global, err := dto.CompileTextRegex(script.FindRegex)
-		if err != nil {
-			warnings = append(warnings, fmt.Sprintf("embedded regex %q cannot be compiled; the entire chain follows the failure policy", script.ID))
-			continue
-		}
-		compiled = append(compiled, presetResponseRegex{id: script.ID, name: script.ScriptName, pattern: re, global: global, replaceBy: replacement, trimStrings: script.TrimStrings, roles: roles, minDepth: script.MinDepth, maxDepth: script.MaxDepth})
+		compiled = append(compiled, presetResponseRegex{evidence: step, id: script.ID, name: script.ScriptName, pattern: re, global: global, replaceBy: replacement, trimStrings: script.TrimStrings, roles: roles, minDepth: script.MinDepth, maxDepth: script.MaxDepth})
 	}
-	return compiled, warnings
+	return compiled, warnings, invalid
 }
 
 func compileChannelTextRegex(config *dto.ResponseTextFilter, model, stage string) ([]presetResponseRegex, error) {
+	return compileChannelRules(config, model, stage, nil)
+}
+
+func compileChannelRules(config *dto.ResponseTextFilter, model, stage string, report *RuleReport) ([]presetResponseRegex, error) {
 	if config == nil || config.Mode != "rules" || stage == "send" && !config.EnableSend || len(config.Models) > 0 && !slices.Contains(config.Models, model) {
 		return nil, nil
 	}
 	if err := config.Validate(); err != nil {
+		report.invalidChannel(config, stage)
 		return nil, err
 	}
 	var rules []presetResponseRegex
-	for _, rule := range config.Rules {
-		if rule.Disabled || rule.Stage != stage || stage == "receive" && rule.MinDepth != nil && *rule.MinDepth > 0 {
+	for i, rule := range config.Rules {
+		if rule.Stage != stage {
+			continue
+		}
+		if rule.Disabled {
+			report.add("channel", i+1, rule.Name, rule.ID, "disabled")
+			continue
+		}
+		if stage == "receive" && rule.MinDepth != nil && *rule.MinDepth > 0 {
+			report.add("channel", i+1, rule.Name, rule.ID, "depth")
 			continue
 		}
 		re, global, err := dto.CompileTextRegex(rule.Pattern)
@@ -160,11 +202,42 @@ func compileChannelTextRegex(config *dto.ResponseTextFilter, model, stage string
 		if len(roles) == 0 {
 			roles = []string{"user", "assistant"}
 		}
-		rules = append(rules, presetResponseRegex{id: rule.ID, name: rule.Name, pattern: re, global: global, replaceBy: presetRegexMatchMacro.ReplaceAllLiteralString(rule.Replacement, "$0"), extract: rule.Action == "extract", missingEmpty: rule.MissingMatch == "empty", missingError: rule.MissingMatch == "error", trimCapture: rule.TrimCapture, trimStrings: rule.TrimStrings, roles: roles, minDepth: rule.MinDepth, maxDepth: rule.MaxDepth})
+		rules = append(rules, presetResponseRegex{evidence: report.add("channel", i+1, rule.Name, rule.ID, "not_run"), id: rule.ID, name: rule.Name, pattern: re, global: global, replaceBy: presetRegexMatchMacro.ReplaceAllLiteralString(rule.Replacement, "$0"), extract: rule.Action == "extract", missingEmpty: rule.MissingMatch == "empty", missingError: rule.MissingMatch == "error", trimCapture: rule.TrimCapture, trimStrings: rule.TrimStrings, roles: roles, minDepth: rule.MinDepth, maxDepth: rule.MaxDepth})
 	}
 	return rules, nil
 }
 
 func (r presetResponseRegex) replace(value string) (string, error) {
-	return (textregex.Rule{Pattern: r.pattern, Global: r.global, ReplaceBy: r.replaceBy, TrimStrings: r.trimStrings, Extract: r.extract, MissingEmpty: r.missingEmpty, MissingError: r.missingError, TrimCapture: r.trimCapture}).Replace(value, maxFilteredResponseBytes)
+	var matches *int
+	if r.evidence != nil {
+		r.evidence.Checked++
+		matches = &r.evidence.Matches
+	}
+	output, err := (textregex.Rule{Pattern: r.pattern, Global: r.global, ReplaceBy: r.replaceBy, TrimStrings: r.trimStrings, Extract: r.extract, MissingEmpty: r.missingEmpty, MissingError: r.missingError, TrimCapture: r.trimCapture}).ReplaceCounting(value, maxFilteredResponseBytes, matches)
+	if r.evidence != nil {
+		if errors.Is(err, textregex.ErrRequiredMatch) {
+			r.evidence.Status = "required"
+		} else if err != nil {
+			r.evidence.Status = "failed"
+		} else if output != value {
+			r.evidence.Changed++
+		}
+	}
+	return output, err
+}
+
+func (r presetResponseRegex) accepts(role string, depth int) bool {
+	if !slices.Contains(r.roles, role) {
+		if r.evidence != nil {
+			r.evidence.RoleSkipped++
+		}
+		return false
+	}
+	if r.minDepth != nil && *r.minDepth >= 0 && depth < *r.minDepth || r.maxDepth != nil && *r.maxDepth >= 0 && depth > *r.maxDepth {
+		if r.evidence != nil {
+			r.evidence.DepthSkipped++
+		}
+		return false
+	}
+	return true
 }

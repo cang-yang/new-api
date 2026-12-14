@@ -57,6 +57,54 @@ const config = {
   },
 }
 
+test('raw upgrades discard dangling switch references and preserve explicit false for matching IDs', async () => {
+  const previous = JSON.stringify({
+    ...config,
+    entry_overrides: { first: false, second: true },
+    regex_overrides: { gone: false },
+  })
+  const next = await importPresetConfiguration(
+    { ...config.preset, prompts: [config.preset.prompts[0]] },
+    previous,
+    'v2.json'
+  )
+  expect(next.entry_overrides).toEqual({ first: false })
+  expect(next.regex_overrides).toEqual({})
+})
+
+test('only unchanged enabled helper sources retain digest approval across raw updates', async () => {
+  const digest =
+    'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
+  const previous = JSON.stringify({
+    ...config,
+    companion_scripts: { a: digest, b: digest, c: digest },
+  })
+  const updated = {
+    ...config.preset,
+    extensions: {
+      tavern_helper: {
+        scripts: [
+          { type: 'script', id: 'a', enabled: true, content: 'abc' },
+          { type: 'script', id: 'b', enabled: true, content: 'changed' },
+          {
+            type: 'folder',
+            enabled: false,
+            scripts: [
+              { type: 'script', id: 'c', enabled: true, content: 'abc' },
+            ],
+          },
+        ],
+      },
+    },
+  }
+  const imported = await importPresetConfiguration(
+    updated,
+    previous,
+    'next.json'
+  )
+  expect(imported.companion_scripts).toEqual({ a: digest })
+})
+
 test('reimporting a preset preserves the complete channel delivery configuration', async () => {
   const previous = {
     ...config,
@@ -108,6 +156,37 @@ test('reimport keeps the chosen regex source only for the same raw preset', asyn
   )
   expect(changed.regex_conflict_source).toBeUndefined()
   expect(changed.entry_overrides).toEqual({ first: false })
+})
+
+test('standalone reimport preserves the local association after editing when the actual preset is identical', async () => {
+  const prior = await importPresetConfiguration(config.preset, '', 'first.json')
+  const edited = {
+    ...prior,
+    preset: { ...config.preset, name: 'Edited locally' },
+  }
+  const exported = {
+    ...edited,
+    source_preset_id: 'b'.repeat(64),
+    user: 'Updated user',
+    preset: Object.fromEntries(Object.entries(edited.preset).reverse()),
+  }
+  const result = await importPresetConfiguration(
+    exported,
+    JSON.stringify(edited),
+    'export.json'
+  )
+  expect(result.source_preset_id).toBe(prior.source_preset_id)
+  expect(result.user).toBe('Updated user')
+  expect(result.preset).toEqual(exported.preset)
+  const different = await importPresetConfiguration(
+    { ...exported, preset: { ...edited.preset, name: 'Another' } },
+    JSON.stringify(edited),
+    'changed.json'
+  )
+  expect(different.source_preset_id).not.toBe(prior.source_preset_id)
+  expect(different.source_preset_id).not.toBe(exported.source_preset_id)
+  const elsewhere = await importPresetConfiguration(exported, '', 'copy.json')
+  expect(elsewhere.source_preset_id).not.toBe(exported.source_preset_id)
 })
 
 test('importing an adaptation configuration preserves its contract instead of previous settings', async () => {

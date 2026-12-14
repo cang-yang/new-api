@@ -26,6 +26,44 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func TestPresetTextBaselineRoundTrip(t *testing.T) {
+	var config dto.SillyTavernPresetConfig
+	hash := strings.Repeat("a", 64)
+	raw := fmt.Sprintf(`{
+		"controls":{"text_source":{"p":{"template":"%s","values":["%s"]}}},
+		"preset":{"prompts":[{"identifier":"p","content":"Hello"}],"prompt_order":[{"order":[{"identifier":"p","enabled":true}]}]}
+	}`, hash, hash)
+	require.NoError(t, common.Unmarshal([]byte(raw), &config))
+	_, err := config.ParseAndValidate()
+	require.NoError(t, err)
+	saved, err := common.Marshal(config)
+	require.NoError(t, err)
+	assert.Equal(t, hash, gjson.GetBytes(saved, "controls.text_source.p.values.0").String())
+	assert.False(t, gjson.GetBytes(saved, "preset.controls").Exists())
+	require.NoError(t, common.Unmarshal([]byte(strings.Replace(raw, hash, "not-a-digest", 1)), &config))
+	_, err = config.ParseAndValidate()
+	require.Error(t, err)
+}
+
+func TestPresetVariableBaselineRoundTrip(t *testing.T) {
+	key, value := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	var config dto.SillyTavernPresetConfig
+	raw := fmt.Sprintf(`{"controls":{"variable_source":{"%s":"%s"}},"preset":{"prompts":[{"identifier":"p","content":"Hello"}],"prompt_order":[{"order":[{"identifier":"p","enabled":true}]}]}}`, key, value)
+	require.NoError(t, common.UnmarshalJsonStr(raw, &config))
+	_, err := config.ParseAndValidate()
+	require.NoError(t, err)
+	saved, err := common.Marshal(config)
+	require.NoError(t, err)
+	assert.Equal(t, value, gjson.GetBytes(saved, "controls.variable_source."+key).String())
+	assert.False(t, gjson.GetBytes(saved, "preset.controls").Exists())
+	for _, bad := range []string{strings.Replace(raw, key, "not-a-hash", 1), strings.Replace(raw, value, strings.Repeat("z", 64), 1)} {
+		var invalid dto.SillyTavernPresetConfig
+		require.NoError(t, common.UnmarshalJsonStr(bad, &invalid))
+		_, err = invalid.ParseAndValidate()
+		require.Error(t, err)
+	}
+}
+
 func TestSillyTavernScriptRuntimeRequestHook(t *testing.T) {
 	var config dto.SillyTavernPresetConfig
 	require.NoError(t, common.Unmarshal([]byte(`{
@@ -610,6 +648,176 @@ func tavernRuntimeConfig(t *testing.T, scripts []any, modules map[string]string)
 	return &config
 }
 
+func TestOptInTavernCompanionRunsAroundSPreset(t *testing.T) {
+	const helper = `eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, ({chat})=>chat.at(-1).content+=':helper')
+eventOn(tavern_events.MESSAGE_RECEIVED,id=>setChatMessages([{message_id:id,message:getChatMessages(id)[0].message+':done'}]))`
+	cfg := scriptPresetConfig(t, map[string]any{
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{request.messages.at(-1).content+=':preset';return request}`},
+		"OutputPreprocessing":    map[string]any{"enabled": true, "script": `({buffer})=>({output:buffer+':formatted'})`},
+	})
+	var raw map[string]any
+	require.NoError(t, common.Unmarshal(cfg.Preset, &raw))
+	raw["extensions"].(map[string]any)["tavern_helper"] = map[string]any{"scripts": []any{
+		map[string]any{"type": "script", "enabled": true, "id": "menu", "content": `document.querySelector('body')`},
+		map[string]any{"type": "script", "enabled": true, "id": "safe", "content": helper},
+	}}
+	var err error
+	cfg.Preset, err = common.Marshal(raw)
+	require.NoError(t, err)
+	req := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "ask"}}}
+	direct, trace, err := CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.NoError(t, err)
+	require.Nil(t, trace.ScriptResponse.tavern)
+	require.Equal(t, "ask:preset", direct.Messages[1].Content)
+	cfg.CompanionScripts = map[string]string{"safe": fmt.Sprintf("%x", sha256.Sum256([]byte(helper)))}
+	got, trace, err := CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.NoError(t, err)
+	require.NotNil(t, trace.ScriptResponse.tavern)
+	defer trace.ScriptResponse.tavern.Close()
+	require.Equal(t, "ask:helper:preset", got.Messages[1].Content)
+	text, err := trace.ScriptResponse.processText("answer", time.Now().Add(time.Second))
+	require.NoError(t, err)
+	require.Equal(t, "answer:formatted:done", text)
+	// A companion edit reversed by the final hook is not a net message change.
+	raw["extensions"].(map[string]any)["SPreset"] = map[string]any{
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{request.messages.at(-1).content="ask";request.stop="done";return request}`},
+	}
+	cfg.Preset, err = common.Marshal(raw)
+	require.NoError(t, err)
+	got, trace, err = CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.NoError(t, err)
+	defer trace.ScriptResponse.tavern.Close()
+	require.Equal(t, "ask", got.Messages[1].Content)
+	require.Equal(t, map[string]any{"hook_ran": true, "messages_changed": false, "options_changed": true, "limited": false}, trace.ScriptResponse.requestEffect())
+	cfg.CompanionScripts["safe"] = "stale"
+	_, _, err = CompileSillyTavernPreset(cfg, req, SillyTavernContext{})
+	require.Error(t, err)
+}
+
+func TestLocalRegistryControlsChangeOutgoingSync(t *testing.T) {
+	path := os.Getenv("NEW_API_REGISTRY_CONFIG")
+	if path == "" {
+		t.Skip("set NEW_API_REGISTRY_CONFIG to a trusted local channel preset export")
+	}
+	raw, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var cfg dto.SillyTavernPresetConfig
+	require.NoError(t, common.Unmarshal(raw, &cfg))
+	for _, mode := range []string{"theater", "chat", "theater"} {
+		cfg.Controls = &dto.PresetControls{Registry: &dto.PresetRegistryOptions{Mode: mode}}
+		req := &dto.GeneralOpenAIRequest{Model: "example", Messages: []dto.Message{{Role: "user", Content: "Library hours?"}}}
+		got, err := CompileChatAdaptation(NewAdaptationProfile(&cfg, nil, nil, nil), req, SillyTavernContext{}, false)
+		require.NoError(t, err)
+		require.False(t, got.Cancelled)
+		var modes []string
+		for _, m := range got.Request.Messages {
+			if m.Role == "tool" && gjson.Valid(m.StringContent()) && gjson.Get(m.StringContent(), "mode").Exists() {
+				modes = append(modes, gjson.Get(m.StringContent(), "mode").String())
+			}
+		}
+		require.Equal(t, []string{mode}, modes)
+	}
+}
+
+func TestTavernEffectivePresetAndIsolatedVariables(t *testing.T) {
+	cfg := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "reader", "enabled": true, "content": `
+eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, ({chat})=>{
+ const preset = getPreset('in_use');
+ const options = {type:'preset'};
+ const start = getVariables(options).level;
+ updateVariablesWith(v=>({...v,level:v.level+1}),options);
+ const item = preset.prompts.find(p=>p.id==='added');
+ preset.prompts.length = 0;
+ chat.push({role:'system',content:[start,getVariables(options).level,item.enabled,item.position.type,
+   getPreset('in_use').prompts.length,preset.prompts_unused[0].id,preset.settings.max_context,
+   getScriptTrees({type:'preset'})[0].id].join(':')});
+})`}}, nil)
+	var raw map[string]any
+	require.NoError(t, common.Unmarshal(cfg.Preset, &raw))
+	raw["openai_max_context"] = 8192
+	raw["extensions"].(map[string]any)["tavern_helper"].(map[string]any)["variables"] = map[string]any{"level": 3}
+	raw["prompts"] = append(raw["prompts"].([]any), map[string]any{"identifier": "added", "content": "included"}, map[string]any{"identifier": "unused", "content": "excluded"})
+	cfg.EntryOverrides = map[string]bool{"added": true}
+	var err error
+	cfg.Preset, err = common.Marshal(raw)
+	require.NoError(t, err)
+	for range 2 {
+		got, trace, err := CompileSillyTavernPreset(cfg, &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}}, SillyTavernContext{})
+		require.NoError(t, err)
+		trace.ScriptResponse.tavern.Close()
+		require.Len(t, got.Messages, 3)
+		assert.Equal(t, "included", got.Messages[1].Content)
+		assert.Equal(t, "3:4:true:relative:2:unused:8192:reader", got.Messages[2].Content)
+	}
+}
+
+func TestTavernRuntimePresetReadContract(t *testing.T) {
+	cfg := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "reader", "enabled": true, "content": `
+eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, ({chat})=>{
+ const view = TavernHelper.getPreset('in_use');
+ const [rule, off] = view.extensions.regex_scripts;
+ const raw = SillyTavern.getContext().chatCompletionSettings.extensions.regex_scripts[0];
+ rule.trim_strings?.push("edit");
+ const fresh = getPreset('in_use').extensions.regex_scripts[0];
+ const s = view.settings;
+ chat.push({role:'system',content:JSON.stringify({
+   name:rule.script_name, active:rule.enabled, inactive:off.enabled, source:rule.source,
+   destination:rule.destination, depths:[rule.min_depth,rule.max_depth],
+   isolated:[raw.scriptName,raw.disabled,raw.trimStrings,fresh.trim_strings],
+   settings:[s.temperature,s.top_p,s.character_name_prefix,s.allow_sending_images,s.allow_sending_videos],
+   spare:view.prompts_unused.map(p=>[p.id,p.enabled,p.position.depth,p.position.order])
+ })});
+})`}}, nil)
+	var raw map[string]any
+	require.NoError(t, common.Unmarshal(cfg.Preset, &raw))
+	raw["extensions"].(map[string]any)["regex_scripts"] = []any{
+		map[string]any{"id": "read", "disabled": true, "scriptName": "demo", "placement": []int{2, 5}, "trimStrings": []string{"x"}, "maxDepth": 0, "promptOnly": true, "markdownOnly": false, "findRegex": "/x/g"},
+		map[string]any{"id": "off", "placement": []int{1}, "findRegex": "/y/g"},
+	}
+	cfg.RegexOverrides = map[string]bool{"read": true, "off": false}
+	cfg.EntryOverrides = map[string]bool{"off": false}
+	raw["temp_openai"], raw["top_p"] = 0, 0.75
+	raw["names_behavior"], raw["image_inlining"], raw["inline_image_quality"] = 2, true, "high"
+	raw["prompts"] = append(raw["prompts"].([]any),
+		map[string]any{"identifier": "spare", "injection_position": 1, "content": "not active"},
+		map[string]any{"identifier": "off", "enabled": true, "injection_position": 1, "injection_depth": 0, "injection_order": 0})
+	var err error
+	cfg.Preset, err = common.Marshal(raw)
+	require.NoError(t, err)
+	got, trace, err := CompileSillyTavernPreset(cfg, &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}}, SillyTavernContext{})
+	require.NoError(t, err)
+	defer trace.ScriptResponse.tavern.Close()
+	require.Len(t, got.Messages, 2)
+	assert.JSONEq(t, `{
+		"name":"demo","active":true,"inactive":false,
+		"source":{"user_input":false,"ai_output":true,"slash_command":false,"world_info":true,"reasoning":false},
+		"destination":{"display":false,"prompt":true},"depths":[null,0],
+		"isolated":["demo",true,["x"],["x"]],"settings":[0,0.75,"content","high",false],
+		"spare":[["spare",true,4,100],["off",false,0,0]]
+	}`, got.Messages[1].StringContent())
+}
+
+func TestRegistryChannelControlsOnlySeedRequestLocalState(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{
+		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:'soliumbra_reply',parameters:{type:'object',properties:{game_content:{type:'string'}}}}`}},
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{
+// init_world
+const state=SillyTavern.getContext().chatMetadata.catgod_oracle?.oracleState;
+request.messages.push({role:'system',content:JSON.stringify(state||{})});
+return request}`},
+	})
+	cfg.ReplyAdapter = &dto.ReplyAdapter{Version: 2, Containers: []dto.ReplyContainer{{Name: "soliumbra_reply", ArgumentPointer: new("/game_content"), OutputKind: "text"}}}
+	for _, mode := range []string{"chat", "theater", ""} {
+		cfg.Controls = &dto.PresetControls{Registry: &dto.PresetRegistryOptions{Mode: mode, DeepThink: new(false)}}
+		got, _, err := CompileSillyTavernPreset(cfg, &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hi"}}}, SillyTavernContext{})
+		require.NoError(t, err)
+		state := got.Messages[len(got.Messages)-1].StringContent()
+		assert.Equal(t, mode, gjson.Get(state, "mode").String())
+		assert.Equal(t, "false", gjson.Get(state, "deepThink").Raw)
+		assert.False(t, gjson.Get(state, "extra").Exists())
+	}
+}
+
 func TestTavernFloorsAndVariablesExcludeInjectedMessages(t *testing.T) {
 	cfg := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "floor", "enabled": true, "content": `
 eventOn(tavern_events.GENERATION_STARTED, async ()=>{
@@ -936,6 +1144,52 @@ func TestTavernRuntimeResponseBoundaries(t *testing.T) {
 	}
 }
 
+func TestTavernRuntimeVariableScopeAndSnapshots(t *testing.T) {
+	for _, tc := range []struct{ name, code, want string }{
+		{"arrays replace atomically", `
+replaceVariables({nested:{items:[1,2],other:true}});
+insertOrAssignVariables({nested:{items:[3]}});
+insertVariables({nested:{items:[4,5,6],newKey:"ok"}});
+const result=getVariables().nested;
+return [result.items.length,result.items[0],result.other,result.newKey].join(":")`, "1:3:true:ok"},
+		{"script ownership", `
+replaceVariables({key:"changed"},{type:"script",script_id:"other"});
+return getVariables({type:"script"}).key`, "changed"},
+		{"shallow layers exclude message data", `
+replaceVariables({nested:{old:true},value:"global"},{type:"global"});
+replaceVariables({value:"script",flag:true},{type:"script"});
+replaceVariables({nested:{current:true},value:"chat"});
+replaceVariables({value:"floor"},{type:"message",message_id:0});
+const snapshot=getAllVariables();
+snapshot.nested.current=false;
+return [snapshot.value,snapshot.flag,!!snapshot.nested.old,getVariables().nested.current,getVariables({type:"message",message_id:0}).value].join(":")`, "chat:true:false:true:floor"},
+		{"out of range negative message", `
+try { updateVariablesWith(()=>({corrupt:true}),{type:"message",message_id:-2}); } catch {return "rejected"}
+return "invalid write"`, "rejected"},
+		{"nested deletion", `
+replaceVariables({items:[{title:"first","label.x":2}],title:"unchanged"});
+const result=TavernHelper.deleteVariable('items[0]["label.x"]');
+return [result.delete_occurred,result.variables.items[0].title,Object.keys(getVariables().items[0]).length,getVariables().title].join(":")`, "true:first:1:unchanged"},
+		{"malformed path leaves state unchanged", `
+replaceVariables({profile:{city:"Beijing"}});
+try{deleteVariable("profile.city[")}catch{return getVariables().profile.city}
+return "incorrectly accepted"`, "Beijing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := tavernRuntimeConfig(t, []any{
+				map[string]any{"type": "script", "id": "other", "enabled": true, "content": `replaceVariables({key:"original"},{type:"script"});eventOn(tavern_events.CHAT_COMPLETION_SETTINGS_READY,()=>{if(getVariables({type:"script"}).key!=="original") throw Error()})`},
+				map[string]any{"type": "script", "id": "owner", "enabled": true, "content": `eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY,({chat})=>{chat[0].content=(()=>{` + tc.code + `})()})`},
+			}, nil)
+			request := &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "sample"}}}
+			got, trace, err := CompileSillyTavernPreset(config, request, SillyTavernContext{})
+			require.NoError(t, err)
+			defer trace.ScriptResponse.tavern.Close()
+			assert.Equal(t, tc.want, got.Messages[0].Content)
+			assert.Equal(t, "sample", request.Messages[0].Content)
+		})
+	}
+}
+
 func TestTavernRuntimeVariableMergeAndStream(t *testing.T) {
 	config := tavernRuntimeConfig(t, []any{map[string]any{"type": "script", "id": "merge", "enabled": true, "content": `
 replaceVariables({nested:{kept:1,value:2}},{type:"chat"});
@@ -946,7 +1200,7 @@ if(vars.nested.kept!==1 || vars.nested.added!==3 || vars.nested.value!==4) throw
 replaceVariables({layer:"first"},{type:"message",message_id:0});
 eventOn(tavern_events.MESSAGE_RECEIVED, async id=>{
   replaceVariables({layer:"last"},{type:"message",message_id:id});
-  if(getAllVariables().layer!=="last") throw Error("layer order");
+  if(getVariables({type:"message",message_id:id}).layer!=="last" || getVariables({type:"message",message_id:0}).layer!=="first") throw Error("layer order");
   const text=getChatMessages(id)[0].message;
   await setChatMessages([{message_id:id,message:text.toUpperCase()}]);
 });`}}, nil)

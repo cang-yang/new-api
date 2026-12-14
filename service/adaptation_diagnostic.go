@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +17,38 @@ import (
 const adaptationDiagnosticContextKey = "adaptation_diagnostic"
 
 const adaptationDiagnosticSchemaVersion = 1
+
+// PreparationFailure belongs to the admin log, not to an upstream attempt.
+// Never include the error string, request, script source or arbitrary fields
+// from the attempt snapshot. Only projected rule metadata is safe to reuse.
+type PreparationFailure struct {
+	Stage        FailureStage         `json:"stage"`
+	Script       *presetScriptFailure `json:"script,omitempty"`
+	SendRules    map[string]any       `json:"send_rules,omitempty"`
+	ReceiveRules map[string]any       `json:"receive_rules,omitempty"`
+}
+
+func DescribePreparationFailure(err error, trace *AdaptationDiagnostic) *PreparationFailure {
+	if err == nil {
+		return nil
+	}
+	failure := &PreparationFailure{Stage: FailureStagePreflight, Script: PresetScriptFailureDetails(err)}
+	var staged *responseStageError
+	if errors.As(err, &staged) {
+		failure.Stage = staged.stage
+	}
+	if constant.BodyAuditEnabled && trace != nil {
+		for _, step := range trace.snapshotDraft().Stages {
+			if step.Stage == "precompile" && step.Status == "failed" {
+				if _, ok := step.Details["rules"].([]map[string]any); ok {
+					failure.SendRules = cloneDiagnosticDetails(step.Details)
+				}
+				break
+			}
+		}
+	}
+	return failure
+}
 
 type AdaptationHealthGroup struct {
 	Profile string         `json:"profile"`
@@ -150,6 +183,14 @@ func (d *AdaptationDiagnostic) Record(stage, status, summary string, details map
 	})
 }
 
+// ForAttempt keeps the prepared request trace immutable across retries. The
+// writer and the audit snapshot must use the same per-attempt timeline.
+func (t PresetCompileTrace) ForAttempt(c *gin.Context) PresetCompileTrace {
+	t.Diagnostics = t.Diagnostics.snapshotDraft()
+	AttachAdaptationDiagnostic(c, t.Diagnostics)
+	return t
+}
+
 func (d *AdaptationDiagnostic) snapshotDraft() *AdaptationDiagnostic {
 	if d == nil {
 		return nil
@@ -227,6 +268,55 @@ func adaptationDiagnosticFromContext(c *gin.Context) *AdaptationDiagnostic {
 	return diagnostic
 }
 
+// The existing snapshot accepts at most 64 rows per list. Prefer problems
+// over earlier successes, keeping the original positions in each source.
+func (r *RuleReport) auditDetails() map[string]any {
+	r.finish()
+	const limit = 64
+	rows := make([]map[string]any, 0, min(limit, len(r.Rules)))
+	isProblem := func(status string) bool {
+		return status == "required" || status == "failed" || status == "invalid" || status == "unsupported"
+	}
+	problems := 0
+	for _, rule := range r.Rules {
+		if isProblem(rule.Status) {
+			problems++
+		}
+	}
+	for _, rule := range r.Rules {
+		if len(rows) == limit {
+			break
+		}
+		if isProblem(rule.Status) {
+			problems--
+		} else if len(rows)+problems >= limit {
+			continue
+		}
+		rows = append(rows, map[string]any{
+			"order": rule.Order, "source": rule.Source, "status": rule.Status,
+			"matches": rule.Matches, "checked": rule.Checked, "changed": rule.Changed,
+			"role_skipped": rule.RoleSkipped, "depth_skipped": rule.DepthSkipped,
+		})
+	}
+	return map[string]any{
+		"rules": rows, "total": len(r.Rules), "explicit": r.Explicit, "rolled_back": r.RolledBack, "stopped": r.Stopped,
+	}
+}
+
+func (d *AdaptationDiagnostic) recordSendRules(r *RuleReport) bool {
+	if r == nil || len(r.Rules) == 0 && !r.Stopped && !r.RolledBack {
+		return false
+	}
+	status := "completed"
+	if r.Stopped {
+		status = "failed"
+	} else if r.RolledBack {
+		status = "fallback"
+	}
+	d.Record("precompile", status, "send-side rules evaluated against effective history", r.auditDetails())
+	return true
+}
+
 // BuildAdaptationDiagnostic converts the existing structured audit fields into
 // the timeline consumed by the audit workspace. It intentionally copies only
 // decision metadata, never message content.
@@ -236,6 +326,10 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 	}
 	diagnostic := newAdaptationDiagnostic()
 	if trace.CancelledAt != "" {
+		if trace.sendReport != nil {
+			trace.sendReport.RolledBack = true
+			diagnostic.recordSendRules(trace.sendReport)
+		}
 		diagnostic.Record(string(trace.CancelledAt), "fallback", "original client request retained before upstream", map[string]any{"action": "request_passthrough"})
 		return diagnostic.snapshotDraft()
 	}
@@ -248,7 +342,7 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 			"plan_fingerprint":    base.Fingerprint,
 		})
 	}
-	if trace.SendFallback {
+	if !diagnostic.recordSendRules(trace.sendReport) && trace.SendFallback {
 		diagnostic.Record("precompile", "fallback", "optional send rules rolled back to effective client history", nil)
 	}
 	if trace.Worldbook != nil {
@@ -274,6 +368,9 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 			details["delivery"] = "preset"
 			details["client_format_conversion"] = response.protocol != nil && slices.Contains(response.protocol.actions, "client_format_conversion")
 			details["request_script_executed"] = response.requestHookExecuted
+			if effect := response.requestEffect(); effect != nil {
+				details["request_effect"] = effect
+			}
 			details["request_messages_changed"] = response.requestMessagesChanged
 			details["request_input_messages"] = response.requestInputMessages
 			details["request_output_messages"] = response.requestOutputMessages
@@ -289,6 +386,9 @@ func BuildAdaptationDiagnostic(trace *PresetCompileTrace) *AdaptationDiagnostic 
 			"send_changes": h.SendChanges, "protocol": h.Protocol,
 			"replies": h.Replies, "exact": h.Exact, "tool_replies": h.ToolReplies, "latest_input": h.LatestInput,
 			"review_placement": trace.ReviewPlacement,
+		}
+		if h.PresetLastUserExpansions > 0 {
+			details["preset_last_user_expansions"] = h.PresetLastUserExpansions
 		}
 		if h.ChangedTurn != 0 {
 			details["changed_turn"], details["source_chars"], details["result_chars"] = h.ChangedTurn, h.SourceChars, h.ResultChars

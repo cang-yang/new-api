@@ -40,8 +40,11 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
-import type { AuditCapture } from '../../lib/audit-workspace'
-import type { BodyAudit, ReviewHistory } from '../../types'
+import {
+  type AuditCapture,
+  preparationSummary,
+} from '../../lib/audit-workspace'
+import type { BodyAudit, PreparationFailure, ReviewHistory } from '../../types'
 import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
 import { CapturedRequest } from './captured-request'
 import { AuditExecution } from './execution'
@@ -53,11 +56,15 @@ export function AuditWorkspace(props: {
   audit: BodyAudit
   requestPath?: string
   workflow?: ReviewHistory
+  preparationFailure?: PreparationFailure
   entry?: 'final' | 'compare' | number
 }) {
   const { t } = useTranslation()
   const [source, setSource] = useState(
     typeof props.entry === 'number' ? 'execution' : 'result'
+  )
+  const [attemptId, setAttemptId] = useState(
+    typeof props.entry === 'number' ? props.entry : undefined
   )
   const [replay, setReplay] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -249,10 +256,12 @@ export function AuditWorkspace(props: {
         value={source}
         className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
       >
-        {notSent && (
+        {notSent && !(source === 'execution' && props.preparationFailure) && (
           <Alert className='shrink-0 rounded-none border-x-0 border-t-0'>
             <AlertDescription>
-              {t('This request failed before it was sent upstream.')}
+              {props.preparationFailure
+                ? preparationSummary(t, props.preparationFailure)
+                : t('This request failed before it was sent upstream.')}
             </AlertDescription>
           </Alert>
         )}
@@ -270,8 +279,9 @@ export function AuditWorkspace(props: {
         {source === 'execution' && (
           <AuditExecution
             audit={audit}
+            preparationFailure={notSent ? props.preparationFailure : undefined}
             workflow={props.workflow}
-            entry={typeof props.entry === 'number' ? props.entry : undefined}
+            entry={attemptId}
           />
         )}
         {source === 'request' && (
@@ -297,6 +307,16 @@ export function AuditWorkspace(props: {
               workflow={props.workflow}
               client={client}
               entry={props.entry === 'compare' ? 'compare' : undefined}
+              onInspect={
+                audit.attempts?.some(
+                  (a) => a.id === props.workflow?.attempts.at(-1)?.audit_id
+                )
+                  ? (id) => {
+                      setAttemptId(id)
+                      setSource('execution')
+                    }
+                  : undefined
+              }
             >
               {result}
             </WorkflowReplies>
