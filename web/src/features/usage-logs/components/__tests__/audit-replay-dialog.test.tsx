@@ -23,15 +23,28 @@ const { executeReplay, previewReplay, readHistory, readRun } = vi.hoisted(
 vi.mock('../../api', () => ({
   getReplayTargets: async () => ({
     channels: [
-      { id: 47, name: 'New B', accepts_original: true, models: ['demo'] },
+      {
+        id: 47,
+        name: 'New B',
+        accepts_original: true,
+        models: ['demo', 'alternate'],
+      },
     ],
     original_channel_id: 47,
     model: 'demo',
+    text_path: 'messages.0.content',
   }),
   executeBodyAuditReplay: executeReplay,
   getReplayHistory: readHistory,
   getReplayResult: readRun,
-  getReplayCapture: async () => null,
+  getReplayCapture: async (_id: string, stage: string) =>
+    stage === 'original_request'
+      ? {
+          body: '{"messages":[{"role":"user","content":"hello"}]}',
+          encoding: 'utf-8',
+          request: true,
+        }
+      : null,
   previewBodyAuditReplay: previewReplay,
 }))
 function render(element: ReactElement) {
@@ -60,6 +73,12 @@ describe('audit replay preview', () => {
         onOpenChange={() => {}}
       />
     )
+    const check = await screen.findByRole('button', {
+      name: 'Check before sending',
+    })
+    await waitFor(() => expect(check).toBeEnabled())
+    expect(previewReplay).not.toHaveBeenCalled()
+    await userEvent.click(check)
     await waitFor(() =>
       expect(previewReplay).toHaveBeenCalledWith(
         'turn-eight',
@@ -69,8 +88,8 @@ describe('audit replay preview', () => {
       )
     )
     expect(
-      screen.queryByText('Resend captured upstream input')
-    ).not.toBeInTheDocument()
+      screen.getByText('Resend captured upstream input')
+    ).toBeInTheDocument()
     expect(executeReplay.mock.calls.length).toBe(before)
   })
   test('reads a previous result without issuing an execution', async () => {
@@ -87,10 +106,6 @@ describe('audit replay preview', () => {
       mode: 'client_pinned',
       state: 'completed',
       replay_request_id: 'read-only-result',
-    })
-    previewReplay.mockResolvedValueOnce({
-      mode: 'exact_upstream',
-      available: false,
     })
     const before = executeReplay.mock.calls.length
     render(
@@ -133,6 +148,9 @@ describe('audit replay preview', () => {
         onOpenChange={() => undefined}
       />
     )
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Check before sending' })
+    )
     await userEvent.click(await screen.findByRole('button', { name: /3 time/ }))
     await userEvent.click(
       screen.getByRole('button', {
@@ -160,6 +178,9 @@ describe('audit replay preview', () => {
         requestId='isolated'
         attemptId={1}
       />
+    )
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Check before sending' })
     )
     expect(await screen.findByText('Replay risks')).toBeInTheDocument()
   })
@@ -242,6 +263,9 @@ describe('audit replay preview', () => {
       />
     )
 
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Check before sending' })
+    )
     await screen.findByText('Replay risks')
     expect(previewReplay).toHaveBeenCalledWith(
       'original-request-id',
@@ -263,5 +287,58 @@ describe('audit replay preview', () => {
       )
     })
     expect(await screen.findByText('replay-request-id')).toBeInTheDocument()
+  })
+
+  test('changing text invalidates the confirmation; a lost response reads the exact run without another send', async () => {
+    const user = userEvent.setup()
+    previewReplay.mockResolvedValue({
+      available: true,
+      mode: 'client_pinned',
+      run_id: 221,
+      confirmation_token: 'bound',
+    })
+    executeReplay
+      .mockClear()
+      .mockRejectedValueOnce(new Error('network disconnected'))
+    readRun.mockResolvedValueOnce({
+      id: 221,
+      mode: 'client_pinned',
+      state: 'completed',
+      response_status: 200,
+      replay_request_id: 'found-by-id',
+    })
+    render(
+      <AuditReplayDialog
+        open
+        clientTest
+        requestId='edit'
+        attemptId={0}
+        onOpenChange={() => {}}
+      />
+    )
+    await user.click(await screen.findByText('View original client request'))
+    await user.click(await screen.findByText('Edit last input'))
+    const text = screen.getByLabelText('Last input for this run only')
+    expect(text).toHaveValue('hello')
+    await user.click(screen.getByText('Check before sending'))
+    await screen.findByText('Replay risks')
+    await user.type(text, '!')
+    expect(screen.queryByText('Replay risks')).toBeNull()
+    await user.click(screen.getByText('Check before sending'))
+    expect(previewReplay).toHaveBeenLastCalledWith('edit', 0, 'client_pinned', {
+      target_channel_id: 47,
+      model_override: '',
+      user_text: 'hello!',
+    })
+    await user.dblClick(
+      await screen.findByRole('button', { name: /Run once on/ })
+    )
+    expect(await screen.findByText('found-by-id')).toBeInTheDocument()
+    expect(readRun).toHaveBeenCalledWith('edit', 221)
+    expect(executeReplay).toHaveBeenCalledExactlyOnceWith(
+      'edit',
+      'bound',
+      'hello!'
+    )
   })
 })

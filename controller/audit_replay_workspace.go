@@ -17,8 +17,32 @@ import (
 )
 
 func replayChannelRevision(channel *model.Channel) string {
-	value, _ := common.Marshal([]any{channel.Id, channel.Status, channel.Type, channel.GetBaseURL(), channel.Models, channel.Group, channel.ModelMapping, channel.OtherSettings, channel.Setting, channel.ParamOverride, channel.HeaderOverride})
+	value, _ := common.Marshal([]any{channel.Id, channel.Status, channel.Type, channel.GetBaseURL(), channel.Models, channel.Group, channel.ModelMapping, channel.OtherSettings, channel.Other, channel.Setting, channel.ParamOverride, channel.HeaderOverride})
 	return confirmationDigest(string(value))
+}
+
+// Capture completeness and protocol success are independent: an error frame
+// followed by [DONE] is complete evidence, but must stop a paid series.
+func replayOutcome(status int, media string, body []byte, truncated bool, readErr error) (bool, string) {
+	switch {
+	case readErr != nil:
+		return false, "Replay response could not be read completely"
+	case truncated:
+		return false, "Replay response was truncated during capture"
+	case len(bytes.TrimSpace(body)) == 0:
+		return false, "Replay returned an empty response"
+	}
+	complete := replayStreamTerminal(media, body)
+	switch {
+	case status < 200 || status >= 300:
+		return complete, "Replay returned an HTTP error"
+	case service.AuditHasUpstreamError(body):
+		return complete, "The response contained an error despite HTTP success"
+	case !complete:
+		return false, "Stream closed without a recognized final event"
+	default:
+		return true, ""
+	}
 }
 
 func replayStreamTerminal(media string, body []byte) bool {
@@ -125,6 +149,12 @@ func (w *auditDiagnosticWriter) Write(p []byte) (int, error) {
 }
 func dispatchPinnedAuditReplay(handler http.Handler, request *http.Request, id int) *http.Response {
 	request = service.WithAuditReplayChannel(request, id)
+	// ServeHTTP receives an origin-form server request, not the absolute URL
+	// used by an outbound HTTP client. Adaptors append URL.String() to their
+	// own base; leaving the loopback origin here builds "https://Ahttp://B/...".
+	serverURL := *request.URL
+	serverURL.Scheme, serverURL.Host = "", ""
+	request.URL = &serverURL
 	request.RemoteAddr = "127.0.0.1:0"
 	request.RequestURI = request.URL.RequestURI()
 	w := &auditDiagnosticWriter{header: make(http.Header), done: make(chan bool)}
@@ -154,7 +184,10 @@ func AuditReplayHistory(c *gin.Context) {
 			return
 		}
 		var grant model.AuditReplayGrant
-		if err := query.Where("id = ?", id).First(&grant).Error; err != nil {
+		if err := query.Where("id = ?", id).First(&grant).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			common.ApiErrorMsg(c, "No execution receipt yet. Refresh history before sending again.")
+			return
+		} else if err != nil {
 			common.ApiError(c, err)
 			return
 		}

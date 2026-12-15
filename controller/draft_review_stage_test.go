@@ -122,7 +122,7 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	require.NoError(t, db.Create(parent).Error)
 	require.NoError(t, parent.AddAbilities(db))
 	router := gin.New()
-	router.POST("/v1/chat/completions", func(c *gin.Context) { c.Set(common.RequestIdKey, common.NewRequestId()) }, middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
+	router.POST("/v1/chat/completions", middleware.RequestId(), middleware.TokenAuth(), middleware.Distribute(), func(c *gin.Context) {
 		c.Header("X-Test-Trace", c.GetString(common.RequestIdKey))
 		Relay(c, types.RelayFormatOpenAI)
 	})
@@ -273,6 +273,38 @@ func TestDraftReviewRelayRetriesAndChargesOnce(t *testing.T) {
 	router.ServeHTTP(pinnedReplay, service.WithAuditReplayChannel(request(`{"model":"writing-reviewed","messages":[{"role":"user","content":"write again"}]}`), parent.Id))
 	require.Equal(t, http.StatusOK, pinnedReplay.Code, pinnedReplay.Body.String())
 	require.Contains(t, pinnedReplay.Body.String(), `"content":"review"`)
+	// Exercise the actual replay endpoint through auth, A/B, accounting and
+	// trace linkage. A repeated confirmation must return the same receipt.
+	preview := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, fmt.Sprintf(`{"mode":"client_pinned","target_channel_id":%d,"user_text":"write again"}`, parent.Id))
+	require.Equal(t, true, preview["available"])
+	confirmation, err := common.Marshal(gin.H{"confirmation_token": preview["confirmation_token"], "user_text": "write again"})
+	require.NoError(t, err)
+	startA, startB := counts[0].Load(), counts[1].Load()
+	var replayID string
+	for i := range 2 {
+		run := callAuditReplayHandler(t, func(c *gin.Context) {
+			c.Set("audit_replay_engine", router)
+			ExecuteAuditReplay(c)
+		}, trace.RequestId, string(confirmation))
+		require.Equal(t, "completed", run["state"], "status=%v reason=%v", run["response_status"], run["error"])
+		require.Equal(t, i == 1, run["idempotent_replay"])
+		require.Contains(t, run["response_body"], `"content":"review"`)
+		if i == 0 {
+			replayID = run["replay_request_id"].(string)
+		}
+		require.Equal(t, replayID, run["replay_request_id"])
+	}
+	require.Equal(t, startA+1, counts[0].Load())
+	require.Equal(t, startB+1, counts[1].Load())
+	var chargesForReplay int64
+	require.NoError(t, db.Model(&model.Log{}).Where("type = ? AND request_id = ?", model.LogTypeConsume, replayID).Count(&chargesForReplay).Error)
+	require.EqualValues(t, 1, chargesForReplay)
+	replayed, err := model.GetAuditTraceByRequestId(replayID)
+	require.NoError(t, err)
+	require.Equal(t, trace.Id, replayed.ReplayOfTraceId)
+	captured, err := model.GetAuditBlob(replayed.OriginalRequestBlobId)
+	require.NoError(t, err)
+	require.Contains(t, string(captured.Body), "write again")
 	beforeA, beforeB := counts[0].Load(), counts[1].Load()
 	embeddedFailure.Store(true)
 	recovered := httptest.NewRecorder()

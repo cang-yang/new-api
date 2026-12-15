@@ -25,14 +25,59 @@ type replayTarget struct {
 }
 
 func replayGrantDigest(token string, operator int) string {
-	if strings.HasPrefix(token, "target:") {
+	if strings.HasPrefix(token, "target:") || strings.HasPrefix(token, "replay:") {
 		return confirmationDigest(strconv.Itoa(operator) + ":" + token)
 	}
 	return confirmationDigest(token)
 }
-func replayClientBinding(trace *model.AuditTrace, r *clientReplayResources) string {
-	b, _ := common.Marshal([]any{trace.Method, r.route.String(), trace.TokenId, r.token.UserId, r.body.MediaType, confirmationDigest(string(r.body.Body))})
+func replayClientBinding(trace *model.AuditTrace, r *clientReplayResources, text *string) string {
+	b, _ := common.Marshal([]any{trace.Method, r.route.String(), trace.TokenId, r.token.UserId, r.body.MediaType, confirmationDigest(string(r.body.Body)), text})
 	return confirmationDigest(string(b))
+}
+
+// Only the last plain user message can change. Never edit a tool continuation,
+// a multimodal block or a previous turn by guessing its role.
+func replayTextPath(r *clientReplayResources) string {
+	switch r.route.Path {
+	case "/v1/completions":
+		if gjson.GetBytes(r.body.Body, "prompt").Type == gjson.String {
+			return "prompt"
+		}
+	case "/v1/messages", "/v1/chat/completions":
+		messages := gjson.GetBytes(r.body.Body, "messages")
+		if !messages.IsArray() {
+			return ""
+		}
+		items := messages.Array()
+		for i := len(items) - 1; i >= 0; i-- {
+			switch items[i].Get("role").String() {
+			case "system", "developer":
+				continue
+			case "user":
+				if items[i].Get("content").Type == gjson.String {
+					return "messages." + strconv.Itoa(i) + ".content"
+				}
+			}
+			break
+		}
+	}
+	return ""
+}
+
+func applyReplayText(r *clientReplayResources, text *string) error {
+	if text == nil {
+		return nil
+	}
+	path := replayTextPath(r)
+	if path == "" || strings.TrimSpace(*text) == "" || len(*text) > 64<<10 {
+		return errors.New("Only a non-empty final text input up to 64 KiB can be edited")
+	}
+	body, err := sjson.SetBytes(r.body.Body, path, *text)
+	if err != nil || gjson.GetBytes(body, path).String() != *text {
+		return errors.New("Invalid replay input")
+	}
+	r.body.Body = body
+	return nil
 }
 
 func originalReplayTargets(r *clientReplayResources, onlyID int) ([]replayTarget, error) {
@@ -104,8 +149,10 @@ func originalReplayTargets(r *clientReplayResources, onlyID int) ([]replayTarget
 }
 
 func AuditReplayTargets(c *gin.Context) {
+	data := gin.H{"channels": []replayTarget{}, "original_channel_id": 0, "model": "", "attempts": []gin.H{}}
 	unavailable := func(reason string) {
-		common.ApiSuccess(c, gin.H{"channels": []replayTarget{}, "original_channel_id": 0, "model": "", "unavailable_reason": reason})
+		data["unavailable_reason"] = reason
+		common.ApiSuccess(c, data)
 	}
 	trace, err := model.GetAuditTraceByRequestId(c.Param("request_id"))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -116,6 +163,16 @@ func AuditReplayTargets(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	attempts, err := model.ListAuditAttempts(trace.Id)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	choices := make([]gin.H, 0, len(attempts))
+	for _, a := range attempts {
+		choices = append(choices, gin.H{"id": a.Id, "channel_id": a.ChannelId, "channel_name": a.ChannelName, "model": a.UpstreamModel, "status": a.HTTPStatus, "captured": a.RequestBlobId != 0})
+	}
+	data["attempts"], data["final_attempt_id"] = choices, trace.FinalAttemptId
 	r, reason, err := loadClientReplayResources(trace)
 	if err != nil {
 		common.ApiError(c, err)
@@ -125,9 +182,11 @@ func AuditReplayTargets(c *gin.Context) {
 		unavailable(reason)
 		return
 	}
+	data["model"] = gjson.GetBytes(r.body.Body, "model").String()
+	data["text_path"] = replayTextPath(r)
 	options, err := originalReplayTargets(r, 0)
 	if err != nil {
-		common.ApiErrorMsg(c, err.Error())
+		unavailable(err.Error())
 		return
 	}
 	original := 0
@@ -141,12 +200,15 @@ func AuditReplayTargets(c *gin.Context) {
 			original = audit.ChannelId
 		}
 	}
-	if trace.FinalAttemptId > 0 && trace.Status == "succeeded" && trace.ClientStatus >= 200 && trace.ClientStatus < 300 {
-		if a, err := model.GetAuditAttemptById(trace.FinalAttemptId); err == nil && a.TraceId == trace.Id {
-			original = a.ChannelId
+	if trace.Outcome != "composite" && trace.FinalAttemptId > 0 {
+		for _, a := range attempts {
+			if a.Id == trace.FinalAttemptId {
+				original = a.ChannelId
+			}
 		}
 	}
-	common.ApiSuccess(c, gin.H{"channels": options, "original_channel_id": original, "model": gjson.GetBytes(r.body.Body, "model").String()})
+	data["channels"], data["original_channel_id"] = options, original
+	common.ApiSuccess(c, data)
 }
 
 func prepareExplicitTarget(r *clientReplayResources, id int, override string) (*model.Channel, error) {

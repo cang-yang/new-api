@@ -118,7 +118,11 @@ export async function previewBodyAuditReplay(
   requestId: string,
   attemptId: number,
   mode: AuditReplayMode,
-  target?: { target_channel_id: number; model_override: string }
+  target?: {
+    target_channel_id: number
+    model_override: string
+    user_text?: string
+  }
 ): Promise<AuditReplayPreview> {
   const res = await api.post(
     `/api/log/body-audit/${encodeURIComponent(requestId)}/replay/preview`,
@@ -132,6 +136,16 @@ export async function previewBodyAuditReplay(
 
 export interface ReplayTargets {
   unavailable_reason?: string
+  text_path?: string
+  final_attempt_id?: number
+  attempts?: {
+    id: number
+    channel_id: number
+    channel_name: string
+    model: string
+    status: number
+    captured: boolean
+  }[]
   channels: {
     id: number
     name: string
@@ -153,12 +167,13 @@ export async function getReplayTargets(
 
 export async function executeBodyAuditReplay(
   requestId: string,
-  confirmationToken: string
+  confirmationToken: string,
+  userText?: string
 ): Promise<AuditReplayResult> {
   const res = await api.post(
     `/api/log/body-audit/${encodeURIComponent(requestId)}/replay/execute`,
-    { confirmation_token: confirmationToken },
-    { timeout: 135000 }
+    { confirmation_token: confirmationToken, user_text: userText },
+    { timeout: 135000, singleUseAuthorization: true }
   )
   if (!res.data?.success || !res.data?.data) {
     throw new Error(res.data?.message || 'Failed to execute replay')

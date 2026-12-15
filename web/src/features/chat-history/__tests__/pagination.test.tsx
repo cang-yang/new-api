@@ -101,7 +101,7 @@ it('opens the standard detail dialog from the selected chat turn and closes back
   const action = await screen.findByRole('button', { name: 'Replay test' })
   await userEvent.click(action)
   const dialog = await screen.findByRole('dialog', {
-    name: 'Replay this client request',
+    name: 'Replay and compare',
   })
   expect(dialog).toHaveAttribute('data-slot', 'dialog-content')
   expect(

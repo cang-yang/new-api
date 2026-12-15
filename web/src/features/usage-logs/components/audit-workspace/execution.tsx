@@ -77,7 +77,6 @@ export function AuditExecution(props: {
   const [part, setPart] = useState('response')
   const [compareId, setCompareId] = useState<number>()
   const [replayOpen, setReplayOpen] = useState(false)
-  const [testOpen, setTestOpen] = useState(false)
   const count = props.audit.attempts?.length ?? 0
   const multiple =
     count > 1 || (count === 1 && props.audit.trace?.outcome === 'composite')
@@ -455,14 +454,7 @@ export function AuditExecution(props: {
                 variant='outline'
                 onClick={() => setReplayOpen(true)}
               >
-                {t('Resend captured upstream input')}
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => setTestOpen(true)}
-              >
-                {t('Replay this client request')}
+                {t('Replay selected attempt')}
               </Button>
             </div>
           )}
@@ -523,17 +515,9 @@ export function AuditExecution(props: {
             onOpenChange={setReplayOpen}
             requestId={props.audit.request_id}
             attemptId={selected.id}
-            channelLabel={`${selected.channel_name} #${selected.channel_id} · ${selected.request_model} → ${selected.upstream_model}`}
-          />
-        )}
-        {testOpen && (
-          <AuditReplayDialog
-            clientTest
-            open
-            onOpenChange={setTestOpen}
-            requestId={props.audit.request_id}
-            attemptId={0}
+            initialMode='exact_upstream'
             preferredChannel={selected.channel_id}
+            channelLabel={`${selected.channel_name} #${selected.channel_id} · ${selected.request_model} → ${selected.upstream_model}`}
           />
         )}
       </div>

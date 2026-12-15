@@ -253,6 +253,12 @@ func TestAuditReplayMissingTraceIsAnUnavailableState(t *testing.T) {
 	require.Equal(t, "original_client_request_not_captured", targets["unavailable_reason"])
 	require.Empty(t, targets["channels"])
 	require.Empty(t, callAuditReplayHandler(t, AuditReplayHistory, "no-such-trace", "")["runs"])
+	for _, mode := range []string{"client_pinned", "client_level", "exact_upstream"} {
+		preview := callAuditReplayHandler(t, PreviewAuditReplay, "no-such-trace", `{"mode":"`+mode+`"}`)
+		assert.Equal(t, false, preview["available"])
+		assert.Empty(t, preview["confirmation_token"])
+		assert.NotEmpty(t, preview["unavailable_reason"])
+	}
 }
 
 func TestAuditReplayClientModeClearlyUnavailableWithoutOriginalCapture(t *testing.T) {
@@ -318,7 +324,7 @@ func TestExactUpstreamReplayUsesCurrentChannelCredentialAndIsIdempotent(t *testi
 	var storedGrant model.AuditReplayGrant
 	require.NoError(t, model.DB.First(&storedGrant).Error)
 	assert.NotEqual(t, confirmation, storedGrant.TokenDigest)
-	assert.Equal(t, confirmationDigest(confirmation), storedGrant.TokenDigest)
+	assert.Equal(t, replayGrantDigest(confirmation, 0), storedGrant.TokenDigest)
 
 	payload, err := common.Marshal(map[string]any{"confirmation_token": confirmation})
 	require.NoError(t, err)
@@ -512,6 +518,13 @@ func TestAuditReplayDiagnosticRunsDistributorWithoutFallback(t *testing.T) {
 }
 
 func TestAuditReplaySeriesAndStreamBoundaries(t *testing.T) {
+	complete, reason := replayOutcome(200, "text/event-stream", []byte("data: {\"error\":{\"message\":\"failed\"}}\n\ndata: [DONE]\n\n"), false, nil)
+	assert.True(t, complete)
+	assert.NotEmpty(t, reason)
+	_, reason = replayOutcome(200, "application/json", []byte(`{"error":{"message":"failed"}}`), false, nil)
+	assert.NotEmpty(t, reason)
+	_, reason = replayOutcome(200, "application/json", []byte(`{"choices":[{"message":{"content":"error"}}]}`), false, nil)
+	assert.Empty(t, reason)
 	assert.True(t, replayAllowsSeries("/v1/chat/completions", []byte(`{"model":"m","tools":[{"type":"function"}]}`)))
 	assert.False(t, replayAllowsSeries("/v1/chat/completions", []byte(`{"tools":[{"type":"computer_use"}]}`)))
 	assert.False(t, replayAllowsSeries("/v1/responses", []byte(`{"model":"m"}`)))
@@ -540,10 +553,15 @@ func TestAuditReplayCrossChannelUsesOnlyClientCapture(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, model.CreateAuditAttempt(&model.AuditAttempt{TraceId: trace.Id, ChannelId: b.Id + 1, RequestBlobId: a.Id}))
 	for _, override := range []string{"", "alternate"} {
-		req, _ := common.Marshal(gin.H{"mode": "client_pinned", "target_channel_id": b.Id, "model_override": override})
+		options := gin.H{"mode": "client_pinned", "target_channel_id": b.Id, "model_override": override}
+		if override != "" {
+			options["user_text"] = "edited only"
+		}
+		req, _ := common.Marshal(options)
 		preview := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, string(req))
 		require.True(t, preview["available"].(bool), "%v", preview)
-		execPayload, _ := common.Marshal(gin.H{"confirmation_token": preview["confirmation_token"]})
+		require.NotZero(t, preview["run_id"])
+		execPayload, _ := common.Marshal(gin.H{"confirmation_token": preview["confirmation_token"], "user_text": options["user_text"]})
 		// A different admin cannot consume (or invalidate) the confirmation.
 		foreignRec := httptest.NewRecorder()
 		foreign, _ := gin.CreateTestContext(foreignRec)
@@ -558,11 +576,14 @@ func TestAuditReplayCrossChannelUsesOnlyClientCapture(t *testing.T) {
 			c.Set("audit_replay_engine", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls++
 				require.Equal(t, b.Id, service.AuditReplayChannel(&gin.Context{Request: r}))
+				require.Equal(t, "/v1/chat/completions", r.URL.String())
+				require.Equal(t, r.RequestURI, r.URL.String())
 				body, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
 				expected := raw
 				if override != "" {
 					expected = strings.Replace(raw, `"demo"`, `"alternate"`, 1)
+					expected = strings.Replace(expected, "client only", "edited only", 1)
 				}
 				assert.Equal(t, expected, string(body))
 				// Exercise the actual preset compiler at B's gateway input, not
@@ -592,10 +613,43 @@ func TestAuditReplayCrossChannelUsesOnlyClientCapture(t *testing.T) {
 		require.NoError(t, model.DB.Last(&stored).Error)
 		assert.Equal(t, "completed", stored.State)
 		assert.Equal(t, b.Id, stored.TargetChannelId)
+		assert.EqualValues(t, stored.Id, preview["run_id"])
 	}
+	original, err := model.GetAuditBlob(blob.Id)
+	require.NoError(t, err)
+	require.Equal(t, raw, string(original.Body))
+	targets := callAuditReplayHandler(t, AuditReplayTargets, trace.RequestId, "")
+	require.Equal(t, "messages.0.content", targets["text_path"])
+	require.Len(t, targets["attempts"], 1)
+	require.Len(t, targets["channels"], 1)
+	denied := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, `{"mode":"client_pinned","target_channel_id":`+strconv.Itoa(b.Id)+`}`)
+	rejected, _ := common.Marshal(gin.H{"confirmation_token": denied["confirmation_token"]})
+	response := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(response)
+	ctx.Request = httptest.NewRequest("POST", "/", bytes.NewReader(rejected))
+	ctx.Params = gin.Params{{Key: "request_id", Value: trace.RequestId}}
+	ctx.Set("audit_replay_engine", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(common.RequestIdKey, "rejected-before-relay")
+		http.Error(w, "private details", 403)
+	}))
+	ExecuteAuditReplay(ctx)
+	assert.Contains(t, response.Body.String(), `"response_status":403`)
+	assert.NotContains(t, response.Body.String(), "private details")
+	req, _ := common.Marshal(gin.H{"mode": "client_pinned", "target_channel_id": b.Id, "user_text": "approved"})
+	preview := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, string(req))
+	changed, _ := common.Marshal(gin.H{"confirmation_token": preview["confirmation_token"], "user_text": "different"})
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("POST", "/", bytes.NewReader(changed))
+	c.Params = gin.Params{{Key: "request_id", Value: trace.RequestId}}
+	c.Set("audit_replay_engine", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Fatal("modified input must not be sent")
+	}))
+	ExecuteAuditReplay(c)
+	assert.Contains(t, rec.Body.String(), "configuration changed")
 	// A real upstream capture is not a substitute when the source is gone.
 	require.NoError(t, model.DB.Model(trace).Update("original_request_blob_id", 0).Error)
-	req, _ := common.Marshal(gin.H{"mode": "client_pinned", "target_channel_id": b.Id})
+	req, _ = common.Marshal(gin.H{"mode": "client_pinned", "target_channel_id": b.Id})
 	missing := callAuditReplayHandler(t, PreviewAuditReplay, trace.RequestId, string(req))
 	assert.Equal(t, "original_client_request_not_captured", missing["unavailable_reason"])
 }

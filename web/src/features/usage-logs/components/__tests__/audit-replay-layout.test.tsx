@@ -9,6 +9,11 @@ const { previewReplay } = vi.hoisted(() => ({
 }))
 
 vi.mock('../../api', () => ({
+  getReplayTargets: async () => ({
+    channels: [],
+    model: 'demo',
+    original_channel_id: 0,
+  }),
   executeBodyAuditReplay: vi.fn(),
   getReplayHistory: async () => [],
   previewBodyAuditReplay: previewReplay,
@@ -35,22 +40,18 @@ describe('audit replay dialog layout', () => {
       </QueryClientProvider>
     )
 
-    const dialog = await screen.findByRole('alertdialog')
-    expect(dialog).toHaveClass('!max-w-[88rem]')
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Replay and compare',
+    })
     expect(dialog).toHaveClass('overflow-hidden')
     expect(dialog).not.toHaveClass('overflow-y-auto')
-    expect(
-      dialog.querySelector('[data-slot="alert-dialog-header"]')
-    ).toHaveClass('grid-cols-[2.5rem_minmax(0,1fr)]')
-
-    const scrollArea = dialog.querySelector(
-      '[data-slot="audit-replay-scroll-area"]'
+    const scrollArea = dialog.querySelector('.overflow-y-auto')
+    expect(scrollArea).toContainElement(
+      screen.getByText('Replay using live routing')
     )
-    expect(scrollArea).toHaveClass('overflow-y-auto')
-    expect(scrollArea).toHaveClass('overflow-x-hidden')
-
-    const footer = dialog.querySelector('[data-slot="alert-dialog-footer"]')
-    expect(footer).toHaveClass('shrink-0')
-    expect(footer).toHaveClass('flex-wrap')
+    expect(scrollArea).not.toContainElement(
+      screen.getByText('Check before sending')
+    )
+    expect(previewReplay).not.toHaveBeenCalled()
   })
 })

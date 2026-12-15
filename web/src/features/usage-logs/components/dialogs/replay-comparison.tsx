@@ -1,9 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
+import { getServerErrorMessage } from '@/lib/server-error-message'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { getReplayCapture } from '../../api'
+import { summarizeReplayBody } from '../../lib/audit-replay'
 import type { AuditCapture } from '../../lib/audit-workspace'
 import { diffJsonText } from '../../lib/json-diff'
 import type { AuditReplayResult } from '../../types'
@@ -35,54 +41,48 @@ export function ReplayComparison(props: {
   const exact = props.result.mode === 'exact_upstream'
   const final = exact ? 'response_body' : 'client_response_body'
   const [stage, setStage] = useState<Stage>(final)
-  const [source, setSource] = useState<AuditCapture | null>(null)
-  const [fresh, setFresh] = useState<AuditCapture | null>(null)
-  const [error, setError] = useState('')
+  const operator = useAuthStore((s) => s.auth.user?.id)
   const [diff, setDiff] = useState(false)
-  const [revision, setRevision] = useState(0)
   const baseId = props.baseline
     ? props.baseline.replay_request_id
     : props.requestId
   const baseAttempt = props.baseline ? undefined : props.result.attempt_id
   const needBase = !(props.baseline && stage === final)
   const newId = props.result.replay_request_id
-  useEffect(() => {
-    let active = true
-    setError('')
-    setSource(null)
-    setFresh(null)
-    const fail = (e: unknown) => {
-      if (active) setError(e instanceof Error ? e.message : String(e))
-    }
-    if (baseId && needBase) {
-      void getReplayCapture(baseId, stage, baseAttempt)
-        .then((data) => {
-          if (active) setSource(data)
-        })
-        .catch(fail)
-    }
-    if (stage !== final && newId) {
-      void getReplayCapture(newId, stage)
-        .then((data) => {
-          if (active) setFresh(data)
-        })
-        .catch(fail)
-    }
-    return () => {
-      active = false
-    }
-  }, [baseId, baseAttempt, needBase, newId, stage, final, revision])
+  const source = useQuery({
+    queryKey: ['replay-capture', operator, baseId, stage, baseAttempt],
+    queryFn: () =>
+      baseId ? getReplayCapture(baseId, stage, baseAttempt) : null,
+    enabled: !!baseId && needBase,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const fresh = useQuery({
+    queryKey: ['replay-capture', operator, newId, stage],
+    queryFn: () => (newId ? getReplayCapture(newId, stage) : null),
+    enabled: !!newId && stage !== final,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
   const left = useMemo(
-    () => (props.baseline && stage === final ? output(props.baseline) : source),
-    [props.baseline, stage, source, final]
+    () =>
+      props.baseline && stage === final ? output(props.baseline) : source.data,
+    [props.baseline, stage, source.data, final]
   )
   const right = useMemo(
-    () => (stage === final ? output(props.result) : fresh),
-    [stage, final, props.result, fresh]
+    () => (stage === final ? output(props.result) : fresh.data),
+    [stage, final, props.result, fresh.data]
   )
+  const partial =
+    left?.truncated || left?.incomplete || right?.truncated || right?.incomplete
   const changes = useMemo(
-    () => (diff && left && right ? diffJsonText(left.body, right.body) : null),
-    [diff, left, right]
+    () =>
+      diff && !partial && left && right
+        ? diffJsonText(left.body, right.body)
+        : null,
+    [diff, left, right, partial]
   )
   const stages: [Stage, string][] = [
     ['original_request', t('Client Request')],
@@ -112,14 +112,6 @@ export function ReplayComparison(props: {
             </Button>
           ))}
       </div>
-      {error && (
-        <p role='alert'>
-          {error}{' '}
-          <Button variant='link' onClick={() => setRevision((n) => n + 1)}>
-            {t('Retry')}
-          </Button>
-        </p>
-      )}
       <div className='grid gap-3 @3xl:grid-cols-2'>
         {(
           [
@@ -128,6 +120,7 @@ export function ReplayComparison(props: {
                 ? `${t('Previous replay')} #${props.baseline.id} ${props.baseline.target_channel_name ?? ''} ${props.baseline.model_override ?? ''}`
                 : t('Original record'),
               left,
+              needBase ? source : undefined,
             ],
             [
               [
@@ -138,22 +131,36 @@ export function ReplayComparison(props: {
                 .filter(Boolean)
                 .join(' · '),
               right,
+              stage !== final ? fresh : undefined,
             ],
           ] as const
-        ).map(([label, cap]) => (
+        ).map(([label, cap, query]) => (
           <section
             className='flex min-w-0 flex-col rounded-lg border'
             key={label}
           >
-            <h3 className='border-b px-3 py-2 text-sm font-medium'>{label}</h3>
+            <h3 className='border-b px-3 py-2 text-sm font-medium break-all'>
+              {label}
+            </h3>
+            {query?.isLoading && <LoadingState message={t('Loading...')} />}
+            {query?.error && (
+              <ErrorState
+                className='min-h-32'
+                description={getServerErrorMessage(query.error)}
+                onRetry={() => void query.refetch()}
+              />
+            )}
             {cap ? (
               <div className='flex h-[45dvh] min-h-64 flex-col'>
                 <AuditPayload capture={cap} />
               </div>
             ) : (
-              <p className='text-muted-foreground p-3 text-sm'>
-                {t('No capture available for comparison')}
-              </p>
+              !query?.isLoading &&
+              !query?.error && (
+                <p className='text-muted-foreground p-3 text-sm'>
+                  {t('No capture available for comparison')}
+                </p>
+              )
             )}
           </section>
         ))}
@@ -161,10 +168,7 @@ export function ReplayComparison(props: {
       {left && right && (
         <div className='text-sm'>
           <span>
-            {left.truncated ||
-            right.truncated ||
-            left.incomplete ||
-            right.incomplete
+            {partial
               ? t('Partial capture: this result may be incomplete')
               : t(
                   left.body === right.body
@@ -172,7 +176,7 @@ export function ReplayComparison(props: {
                     : 'Captured bodies differ'
                 )}
           </span>
-          {left.body !== right.body && (
+          {!partial && left.body !== right.body && (
             <Button
               size='sm'
               variant='link'
@@ -182,7 +186,7 @@ export function ReplayComparison(props: {
               {t('Compare JSON fields')}
             </Button>
           )}
-          {diff && (
+          {diff && !partial && (
             <div className='max-h-80 overflow-auto'>
               {changes === null &&
                 t('These request bodies cannot be compared as JSON.')}
@@ -192,7 +196,23 @@ export function ReplayComparison(props: {
                   <ul>
                     {changes.map((d) => (
                       <li key={`${d.path}:${d.kind}`}>
-                        <code>{d.path}</code> · {t(d.kind)}
+                        <details className='break-all'>
+                          <summary className='cursor-pointer'>
+                            <code>{d.path}</code> · {t(d.kind)}
+                          </summary>
+                          <div className='grid gap-2 @3xl:grid-cols-2'>
+                            <pre className='bg-muted p-2 text-xs whitespace-pre-wrap'>
+                              {summarizeReplayBody(
+                                d.before === null ? 'null' : d.before
+                              ) || '—'}
+                            </pre>
+                            <pre className='bg-muted p-2 text-xs whitespace-pre-wrap'>
+                              {summarizeReplayBody(
+                                d.after === null ? 'null' : d.after
+                              ) || '—'}
+                            </pre>
+                          </div>
+                        </details>
                       </li>
                     ))}
                   </ul>

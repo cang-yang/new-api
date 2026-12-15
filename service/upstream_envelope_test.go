@@ -25,7 +25,7 @@ func TestOpenAIEnvelopeErrorsAreNotAnswerText(t *testing.T) {
 		{`{"error":null,"choices":[]}`, 0, false},
 	} {
 		err := OpenAIEnvelopeError(ChatErrorFrame([]byte(tc.body)), 200)
-		require.Equal(t, tc.status != 0, auditHasUpstreamError([]byte(": ping\n\ndata: "+tc.body+"\n\ndata: [DONE]\n")))
+		require.Equal(t, tc.status != 0, AuditHasUpstreamError([]byte(": ping\n\ndata: "+tc.body+"\n\ndata: [DONE]\n")))
 		if tc.status == 0 {
 			require.Nil(t, err)
 			continue

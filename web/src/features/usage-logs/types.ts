@@ -713,6 +713,7 @@ export interface AuditReplayDifference {
 }
 
 export interface AuditReplayPreview {
+  run_id?: number
   mode: AuditReplayMode
   available: boolean
   unavailable_reason?: string
@@ -731,6 +732,7 @@ export interface AuditReplayPreview {
 }
 
 export interface AuditReplayResult {
+  request_model?: string
   target_channel_id?: number
   target_channel_name?: string
   model_override?: string

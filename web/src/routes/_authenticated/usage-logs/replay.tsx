@@ -36,10 +36,11 @@ function ReplayPage() {
       open
       requestId={search.request}
       attemptId={search.attempt}
-      initialMode={search.mode}
+      initialMode={search.view === 'client' ? 'client_pinned' : search.mode}
+      origin={search.origin}
       onOpenChange={(open) => {
         if (open) return
-        if (search.view === 'client') {
+        if (search.origin || search.view === 'client') {
           void navigate({
             to: '/usage-logs/$section',
             params: { section: search.origin ?? 'common' },

@@ -67,7 +67,6 @@ export function AuditWorkspace(props: {
     typeof props.entry === 'number' ? props.entry : undefined
   )
   const [replay, setReplay] = useState(false)
-  const [testing, setTesting] = useState(false)
   const audit = props.audit
   const canEditRules = useAuthStore(
     (s) => s.auth.user?.role === ROLE.SUPER_ADMIN
@@ -204,11 +203,8 @@ export function AuditWorkspace(props: {
             </DropdownMenuTrigger>
             <DropdownMenuContent align='end' className='w-auto'>
               <DropdownMenuGroup>
-                <DropdownMenuItem onClick={() => setTesting(true)}>
-                  {t('Replay this client request')}
-                </DropdownMenuItem>
                 <DropdownMenuItem onClick={() => setReplay(true)}>
-                  {t('Replay and compare')}
+                  {t('Replay test')}
                 </DropdownMenuItem>
                 {canEditRules && (
                   <DropdownMenuItem
@@ -233,23 +229,8 @@ export function AuditWorkspace(props: {
           open
           onOpenChange={setReplay}
           requestId={audit.request_id}
-          attemptId={audit.trace?.final_attempt_id ?? 0}
-          initialMode={
-            audit.trace?.final_attempt_id ? 'client_pinned' : 'client_level'
-          }
-          channelLabel={
-            audit.attempts?.find((a) => a.id === audit.trace?.final_attempt_id)
-              ?.channel_name
-          }
-        />
-      )}
-      {testing && (
-        <AuditReplayDialog
-          clientTest
-          open
-          onOpenChange={setTesting}
-          requestId={audit.request_id}
-          attemptId={0}
+          attemptId={attemptId ?? audit.trace?.final_attempt_id ?? 0}
+          initialMode='client_pinned'
         />
       )}
       <TabsContent

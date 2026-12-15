@@ -79,7 +79,8 @@ func ChatErrorFrame(data []byte) *types.OpenAIError {
 	return dto.GetOpenAIError(field.Value())
 }
 
-func auditHasUpstreamError(body []byte) bool {
+// AuditHasUpstreamError checks only protocol envelopes, not answer text.
+func AuditHasUpstreamError(body []byte) bool {
 	body = bytes.TrimSpace(body)
 	if len(body) == 0 || !bytes.Contains(body, []byte(`"error"`)) {
 		return false
@@ -88,7 +89,7 @@ func auditHasUpstreamError(body []byte) bool {
 		return OpenAIEnvelopeError(ChatErrorFrame(body), http.StatusOK) != nil
 	}
 	for line := range bytes.Lines(body) {
-		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok && OpenAIEnvelopeError(ChatErrorFrame(data), http.StatusOK) != nil {
+		if data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:")); ok && OpenAIEnvelopeError(ChatErrorFrame(data), http.StatusOK) != nil {
 			return true
 		}
 	}
