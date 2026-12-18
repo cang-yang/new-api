@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Script panels": "スクリプトパネル",
+    "Open script panel": "パネルを開く",
+    "Script settings": "スクリプト設定",
+    "Reset script settings": "スクリプト設定をリセット",
+    "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.": "信頼できるスクリプトだけを開き、メニューで変更を確認してからチャンネルを保存してください。",
+    "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.": "項目の切り替えとスクリプト設定のみを渡します。オンラインサービスとチャット操作は利用できません。",
+    "Could not read this panel. No changes were applied.": "パネルを読み取れません。変更は適用されませんでした。",
+    "No panel appeared. This script may require the original client.": "パネルが表示されません。元のクライアントが必要な場合があります。",
+    "Invalid preset menu settings": "プリセットメニューの設定が無効です",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -63,7 +63,14 @@ func newPresetDataHost(config *dto.SillyTavernPresetConfig) (*presetDataHost, er
 	if err != nil {
 		return nil, err
 	}
-	return &presetDataHost{Settings: encoded, Metadata: json.RawMessage(`{}`)}, nil
+	metadata := json.RawMessage(`{}`)
+	if config.Controls != nil && len(config.Controls.MenuMetadata) > 0 {
+		metadata, err = common.Marshal(config.Controls.MenuMetadata)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &presetDataHost{Settings: encoded, Metadata: metadata}, nil
 }
 
 // Only this hook's newly generated, complete call/result pairs establish a

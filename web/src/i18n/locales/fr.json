@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Script panels": "Panneaux des scripts",
+    "Open script panel": "Ouvrir le panneau",
+    "Script settings": "Paramètres du script",
+    "Reset script settings": "Réinitialiser les paramètres du script",
+    "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.": "Ouvrez uniquement les scripts fiables. Utilisez leur menu, puis vérifiez les modifications avant d’enregistrer le canal.",
+    "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.": "Seuls les états des entrées et les paramètres du script sont transmis. Services en ligne et actions de chat indisponibles.",
+    "Could not read this panel. No changes were applied.": "Lecture du panneau impossible. Aucun changement appliqué.",
+    "No panel appeared. This script may require the original client.": "Aucun panneau affiché. Le client d’origine est peut-être requis.",
+    "Invalid preset menu settings": "Paramètres de menu incorrects",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

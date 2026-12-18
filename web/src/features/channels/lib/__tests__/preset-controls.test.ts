@@ -14,6 +14,7 @@ import {
 } from '../preset-controls'
 import { panelBindings } from '../preset-panel'
 import { prepareLargePanels } from '../preset-panel-preparation'
+import { panelDocument, readPanelChanges } from '../preset-script-panel'
 import {
   changeTextControl,
   restoreTextControl,
@@ -29,6 +30,49 @@ import {
   parsePresetEditor,
   reorderPresetEntries,
 } from '../sillytavern-editor'
+
+test('author panels can only change listed entry switches and bounded request preferences', () => {
+  const editor = parsePresetEditor({
+    preset: {
+      prompts: [
+        { identifier: 'a', name: 'Tone', content: 'private prompt' },
+        { identifier: 'chatHistory', marker: true },
+      ],
+      prompt_order: [
+        {
+          order: [
+            { identifier: 'a', enabled: true },
+            { identifier: 'chatHistory', enabled: true },
+          ],
+        },
+      ],
+    },
+    controls: { groups: [] },
+  })
+  if (!editor) throw new Error('Invalid panel fixture')
+  const doc = panelDocument(editor, 'const close="</script><img>"')
+  expect(doc).not.toContain('private prompt')
+  expect(doc).not.toContain('</script><img>')
+  const data = {
+    order: [{ identifier: 'a', enabled: false }],
+    metadata: { custom: { style: 'warm', count: 0, active: false } },
+    script_runtime: 'tavern-v1',
+  }
+  expect(readPanelChanges(editor, JSON.stringify(data))?.next).toEqual({
+    ...editor.config,
+    entry_overrides: { a: false },
+    controls: { groups: [], menu_metadata: data.metadata },
+  })
+  for (const invalid of [
+    { ...data, order: [{ identifier: 'chatHistory', enabled: false }] },
+    { ...data, metadata: { nested: { constructor: 'invalid' } } },
+    { ...data, metadata: { secret: { api_key: 'private' } } },
+    { ...data, metadata: { x: 'a'.repeat(33000) } },
+    { ...data, metadata: { x: [1] } },
+  ]) {
+    expect(readPanelChanges(editor, JSON.stringify(invalid))).toBeNull()
+  }
+})
 
 function variableSample(level: number, tone: string, content = 'const v=1') {
   return {

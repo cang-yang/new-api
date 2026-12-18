@@ -797,6 +797,21 @@ eventOn(tavern_events.CHAT_COMPLETION_PROMPT_READY, ({chat})=>{
 	}`, got.Messages[1].StringContent())
 }
 
+func TestSillyTavernPanelStateIsRequestLocal(t *testing.T) {
+	cfg := scriptPresetConfig(t, map[string]any{
+		"FinalRequestProcessing": map[string]any{"enabled": true, "script": `({request})=>{
+const settings = SillyTavern.getContext().chatMetadata.example;
+request.messages.push({role:'system',content:[settings.enabled,settings.count++,settings.style].join(':')});
+return request}`},
+	})
+	for _, value := range []string{"false", "true", "false"} {
+		require.NoError(t, common.Unmarshal([]byte(`{"menu_metadata":{"example":{"enabled":`+value+`,"count":0,"style":"blue"}}}`), &cfg.Controls))
+		got, _, err := CompileSillyTavernPreset(cfg, &dto.GeneralOpenAIRequest{Model: "m", Messages: []dto.Message{{Role: "user", Content: "hello"}}}, SillyTavernContext{})
+		require.NoError(t, err)
+		require.Equal(t, value+":0:blue", got.Messages[len(got.Messages)-1].StringContent())
+	}
+}
+
 func TestRegistryChannelControlsOnlySeedRequestLocalState(t *testing.T) {
 	cfg := scriptPresetConfig(t, map[string]any{
 		"ToolBindings": map[string]any{"reply": map[string]any{"enabled": true, "code": `return {name:'soliumbra_reply',parameters:{type:'object',properties:{game_content:{type:'string'}}}}`}},

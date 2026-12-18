@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Script panels": "脚本面板",
+    "Open script panel": "打开脚本面板",
+    "Script settings": "脚本设置",
+    "Reset script settings": "重置脚本设置",
+    "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.": "只打开可信的脚本。在面板内点击菜单或悬浮球，调整后查看并应用更改，最后保存渠道。",
+    "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.": "点击面板内的菜单或悬浮球。仅保存条目开关和脚本设置，实际效果取决于预设。联网和聊天操作不可用。",
+    "Could not read this panel. No changes were applied.": "这个脚本面板无法运行或设置不受支持，未应用更改。",
+    "No panel appeared. This script may require the original client.": "脚本没有显示面板。它可能是加载器，或需要在原客户端运行。",
+    "Invalid preset menu settings": "预设菜单设置无效",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

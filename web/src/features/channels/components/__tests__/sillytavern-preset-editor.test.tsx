@@ -2786,7 +2786,7 @@ test('an unfinished numeric variable prevents stale apply and preview even after
   })
 })
 
-test('registry controls disclose directive overrides and chat mode disables theater-only preferences', async () => {
+test('author menus open only on demand, isolated from the channel and without inferred controls', async () => {
   const user = userEvent.setup()
   const value = JSON.stringify({
     script_runtime: 'spreset-v1',
@@ -2800,6 +2800,24 @@ test('registry controls disclose directive overrides and chat mode disables thea
       ],
       prompt_order: [{ order: [{ identifier: 'think', enabled: true }] }],
       extensions: {
+        tavern_helper: {
+          scripts: [
+            {
+              type: 'script',
+              id: 'ui',
+              name: 'Author menu',
+              enabled: true,
+              content: 'document.body.textContent="demo"',
+            },
+            {
+              type: 'script',
+              id: 'other',
+              name: 'Inactive',
+              enabled: false,
+              content: 'throw Error()',
+            },
+          ],
+        },
         SPreset: {
           FinalRequestProcessing: {
             enabled: true,
@@ -2812,35 +2830,26 @@ test('registry controls disclose directive overrides and chat mode disables thea
   vi.spyOn(api, 'post').mockResolvedValue({ data: { success: true, data: {} } })
   render(<Editor initialValue={value} />)
   await user.click(screen.getByRole('button', { name: 'Edit preset' }))
-  const search = screen.getByRole('searchbox', { name: 'Search' })
-  await user.type(search, 'deep thinking')
-  expect(screen.getByRole('combobox', { name: 'Deep thinking' })).toBeVisible()
+  expect(screen.queryByRole('combobox', { name: 'Deep thinking' })).toBeNull()
   expect(
     screen.queryByRole('combobox', { name: 'Interaction mode' })
   ).toBeNull()
-  expect(screen.queryByText('No matching preset entries')).toBeNull()
-  await user.clear(search)
-  expect(
-    screen.getByText(/These active entries can turn deep thinking back on:/)
-  ).toBeVisible()
-  await user.click(screen.getByRole('button', { name: 'Steps' }))
-  expect(screen.getByRole('textbox', { name: 'Prompt content' })).toHaveValue(
-    '<<<|catgodml|deepthink>>>'
+  expect(screen.queryByTitle('Author menu')).toBeNull()
+  expect(screen.queryByRole('button', { name: /Inactive/ })).toBeNull()
+  await user.click(
+    screen.getByRole('button', { name: /Open script panel · Author menu/ })
   )
-  await user.click(screen.getByRole('tab', { name: 'Preset controls' }))
-  await chooseSelectOption(
-    user,
-    screen.getByRole('combobox', { name: 'Interaction mode' }),
-    'Chat'
+  const frame = screen.getByTitle('Author menu')
+  expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
+  expect(frame.getAttribute('srcdoc')).toContain("default-src 'none'")
+  expect(frame.getAttribute('srcdoc')).not.toContain('init_world')
+  await user.click(
+    within(screen.getByRole('dialog', { name: 'Author menu' })).getByRole(
+      'button',
+      { name: 'Cancel' }
+    )
   )
-  expect(screen.getByRole('combobox', { name: 'Deep thinking' })).toBeDisabled()
-  await user.click(screen.getByRole('button', { name: 'Apply to channel' }))
-  expect(
-    JSON.parse(screen.getByLabelText('Saved config').textContent ?? '')
-  ).toMatchObject({
-    controls: { registry: { mode: 'chat' } },
-    preset: JSON.parse(value).preset,
-  })
+  expect(screen.getByLabelText('Saved config').textContent).toBe(value)
 })
 
 test('new entries start disabled and deletion requires confirmation', async () => {

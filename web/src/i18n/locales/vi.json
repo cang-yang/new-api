@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Script panels": "Bảng điều khiển tập lệnh",
+    "Open script panel": "Mở bảng điều khiển",
+    "Script settings": "Cài đặt tập lệnh",
+    "Reset script settings": "Đặt lại cài đặt tập lệnh",
+    "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.": "Chỉ mở tập lệnh đáng tin cậy. Dùng menu trong bảng và xem thay đổi trước khi lưu kênh.",
+    "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.": "Chỉ gửi trạng thái mục và cài đặt tập lệnh. Không có dịch vụ trực tuyến hoặc thao tác trò chuyện.",
+    "Could not read this panel. No changes were applied.": "Không đọc được bảng. Không áp dụng thay đổi.",
+    "No panel appeared. This script may require the original client.": "Không thấy bảng. Có thể cần ứng dụng gốc.",
+    "Invalid preset menu settings": "Cài đặt menu không hợp lệ",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -9,21 +9,11 @@ import {
   FieldDescription,
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 
 import {
-  presetControls,
   type runtimeResults,
-  setControls,
   variableId,
   variableScopes,
   type Editor,
@@ -41,7 +31,6 @@ type Props = {
   baseline?: Editor['config']
   results: NonNullable<ReturnType<typeof runtimeResults>>
   editor: Editor
-  onEdit: (id: string) => void
   disabled?: boolean
   onChange: (value: Editor['config']) => void
 }
@@ -50,14 +39,7 @@ export function PresetRuntimeControls(props: Props) {
   const { t } = useTranslation()
   const base = useId()
   const config = props.editor.config
-  const registry = record(presetControls(config).registry)
-  const { fields, scopes, searching } = props.results
-  const directives = props.editor.entries.filter(
-    (entry) =>
-      entry.enabled &&
-      typeof entry.content === 'string' &&
-      /^\s*<<<\|\s*catgodml\s*\|\s*deepthink\s*>>>/im.test(entry.content)
-  )
+  const { scopes, searching } = props.results
   const preset = record(config.preset)
   const ext = record(preset.extensions)
   const helper = record(ext.tavern_helper)
@@ -94,88 +76,6 @@ export function PresetRuntimeControls(props: Props) {
   }
   return (
     <>
-      {fields.length > 0 && (
-        <FieldGroup className='gap-3 rounded-xl border p-4'>
-          <div className='grid gap-3 sm:grid-cols-2'>
-            {fields.map((field) => {
-              const items = [
-                { value: 'default', label: t('Follow preset') },
-                ...field.values.map(([value, label]) => ({ value, label })),
-              ]
-              return (
-                <Field key={field.key}>
-                  <FieldLabel htmlFor={`${base}-${field.key}`}>
-                    {field.name}
-                  </FieldLabel>
-                  <Select
-                    items={items}
-                    disabled={
-                      props.disabled ||
-                      (field.key === 'deepThink' && registry.mode === 'chat')
-                    }
-                    value={String(registry[field.key] ?? 'default')}
-                    onValueChange={(value) => {
-                      if (!value) return
-                      const next = { ...registry }
-                      if (value === 'default') delete next[field.key]
-                      else {
-                        next[field.key] =
-                          field.key === 'mode' ? value : value === 'true'
-                      }
-                      props.onChange(setControls(config, { registry: next }))
-                    }}
-                  >
-                    <SelectTrigger
-                      id={`${base}-${field.key}`}
-                      className='w-full'
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {items.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              )
-            })}
-          </div>
-          <FieldDescription>
-            {t(
-              'Initial values for each request. The script or a prompt directive may override them.'
-            )}
-          </FieldDescription>
-          {registry.mode === 'chat' && (
-            <FieldDescription>
-              {t('Chat mode skips theater thinking steps.')}
-            </FieldDescription>
-          )}
-          {fields.some((field) => field.key === 'deepThink') &&
-            registry.mode !== 'chat' &&
-            directives.length > 0 &&
-            registry.deepThink !== true && (
-              <FieldDescription>
-                {t('These active entries can turn deep thinking back on:')}{' '}
-                {directives.map((item) => (
-                  <Button
-                    key={item.identifier}
-                    type='button'
-                    variant='link'
-                    className='h-auto max-w-full p-0 text-start [overflow-wrap:anywhere] whitespace-normal'
-                    onClick={() => props.onEdit(item.identifier)}
-                  >
-                    {item.name}
-                  </Button>
-                ))}
-              </FieldDescription>
-            )}
-        </FieldGroup>
-      )}
       {!!scopes.length && (
         <FieldDescription>
           {!config.script_runtime && (

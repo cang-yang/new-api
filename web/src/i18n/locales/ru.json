@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Script panels": "Панели скриптов",
+    "Open script panel": "Открыть панель",
+    "Script settings": "Параметры скрипта",
+    "Reset script settings": "Сбросить параметры скрипта",
+    "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.": "Открывайте только доверенные скрипты. Настройте меню и проверьте изменения перед сохранением канала.",
+    "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.": "Передаются только переключатели записей и настройки скрипта. Сеть и действия чата недоступны.",
+    "Could not read this panel. No changes were applied.": "Панель не прочитана. Изменения не применены.",
+    "No panel appeared. This script may require the original client.": "Панель не появилась. Возможно, нужен исходный клиент.",
+    "Invalid preset menu settings": "Неверные настройки меню",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

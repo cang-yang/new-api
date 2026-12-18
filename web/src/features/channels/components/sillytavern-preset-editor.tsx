@@ -43,7 +43,7 @@ import {
   canRemoveEntry,
   controlGroups,
   linkedControls,
-  registryAvailable,
+  panelScripts,
   variableChanges,
   variableId,
   variableScopes,
@@ -180,6 +180,7 @@ function PresetChanges({
         Settings: [
           presetRecord(config.controls).groups,
           presetRecord(config.controls).registry,
+          presetRecord(config.controls).menu_metadata,
           preset.temperature,
           preset.top_p,
           preset.seed,
@@ -441,7 +442,7 @@ export function SillyTavernPresetEditor(props: Props) {
       existingGroups.length ||
       linkedControls(parsed, existingGroups).length ||
       textControls(parsed).length ||
-      registryAvailable(parsed.config) ||
+      panelScripts(parsed.config).length ||
       variableScopes(parsed.config).length
     const initialTab = hasControls ? 'controls' : 'entries'
     setTab(destination ?? initialTab)

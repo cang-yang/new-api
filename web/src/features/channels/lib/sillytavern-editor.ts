@@ -144,6 +144,25 @@ export async function importPresetConfiguration(
     // moved, or a new author version defaulted to enabled.
     const prior = helperGroups(previous)
     const current = helperGroups(candidate)
+    // A replacement preset must not inherit another menu's private settings.
+    const controls = presetRecord(candidate.controls)
+    if (
+      controls.menu_metadata &&
+      (prior.size !== current.size ||
+        [...prior].some(([id, group]) => {
+          const next = current.get(id)
+          return (
+            !id ||
+            !next ||
+            group.length !== next.length ||
+            group.some(
+              (item, i) => item.script.content !== next[i].script.content
+            )
+          )
+        }))
+    ) {
+      delete controls.menu_metadata
+    }
     for (const [id, entries] of current) {
       const old = prior.get(id)
       if (!old) continue

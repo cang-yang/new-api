@@ -1,5 +1,14 @@
 {
   "translation": {
+    "Script panels": "Script panels",
+    "Open script panel": "Open script panel",
+    "Script settings": "Script settings",
+    "Reset script settings": "Reset script settings",
+    "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.": "Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.",
+    "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.": "Only entry switches and script settings are shared with requests. Online services and chat actions are unavailable.",
+    "Could not read this panel. No changes were applied.": "Could not read this panel. No changes were applied.",
+    "No panel appeared. This script may require the original client.": "No panel appeared. This script may require the original client.",
+    "Invalid preset menu settings": "Invalid preset menu settings",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

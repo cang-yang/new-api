@@ -35,6 +35,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { cn } from '@/lib/utils'
 
 import {
+  panelScripts,
   presetControls,
   restoreGroupOverrides,
   runtimeResults,
@@ -57,6 +58,7 @@ import type { TextControl } from '../lib/preset-text-controls'
 import { PresetChoiceControls } from './preset-choice-controls'
 import { PresetLinkedControls } from './preset-linked-controls'
 import { PresetRuntimeControls } from './preset-runtime-controls'
+import { PresetScriptPanel } from './preset-script-panel'
 import { PresetTextControls } from './preset-text-controls'
 
 type Props = {
@@ -90,6 +92,11 @@ export function PresetControls(props: Props) {
   const search = useRef<HTMLInputElement>(null)
   const firstScope = useRef<HTMLDetailsElement>(null)
   const config = props.editor.config
+  const [panel, setPanel] = useState<{ name: string; source: string } | null>(
+    null
+  )
+  const scripts = panelScripts(config)
+  const panelCopies = new Map<string, number>()
   const custom = presetControls(config).groups
   const saved = Array.isArray(custom) ? custom : []
   const taken = new Set(
@@ -415,7 +422,6 @@ export function PresetControls(props: Props) {
       baseline={props.baseline}
       results={runtime}
       editor={props.editor}
-      onEdit={props.onEdit}
       disabled={props.disabled}
       onChange={props.onChange}
     />
@@ -439,6 +445,66 @@ export function PresetControls(props: Props) {
       )}
     >
       {navigation}
+      {!!scripts.length && !term && quick && (
+        <section className='flex min-w-0 flex-col gap-2 rounded-xl border p-4'>
+          <FieldTitle>{t('Script panels')}</FieldTitle>
+          <FieldDescription>
+            {t(
+              'Open only trusted scripts. Use the menu inside the panel, then review changes before saving the channel.'
+            )}
+          </FieldDescription>
+          {!config.script_runtime && (
+            <FieldDescription>{t('Preset extras are off')}</FieldDescription>
+          )}
+          <div className='flex flex-wrap gap-2'>
+            {scripts.map((script, i) => {
+              const label = String(script.name || script.id || i + 1)
+              const copy = (panelCopies.get(label) ?? 0) + 1
+              panelCopies.set(label, copy)
+              const name = copy === 1 ? label : `${label} #${copy}`
+              return (
+                <Button
+                  type='button'
+                  variant='outline'
+                  key={JSON.stringify([label, copy])}
+                  className='h-auto max-w-full break-all whitespace-normal'
+                  disabled={props.disabled}
+                  onClick={() => setPanel({ name, source: script.content })}
+                >
+                  {t('Open script panel')} · {name}
+                </Button>
+              )
+            })}
+            {!!(
+              presetControls(config).menu_metadata ||
+              presetControls(config).registry
+            ) && (
+              <Button
+                type='button'
+                variant='ghost'
+                disabled={props.disabled}
+                onClick={() => {
+                  const controls = { ...presetControls(config) }
+                  delete controls.menu_metadata
+                  delete controls.registry
+                  props.onChange({ ...config, controls })
+                }}
+              >
+                {t('Reset script settings')}
+              </Button>
+            )}
+          </div>
+        </section>
+      )}
+      {panel && (
+        <PresetScriptPanel
+          {...panel}
+          editor={props.editor}
+          onClose={() => setPanel(null)}
+          onChange={props.onChange}
+          disabled={props.disabled}
+        />
+      )}
       {!!runtime?.scopes.length && props.scriptIssue && (
         <Alert>
           <AlertTitle className='flex min-w-0 items-center justify-between gap-2 whitespace-normal'>
@@ -470,6 +536,7 @@ export function PresetControls(props: Props) {
         </p>
       )}
       {!runtime &&
+        (term || !scripts.length || !quick) &&
         !warnings.length &&
         !visible.length &&
         !buttons.length &&

@@ -8,14 +8,16 @@ function freezePresetDataView(value) {
   return value;
 }
 
-// Only seed the two channel preferences; never hydrate a saved chat ledger.
+// Older channel exports supplied defaults before menus could save their own state.
 function seedRegistryControls(host) {
   const options = host.registry_controls;
   if (!options || (!options.mode && typeof options.deepThink !== 'boolean')) return;
   const oracle = host.metadata.catgod_oracle ??= {};
+  if (!oracle || typeof oracle !== 'object') return;
   const state = oracle.oracleState ??= {};
-  if (options.mode === 'chat' || options.mode === 'theater') state.mode = options.mode;
-  if (typeof options.deepThink === 'boolean') state.deepThink = options.deepThink;
+  if (!state || typeof state !== 'object') return;
+  if (options.mode === 'chat' || options.mode === 'theater') state.mode ??= options.mode;
+  if (typeof options.deepThink === 'boolean') state.deepThink ??= options.deepThink;
 }
 
 function createPresetDataHost(settings, metadata = {}, extra = {}, metadataLimit = 262144, chat) {

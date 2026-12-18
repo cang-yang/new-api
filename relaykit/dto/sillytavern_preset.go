@@ -59,7 +59,31 @@ type PresetControls struct {
 	VariableSource map[string]string             `json:"variable_source,omitempty"`
 	Groups         []PresetControlGroup          `json:"groups,omitempty"`
 	Registry       *PresetRegistryOptions        `json:"registry,omitempty"`
+	MenuMetadata   map[string]any                `json:"menu_metadata,omitempty"`
 }
+
+// Menu settings are a small tree of preferences, never an imported chat log.
+func validMenuMetadata(data map[string]any, depth int) bool {
+	if depth > 8 || len(data) > 128 {
+		return false
+	}
+	for key, item := range data {
+		if key == "" || len(key) > 256 || key == "__proto__" || key == "constructor" || key == "prototype" {
+			return false
+		}
+		switch v := item.(type) {
+		case map[string]any:
+			if !validMenuMetadata(v, depth+1) {
+				return false
+			}
+		case bool, string, float64, json.Number, nil:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 type PresetTextBaseline struct {
 	Template string   `json:"template"`
 	Values   []string `json:"values"`
@@ -353,6 +377,12 @@ func (c *SillyTavernPresetConfig) ParseAndValidate() (*SillyTavernPreset, error)
 		return nil, fmt.Errorf("companion scripts require SPreset and at most 32 selected helpers")
 	}
 	if controls := c.Controls; controls != nil {
+		if len(controls.MenuMetadata) > 0 {
+			encoded, err := kitutil.Marshal(controls.MenuMetadata)
+			if err != nil || len(encoded) > 32768 || !validMenuMetadata(controls.MenuMetadata, 1) {
+				return nil, fmt.Errorf("invalid preset menu settings")
+			}
+		}
 		if len(controls.VariableSource) > 512 {
 			return nil, fmt.Errorf("preset variable baseline exceeds the field limit")
 		}

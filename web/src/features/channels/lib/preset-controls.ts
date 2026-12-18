@@ -17,16 +17,10 @@ import { parsePresetEditor, type EditablePreset } from './sillytavern-editor'
 export { variableId }
 
 type Config = Record<string, unknown>
-export function registryAvailable(config: Config) {
-  const ext = record(record(config.preset).extensions)
-  const hook = record(record(ext.SPreset).FinalRequestProcessing)
-  return (
-    config.script_runtime === 'spreset-v1' &&
-    hook.enabled === true &&
-    typeof hook.script === 'string' &&
-    ['catgod_oracle', 'init_world', 'oracleState'].every((key) =>
-      String(hook.script).includes(key)
-    )
+export function panelScripts(config: Config) {
+  return enabledHelpers(config).filter(
+    (script): script is Config & { content: string } =>
+      typeof script.content === 'string' && !!script.content.trim()
   )
 }
 
@@ -112,26 +106,6 @@ export function variableChanges(before: Config, after: Config, t: TFunction) {
 
 export function runtimeResults(config: Config, term: string, t: TFunction) {
   const matches = (name: string) => name.toLowerCase().includes(term)
-  const fields = registryAvailable(config)
-    ? [
-        {
-          key: 'mode',
-          name: t('Interaction mode'),
-          values: [
-            ['chat', t('Chat')],
-            ['theater', t('Theater')],
-          ],
-        },
-        {
-          key: 'deepThink',
-          name: t('Deep thinking'),
-          values: [
-            ['true', t('Enabled')],
-            ['false', t('Disabled')],
-          ],
-        },
-      ].filter((field) => matches(field.name) || matches(field.key))
-    : []
   const scopes = variableScopes(config).flatMap((scope) => {
     const script = scope.script
     const owner = script
@@ -150,8 +124,8 @@ export function runtimeResults(config: Config, term: string, t: TFunction) {
       : scope.keys.filter((key) => matches(variableLabel(scope.path, key)))
     return keys.length ? [{ ...scope, name, keys }] : []
   })
-  if (!scopes.length && !fields.length) return null
-  return { fields, scopes, searching: Boolean(term) }
+  if (!scopes.length) return null
+  return { scopes, searching: Boolean(term) }
 }
 
 export type Editor = NonNullable<ReturnType<typeof parsePresetEditor>>
