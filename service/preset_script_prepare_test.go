@@ -1,7 +1,9 @@
 package service
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/http"
@@ -12,6 +14,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPresetPanelAssetsValidateContentAndTargets(t *testing.T) {
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=")
+	require.NoError(t, err)
+	assert.Equal(t, "image/png", panelAssetType("png", png))
+	assert.Empty(t, panelAssetType("jpg", png))
+	assert.Empty(t, panelAssetType("png", []byte("<html>not found</html>")))
+	assert.Empty(t, panelAssetType("ttf", []byte("<script>no</script>")))
+	assert.Empty(t, panelAssetType("woff2", bytes.Repeat([]byte("wOF2"), 2)))
+	assert.Empty(t, panelAssetType("svg", []byte("<svg/>")))
+	for _, raw := range []string{"https://127.0.0.1/p.png", "http://cdn.example/a.ttf", "https://user@cdn.example/a.png", "https://cdn.example/code.js", "https://cdn.example/page?image=x.jpg"} {
+		assert.Empty(t, panelAssetExtension(raw))
+	}
+	assert.Equal(t, "woff2", panelAssetExtension("https://cdn.example/style.WOFF2?v=2"))
+}
 
 func TestPreparePresetScriptGraph(t *testing.T) {
 	config := tavernRuntimeConfig(t, []any{

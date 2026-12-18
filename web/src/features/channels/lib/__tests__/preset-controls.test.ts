@@ -14,7 +14,11 @@ import {
 } from '../preset-controls'
 import { panelBindings } from '../preset-panel'
 import { prepareLargePanels } from '../preset-panel-preparation'
-import { panelDocument, readPanelChanges } from '../preset-script-panel'
+import {
+  panelDocument,
+  readPanelChanges,
+  panelAssetURLs,
+} from '../preset-script-panel'
 import {
   changeTextControl,
   restoreTextControl,
@@ -30,6 +34,22 @@ import {
   parsePresetEditor,
   reorderPresetEntries,
 } from '../sillytavern-editor'
+
+test('script panels request only distinct static HTTPS images and fonts, never interpolated addresses', () => {
+  const source = [
+    "const image='https://cdn.example/avatar.png'",
+    "const duplicate='https://cdn.example/avatar.png'",
+    'const font=`https://fonts.example/a.woff2?v=2`',
+    'const icon=`https://cdn.example/${id}.jpg`',
+    "const x='http://cdn.example/a.png'",
+    "const y='https://cdn.example/app.js'",
+    "const z='https://user:pass@cdn.example/font.ttf'",
+  ].join(';')
+  expect(panelAssetURLs(source)).toEqual([
+    'https://cdn.example/avatar.png',
+    'https://fonts.example/a.woff2?v=2',
+  ])
+})
 
 test('author panels can only change listed entry switches and bounded request preferences', () => {
   const editor = parsePresetEditor({
@@ -53,6 +73,9 @@ test('author panels can only change listed entry switches and bounded request pr
   const doc = panelDocument(editor, 'const close="</script><img>"')
   expect(doc).not.toContain('private prompt')
   expect(doc).not.toContain('</script><img>')
+  expect(doc).toContain('font-src data: blob:;')
+  expect(doc).toContain('img-src data: blob:;')
+  expect(doc).toContain("connect-src 'none'")
   const data = {
     order: [{ identifier: 'a', enabled: false }],
     metadata: { custom: { style: 'warm', count: 0, active: false } },

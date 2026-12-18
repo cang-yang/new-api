@@ -2,10 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Dialog } from '@/components/dialog'
+import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
 
 import type { Editor } from '../lib/preset-controls'
-import { panelDocument, readPanelChanges } from '../lib/preset-script-panel'
+import {
+  loadPanelAssets,
+  panelDocument,
+  readPanelChanges,
+} from '../lib/preset-script-panel'
 
 type Props = {
   editor: Editor
@@ -26,10 +31,20 @@ export function PresetScriptPanel(props: Props) {
     useState<ReturnType<typeof readPanelChanges>>(null)
   const [empty, setEmpty] = useState(false)
   const port = useRef<MessagePort | null>(null)
-  useEffect(() => () => port.current?.close(), [])
+  const assets = useRef<AbortController | null>(null)
+  useEffect(
+    () => () => {
+      assets.current?.abort()
+      port.current?.close()
+    },
+    []
+  )
   useEffect(() => {
     if (status !== 'opening' && status !== 'reading') return
-    const timer = setTimeout(() => setStatus('failed'), 5000)
+    const timer = setTimeout(
+      () => setStatus('failed'),
+      status === 'opening' ? 10000 : 5000
+    )
     return () => clearTimeout(timer)
   }, [status])
   return (
@@ -124,6 +139,9 @@ export function PresetScriptPanel(props: Props) {
           )}
         </div>
       )}
+      {status === 'opening' && (
+        <LoadingState className='pointer-events-none absolute inset-0' />
+      )}
       <iframe
         title={props.name}
         sandbox='allow-scripts'
@@ -134,6 +152,7 @@ export function PresetScriptPanel(props: Props) {
         onLoad={(event) => {
           const frame = event.currentTarget.contentWindow
           if (!frame || port.current) {
+            assets.current?.abort()
             port.current?.close()
             setReview(null)
             setStatus('failed')
@@ -157,7 +176,15 @@ export function PresetScriptPanel(props: Props) {
             setStatus(changes ? 'ready' : 'failed')
           })
           channel.port1.start()
-          frame.postMessage('open', '*', [channel.port2])
+          const controller = new AbortController()
+          assets.current = controller
+          void loadPanelAssets(props.source, controller.signal).then(
+            (files) => {
+              if (!controller.signal.aborted) {
+                frame.postMessage(files, '*', [channel.port2])
+              }
+            }
+          )
         }}
       />
     </Dialog>

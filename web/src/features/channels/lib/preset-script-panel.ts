@@ -1,3 +1,5 @@
+import { api } from '@/lib/api'
+
 import {
   presetControls,
   reservedPanelIds,
@@ -7,6 +9,72 @@ import { presetRecord } from './preset-script-preparation'
 import { variableGroups } from './preset-variable-path'
 
 type Data = Record<string, unknown>
+
+// Only literal URLs available before the script starts. Never accept fetch
+// instructions from the frame or include the preset in the asset request.
+const assetLiteral = /(['"`])(https:\/\/[^\s'"`<>{}\\]{1,2040})\1/gi
+export function panelAssetURLs(source: string) {
+  const urls = new Set<string>()
+  for (const [, , raw] of source.matchAll(assetLiteral)) {
+    let url: URL
+    try {
+      url = new URL(raw)
+    } catch {
+      continue
+    }
+    if (
+      url.port ||
+      url.username ||
+      url.password ||
+      url.hash ||
+      !/\.(?:jpe?g|webp|gif|png|woff2?|[ot]tf)$/i.test(url.pathname)
+    ) {
+      continue
+    }
+    urls.add(raw)
+    if (urls.size === 6) break
+  }
+  return [...urls]
+}
+
+export async function loadPanelAssets(source: string, signal: AbortSignal) {
+  const urls = panelAssetURLs(source)
+  if (!urls.length) return {}
+  try {
+    const response = await api.post(
+      '/api/channel/preset/scripts/assets',
+      { urls },
+      {
+        signal,
+        timeout: 4800,
+        skipErrorHandler: true,
+      }
+    )
+    const assets = presetRecord(response.data?.data)
+    const result: Record<string, Blob> = {}
+    for (const url of urls) {
+      const value = assets[url]
+      if (typeof value !== 'string') continue
+      const prefix =
+        /^data:(image\/(?:png|jpeg|webp|gif)|font\/(?:woff2?|[ot]tf));base64,/.exec(
+          value
+        )
+      if (!prefix) continue
+      try {
+        const binary = atob(value.slice(prefix[0].length))
+        const bytes = new Uint8Array(binary.length)
+        for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i)
+        result[url] = new Blob([bytes], { type: prefix[1] })
+      } catch {
+        continue
+      }
+    }
+    return result
+  } catch {
+    // Missing assets must not prevent the panel from opening.
+    return {}
+  }
+}
 
 function validMetadata(data: Data) {
   const valid =
@@ -61,7 +129,7 @@ export function panelDocument(editor: Editor, source: string) {
     source,
   }).replaceAll('<', '\\u003c')
   return `<!doctype html><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'; frame-src 'none'; connect-src 'none'">
 <style>body{font:14px system-ui;color-scheme:light dark}</style><body><script>
 (()=>{
  const {prompts,order,metadata,source}=${data};
@@ -85,6 +153,25 @@ export function panelDocument(editor: Editor, source: string) {
    if(event.source!==parent||!event.ports[0])return;
    window.removeEventListener('message',start);
    const port=event.ports[0];
+   // Local blob URLs live only as long as this sandboxed document.
+   const assets=new Map(Object.entries(event.data).map(([url,file])=>[url,URL.createObjectURL(file)]));
+   function handleImages(root){
+     root.addEventListener('error',event=>{
+       const image=event.target;
+       if(!(image instanceof HTMLImageElement))return;
+       if(!image.style.display){
+         image.style.setProperty('display','none','important');
+         image.addEventListener('load',()=>image.style.removeProperty('display'),{once:true});
+       }
+     },true);
+   }
+   handleImages(document);
+   const attach=Element.prototype.attachShadow;
+   Element.prototype.attachShadow=function(options){
+     const root=attach.call(this,options);
+     handleImages(root);
+     return root;
+   };
    const fail=()=>port.postMessage(null);
    window.addEventListener('error',fail);
    window.addEventListener('unhandledrejection',fail);
@@ -95,7 +182,8 @@ export function panelDocument(editor: Editor, source: string) {
      }catch{fail()}
    };
    const script=document.createElement('script');
-   script.textContent=source;
+   script.textContent=source.replace(${assetLiteral},(literal,quote,url)=>
+     assets.has(url)?quote+assets.get(url)+quote:literal);
    document.body.appendChild(script);
    eventSource.emit('APP_READY');
    eventSource.emit('CHAT_CHANGED');
