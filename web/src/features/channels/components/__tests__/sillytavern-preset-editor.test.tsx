@@ -747,6 +747,14 @@ test('a saved bundled mode with an oversized helper is flagged on the channel be
   await waitFor(() =>
     expect(screen.getByText('Panel').closest('li')).toHaveFocus()
   )
+  // Centering the flagged script must leave the header and actions in place.
+  expect(screen.getByRole('dialog', { name: 'Edit preset' })).toHaveClass(
+    'overflow-clip'
+  )
+  expect(screen.getByRole('tabpanel')).toHaveClass(
+    'relative',
+    'overflow-y-auto'
+  )
   expect(screen.getByText('Preserved only · cannot run')).toBeVisible()
   expect(screen.getByText('The selected option is unavailable')).toBeVisible()
   expect(
@@ -3470,8 +3478,7 @@ test('entry editing keeps a wrapping expanding text area and returning to the li
   await user.click(screen.getByRole('button', { name: 'Edit preset' }))
   expect(screen.getByRole('dialog', { name: 'Edit preset' })).toHaveClass(
     'h-dvh',
-    'sm:h-[85dvh]',
-    'overflow-hidden'
+    'sm:h-[85dvh]'
   )
   await user.click(screen.getByRole('button', { name: /^Main instruction/ }))
   const content = screen.getByRole('textbox', { name: 'Prompt content' })

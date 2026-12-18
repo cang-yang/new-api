@@ -651,7 +651,7 @@ export function SillyTavernPresetEditor(props: Props) {
           }
         }}
         contentHeight='100%'
-        contentClassName='h-dvh max-h-dvh max-w-full gap-0 overflow-hidden rounded-none p-0 sm:h-[85dvh] sm:max-h-[calc(100dvh-1rem)] sm:max-w-[min(1160px,calc(100%-2rem))] sm:rounded-xl sm:p-0 [@media(max-height:550px)]:h-dvh [@media(max-height:550px)]:max-h-dvh'
+        contentClassName='h-dvh max-h-dvh max-w-full gap-0 overflow-clip rounded-none p-0 sm:h-[85dvh] sm:max-h-[calc(100dvh-1rem)] sm:max-w-[min(1160px,calc(100%-2rem))] sm:rounded-xl sm:p-0 [@media(max-height:550px)]:h-dvh [@media(max-height:550px)]:max-h-dvh'
         headerClassName='min-w-0 border-b px-4 py-3 pr-12 sm:px-5 sm:py-4 sm:pr-12 [@media(max-height:550px)]:flex-row [@media(max-height:550px)]:items-center [@media(max-height:550px)]:py-3'
         titleClassName='shrink-0'
         descriptionClassName='min-w-0 truncate'
@@ -1195,7 +1195,7 @@ export function SillyTavernPresetEditor(props: Props) {
               <TabsContent
                 value='scripts'
                 keepMounted
-                className='min-h-0 overflow-y-auto overscroll-contain p-5'
+                className='relative min-h-0 overflow-y-auto overscroll-contain p-5'
               >
                 <PresetScriptSettings
                   scripts={draftScripts}
