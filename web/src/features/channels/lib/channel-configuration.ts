@@ -54,6 +54,7 @@ const CONFIGURATION_BLOCKS = {
     section: 'routing',
     fields: ['priority', 'weight', 'test_model', 'auto_ban'],
   },
+  inputLimits: { section: 'request', fields: ['input_token_limits'] },
   overrideRules: {
     section: 'request',
     fields: [
@@ -176,6 +177,10 @@ export function getChannelConfigurationState(
       values.weight ||
       values.test_model?.trim() ||
       (values.auto_ban ?? 1) !== 1
+    ),
+    inputLimits: Boolean(
+      Number(values.input_token_limits?.default) ||
+      values.input_token_limits?.models.length
     ),
     overrideRules:
       hasConfiguredJson(values.status_code_mapping) ||

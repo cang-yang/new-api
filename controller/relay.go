@@ -172,6 +172,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.SetRequestPluginIngress(ingressSteps, ingressRecord)
 	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) == constant.ChannelTypeDraftReview {
+		if newAPIError = relay.CheckChannelInputLimit(c, relayInfo, false); newAPIError != nil {
+			return
+		}
 		service.BeginCompositeBodyAudit(c, relayInfo)
 		chat, ok := request.(*kitdto.GeneralOpenAIRequest)
 		if !ok || relayFormat != types.RelayFormatOpenAI || relayInfo.RelayMode != relayconstant.RelayModeChatCompletions || len(ingressSteps) != 0 {
@@ -333,6 +336,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		selectedSettingsForScripts.Worldbook = initialOtherSettings.Worldbook
 		selectedSettingsForScripts.ResponseTextFilter = initialOtherSettings.ResponseTextFilter
 		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, selectedSettingsForScripts)
+		if channel.Id != initialChannelID {
+			if limitErr := relay.CheckChannelInputLimit(c, relayInfo, constant.CountToken); limitErr != nil {
+				newAPIError = limitErr
+				break
+			}
+		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
 			break

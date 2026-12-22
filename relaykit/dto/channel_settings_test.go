@@ -719,6 +719,25 @@ func TestChannelSettingsHTTPTransportJSONRoundTrip(t *testing.T) {
 	assert.NotContains(t, string(encoded), "http_protocol")
 }
 
+func TestChannelInputTokenLimits(t *testing.T) {
+	var unset *InputTokenLimits
+	require.NoError(t, unset.Validate())
+	require.Zero(t, unset.ForModel("a"))
+	valid := &InputTokenLimits{Default: 300000, Models: []ModelInputLimit{{"a", 0}, {"b", 120000}}}
+	require.NoError(t, valid.Validate())
+	require.Equal(t, 300000, valid.ForModel("new"))
+	require.Zero(t, valid.ForModel("a"))
+	require.Equal(t, 120000, valid.ForModel("b"))
+	for _, limit := range []InputTokenLimits{
+		{Default: -1},
+		{Models: []ModelInputLimit{{"a", -1}}},
+		{Models: []ModelInputLimit{{"", 0}}},
+		{Models: []ModelInputLimit{{"a", 0}, {"a", 1}}},
+	} {
+		require.Error(t, limit.Validate())
+	}
+}
+
 func TestChannelSettingsValidateHTTPTransport(t *testing.T) {
 	require.NoError(t, (&ChannelSettings{}).ValidateHTTPTransport())
 	require.NoError(t, (&ChannelSettings{HTTPProtocol: "AUTO"}).ValidateHTTPTransport())

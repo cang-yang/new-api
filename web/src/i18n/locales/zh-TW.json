@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "已攔截",
+    "Error code": "錯誤碼",
+    "Estimated input": "預估輸入",
+    "Input tokens per request": "單次輸入上限",
+    "Channel default": "管道預設上限",
+    "Model overrides": "為指定模型單獨設定",
+    "No longer on this channel": "此模型已從管道移除，目前設定不生效",
+    "Enter a whole number from 0 to 2147483647.": "請輸入 0 至 2147483647 的整數。",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "依整次請求預估的輸入 Token 數判斷，包含對話紀錄和工具定義，不含輸出。超過上限直接拒絕，不轉送上游。",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "依用戶端使用的模型名稱比對。填 0 表示不限，其他模型沿用管道預設上限。",
     "Script panels": "腳本面板",
     "Open script panel": "開啟腳本面板",
     "Script settings": "腳本設定",

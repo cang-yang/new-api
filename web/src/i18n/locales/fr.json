@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "Bloqué",
+    "Error code": "Code d’erreur",
+    "Estimated input": "Entrée estimée",
+    "Input tokens per request": "Jetons d’entrée par requête",
+    "Channel default": "Limite du canal",
+    "Model overrides": "Limites par modèle",
+    "No longer on this channel": "Ce modèle ne fait plus partie du canal",
+    "Enter a whole number from 0 to 2147483647.": "Saisissez un entier entre 0 et 2147483647.",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "L’estimation inclut l’historique et les outils, hors sortie. Toute requête dépassant la limite est refusée avant transmission.",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "Choisissez un modèle côté client. Saisissez 0 pour ne pas le limiter. Les autres modèles héritent de la limite du canal.",
     "Script panels": "Panneaux des scripts",
     "Open script panel": "Ouvrir le panneau",
     "Script settings": "Paramètres du script",

@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "Đã chặn",
+    "Error code": "Mã lỗi",
+    "Estimated input": "Đầu vào ước tính",
+    "Input tokens per request": "Token đầu vào mỗi yêu cầu",
+    "Channel default": "Giới hạn mặc định của kênh",
+    "Model overrides": "Giới hạn theo mô hình",
+    "No longer on this channel": "Mô hình không còn trên kênh này",
+    "Enter a whole number from 0 to 2147483647.": "Nhập số nguyên từ 0 đến 2147483647.",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "Ước tính đầu vào gồm lịch sử và công cụ, không tính đầu ra. Yêu cầu vượt giới hạn sẽ bị từ chối trước khi chuyển tiếp.",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "Chọn tên mô hình phía máy khách. Nhập 0 để không giới hạn. Các mô hình khác dùng giới hạn mặc định của kênh.",
     "Script panels": "Bảng điều khiển tập lệnh",
     "Open script panel": "Mở bảng điều khiển",
     "Script settings": "Cài đặt tập lệnh",

@@ -13,14 +13,15 @@ import (
 )
 
 type ChannelSettings struct {
-	TaskPluginKey             string `json:"task_plugin_key,omitempty"`
-	ForceFormat               bool   `json:"force_format,omitempty"`
-	ThinkingToContent         bool   `json:"thinking_to_content,omitempty"`
-	Proxy                     string `json:"proxy"`
-	PassThroughBodyEnabled    bool   `json:"pass_through_body_enabled,omitempty"`
-	ResponsesWebSocketEnabled bool   `json:"responses_websocket_enabled,omitempty"`
-	SystemPrompt              string `json:"system_prompt,omitempty"`
-	SystemPromptOverride      bool   `json:"system_prompt_override,omitempty"`
+	InputTokenLimits          *InputTokenLimits `json:"input_token_limits,omitempty"`
+	TaskPluginKey             string            `json:"task_plugin_key,omitempty"`
+	ForceFormat               bool              `json:"force_format,omitempty"`
+	ThinkingToContent         bool              `json:"thinking_to_content,omitempty"`
+	Proxy                     string            `json:"proxy"`
+	PassThroughBodyEnabled    bool              `json:"pass_through_body_enabled,omitempty"`
+	ResponsesWebSocketEnabled bool              `json:"responses_websocket_enabled,omitempty"`
+	SystemPrompt              string            `json:"system_prompt,omitempty"`
+	SystemPromptOverride      bool              `json:"system_prompt_override,omitempty"`
 	// TaskExtendPluginKeys lists the task plugins a New API channel (type 60)
 	// is extended with. The upstream gateway may host many plugins, so the
 	// channel serves every listed plugin's models while the request still pins
@@ -39,6 +40,49 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+}
+
+// A missing override inherits Default. An explicit zero exempts the model.
+type InputTokenLimits struct {
+	Default int               `json:"default"`
+	Models  []ModelInputLimit `json:"models,omitempty"`
+}
+
+type ModelInputLimit struct {
+	Model string `json:"model"`
+	Limit int    `json:"limit"`
+}
+
+func (s *InputTokenLimits) ForModel(model string) int {
+	if s == nil {
+		return 0
+	}
+	for _, rule := range s.Models {
+		if rule.Model == model {
+			return rule.Limit
+		}
+	}
+	return s.Default
+}
+
+func (s *InputTokenLimits) Validate() error {
+	if s == nil {
+		return nil
+	}
+	if s.Default < 0 || s.Default > 2147483647 {
+		return fmt.Errorf("invalid default input token limit")
+	}
+	seen := make(map[string]bool, len(s.Models))
+	for _, rule := range s.Models {
+		if rule.Model == "" || strings.TrimSpace(rule.Model) != rule.Model || seen[rule.Model] {
+			return fmt.Errorf("missing or duplicate input limit model")
+		}
+		if rule.Limit < 0 || rule.Limit > 2147483647 {
+			return fmt.Errorf("invalid model input token limit")
+		}
+		seen[rule.Model] = true
+	}
+	return nil
 }
 
 // BindsTaskPlugin reports whether the channel is bound to the task plugin,

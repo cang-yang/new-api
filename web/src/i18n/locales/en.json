@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "Blocked",
+    "Error code": "Error code",
+    "Estimated input": "Estimated input",
+    "Input tokens per request": "Input tokens per request",
+    "Channel default": "Channel default",
+    "Model overrides": "Model overrides",
+    "No longer on this channel": "No longer on this channel",
+    "Enter a whole number from 0 to 2147483647.": "Enter a whole number from 0 to 2147483647.",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.",
     "Script panels": "Script panels",
     "Open script panel": "Open script panel",
     "Script settings": "Script settings",

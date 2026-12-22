@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
@@ -13,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"golang.org/x/text/language"
+	"golang.org/x/text/message"
 )
 
 // PrepareRequestBilling estimates and reserves one request's charge. Transports
@@ -41,6 +44,9 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		return types.NewError(err, types.ErrorCodeCountTokenFailed)
 	}
 	info.SetEstimatePromptTokens(tokens)
+	if limitErr := CheckChannelInputLimit(c, info, constant.CountToken); limitErr != nil {
+		return limitErr
+	}
 
 	priceData, err := helper.ModelPriceHelper(c, info, tokens, meta)
 	if err != nil {
@@ -51,6 +57,41 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		return nil
 	}
 	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+}
+
+// CheckChannelInputLimit uses the selected channel, not the previous attempt's
+// metadata. A limit still applies when billing estimates are disabled.
+func CheckChannelInputLimit(c *gin.Context, info *relaycommon.RelayInfo, estimated bool) *types.NewAPIError {
+	settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+	limit := settings.InputTokenLimits.ForModel(info.OriginModelName)
+	if limit == 0 || info.Request == nil {
+		return nil
+	}
+	tokens := info.GetEstimatePromptTokens()
+	if !estimated {
+		count, err := service.CountRequestToken(c, info.Request.GetTokenCountMeta(), info)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeCountTokenFailed, types.ErrOptionWithSkipRetry())
+		}
+		tokens = count
+	}
+	if tokens <= limit {
+		return nil
+	}
+	// Marketplaces may forward only error.message, without error.code or
+	// the caller's language. Keep both explanations self-contained.
+	printer := message.NewPrinter(language.English)
+	args := map[string]any{"Count": printer.Sprintf("%d", tokens), "Limit": printer.Sprintf("%d", limit), "Excess": printer.Sprintf("%d", tokens-limit)}
+	zh := i18n.LangZhCN
+	if i18n.StatedLang(c) == i18n.LangZhTW {
+		zh = i18n.LangZhTW
+	}
+	c.Set("input_token_rejection", map[string]int{"estimated": tokens, "limit": limit})
+	return types.WithOpenAIError(types.OpenAIError{
+		Message: i18n.Translate(zh, i18n.MsgRelayInputTooLong, args) + " " + i18n.Translate(i18n.LangEn, i18n.MsgRelayInputTooLong, args),
+		Type:    "invalid_request_error",
+		Code:    "LOCAL_INTERCEPT_INPUT_TOO_LARGE",
+	}, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 }
 
 // RefundFailedRequestBilling applies the common final-failure policy after all

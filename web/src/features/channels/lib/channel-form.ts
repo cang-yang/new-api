@@ -233,6 +233,13 @@ function addRequiredIssue(
   })
 }
 
+export const inputTokenLimitValue = z
+  .string()
+  .refine(
+    (value) => /^\d+$/.test(value) && Number(value) <= 2147483647,
+    'Invalid input'
+  )
+
 export const channelFormSchema = z
   .object({
     name: z.string().min(1, ERROR_MESSAGES.REQUIRED_NAME),
@@ -390,6 +397,23 @@ export const channelFormSchema = z
     http2_connection_shards: z.number().int().optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
+    input_token_limits: z
+      .object({
+        default: inputTokenLimitValue.or(z.literal('')),
+        models: z.array(
+          z.object({
+            model: z.string().trim().min(1),
+            limit: inputTokenLimitValue,
+          })
+        ),
+      })
+      .refine(
+        (value) =>
+          new Set(value.models.map((row) => row.model)).size ===
+          value.models.length,
+        'Invalid input'
+      )
+      .optional(),
     responses_websocket_enabled: z.boolean().optional(),
     system_prompt: z.string().optional(),
     system_prompt_override: z.boolean().optional(),
@@ -608,6 +632,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   http2_connection_shards: 1,
   tls_insecure_skip_verify: false,
   pass_through_body_enabled: false,
+  input_token_limits: { default: '', models: [] },
   responses_websocket_enabled: false,
   system_prompt: '',
   system_prompt_override: false,
@@ -650,6 +675,10 @@ export function transformChannelToFormDefaults(
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
   let extraSettings = {
+    input_token_limits: {
+      default: '',
+      models: [] as { model: string; limit: string }[],
+    },
     task_plugin_key: '',
     task_extend_plugin_keys: [] as string[],
     request_plugins: [] as string[],
@@ -673,6 +702,15 @@ export function transformChannelToFormDefaults(
         parsed.http2_connection_shards
       )
       extraSettings = {
+        input_token_limits: {
+          default: String(parsed.input_token_limits?.default || ''),
+          models: (parsed.input_token_limits?.models ?? []).map(
+            (rule: { model: string; limit: number }) => ({
+              model: rule.model,
+              limit: String(rule.limit),
+            })
+          ),
+        },
         task_plugin_key: parsed.task_plugin_key || '',
         task_extend_plugin_keys: readTaskExtendPluginKeys(channel.type, parsed),
         request_plugins: Array.isArray(parsed.request_plugins)
@@ -917,7 +955,18 @@ export function transformChannelToFormDefaults(
  * Build the setting JSON string from form extra settings
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
+  const limits = formData.input_token_limits
   const settingObj: Record<string, unknown> = {
+    input_token_limits:
+      limits && (Number(limits.default) || limits.models.length)
+        ? {
+            default: Number(limits.default),
+            models: limits.models.map((row) => ({
+              model: row.model,
+              limit: Number(row.limit),
+            })),
+          }
+        : undefined,
     task_plugin_key:
       formData.type === CHANNEL_TYPE_TASK_PLUGIN
         ? formData.task_plugin_key?.trim() || ''

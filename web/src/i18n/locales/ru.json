@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "Заблокировано",
+    "Error code": "Код ошибки",
+    "Estimated input": "Оценка входа",
+    "Input tokens per request": "Входные токены на запрос",
+    "Channel default": "Лимит канала",
+    "Model overrides": "Лимиты моделей",
+    "No longer on this channel": "Модель удалена из канала",
+    "Enter a whole number from 0 to 2147483647.": "Введите целое число от 0 до 2147483647.",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "Оценка включает историю и инструменты, но не ответ. При превышении лимита запрос отклоняется до отправки.",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "Выберите модель по имени у клиента. 0 снимает ограничение. Для остальных моделей действует лимит канала.",
     "Script panels": "Панели скриптов",
     "Open script panel": "Открыть панель",
     "Script settings": "Параметры скрипта",

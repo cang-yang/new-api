@@ -36,6 +36,7 @@ import type {
   GetLogsParams,
   GetLogsResponse,
   FetchLogsConfig,
+  LogOtherData,
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
 } from '../types'
@@ -63,7 +64,14 @@ export function isTimingLogType(type: number): boolean {
 /**
  * Get log type configuration by type number
  */
-export function getLogTypeConfig(type: number) {
+export function getLogTypeConfig(type: number, other?: LogOtherData | null) {
+  if (
+    type === 5 &&
+    other?.input_token_rejection &&
+    other.error_code === 'LOCAL_INTERCEPT_INPUT_TOO_LARGE'
+  ) {
+    return { value: 5, label: 'Blocked', color: 'amber' } as const
+  }
   return LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]
 }
 

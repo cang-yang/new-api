@@ -52,7 +52,7 @@ function makeLog(other: LogOtherData): UsageLog {
   }
 }
 
-function renderDetails(isAdmin: boolean): void {
+function renderDetails(isAdmin: boolean, extra?: LogOtherData): void {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -64,6 +64,7 @@ function renderDetails(isAdmin: boolean): void {
     <QueryClientProvider client={queryClient}>
       <DetailsDialog
         log={makeLog({
+          ...extra,
           admin_info: {
             reject_reason: 'blocked by channel policy',
           },
@@ -85,6 +86,31 @@ afterEach(() => {
 })
 
 describe('usage log reject reason', () => {
+  test('shows the local block code and both token counts without exposing admin notes', () => {
+    renderDetails(false, {
+      error_code: 'LOCAL_INTERCEPT_INPUT_TOO_LARGE',
+      status_code: 400,
+      input_token_rejection: { estimated: 440065, limit: 300000 },
+    })
+    expect(screen.getByText('Blocked')).toBeInTheDocument()
+    expect(
+      screen.getByText('LOCAL_INTERCEPT_INPUT_TOO_LARGE')
+    ).toBeInTheDocument()
+    expect(screen.getByText('400')).toBeInTheDocument()
+    expect(screen.getByText(/440,065 Tokens/)).toBeInTheDocument()
+    expect(screen.getByText(/300,000 Tokens/)).toBeInTheDocument()
+    expect(screen.getByText('request rejected')).toBeInTheDocument()
+    expect(screen.queryByText('blocked by channel policy')).toBeNull()
+  })
+
+  test('an upstream 400 without a local decision is not marked as intercepted', () => {
+    renderDetails(false, {
+      error_code: 'LOCAL_INTERCEPT_INPUT_TOO_LARGE',
+      status_code: 400,
+    })
+    expect(screen.queryByText('Blocked')).toBeNull()
+  })
+
   test('shows the nested admin reject reason to admins', () => {
     renderDetails(true)
 

@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "已拦截",
+    "Error code": "错误码",
+    "Estimated input": "预计输入",
+    "Input tokens per request": "单次输入上限",
+    "Channel default": "渠道默认上限",
+    "Model overrides": "为特定模型单独设置",
+    "No longer on this channel": "此模型已从渠道移除，当前设置不生效",
+    "Enter a whole number from 0 to 2147483647.": "请输入 0 到 2147483647 之间的整数。",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "按整次请求的预计输入 Token 数判断，包含历史对话和工具定义，不含输出。超过上限直接拒绝，不发给上游。",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "按客户端使用的模型名匹配。填 0 表示不限，未单独设置的模型沿用渠道默认上限。",
     "Script panels": "脚本面板",
     "Open script panel": "打开脚本面板",
     "Script settings": "脚本设置",

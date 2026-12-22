@@ -73,8 +73,14 @@ import {
 import { pluginUsageSchema } from '@/features/pricing/lib/plugin-pricing'
 import { PolicyDecisionRecord } from '@/features/system-settings/request-policies/decision-record'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { toIntlLocale } from '@/i18n/languages'
 import { formatBillingCurrencyFromUSD } from '@/lib/currency'
-import { formatLogQuota, formatTokens, formatUseTime } from '@/lib/format'
+import {
+  formatLogQuota,
+  formatNumber,
+  formatTokens,
+  formatUseTime,
+} from '@/lib/format'
 import { translateServerText } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -548,7 +554,8 @@ interface DetailsDialogProps {
 }
 
 export function DetailsDialog(props: DetailsDialogProps) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const viewerId = useAuthStore((s) => s.auth.user?.id)
   const [auditRequestId, setAuditRequestId] = useState<string | null>(null)
   const [auditEntry, setAuditEntry] = useState<'final' | 'compare' | number>(
@@ -562,7 +569,9 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const wasAudit = useRef(false)
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
-  const typeConfig = getLogTypeConfig(props.log.type)
+  const typeConfig = getLogTypeConfig(props.log.type, other)
+  const rejection =
+    typeConfig.label === 'Blocked' ? other?.input_token_rejection : undefined
   const errorIncident =
     props.isAdmin && props.log.type === 5
       ? getErrorIncidentSummary(other)
@@ -827,6 +836,29 @@ export function DetailsDialog(props: DetailsDialogProps) {
               value={props.log.request_id}
               mono
             />
+          )}
+          {rejection && (
+            <>
+              <DetailRow
+                label={t('Status Code')}
+                value={String(other?.status_code ?? 400)}
+                mono
+              />
+              <DetailRow
+                label={t('Error code')}
+                value={other?.error_code ?? ''}
+                mono
+              />
+              <DetailRow
+                label={t('Estimated input')}
+                value={`${formatNumber(rejection.estimated, locale)} ${t('Tokens')}`}
+              />
+              <DetailRow
+                label={t('Input tokens per request')}
+                value={`${formatNumber(rejection.limit, locale)} ${t('Tokens')}`}
+              />
+              <DetailRow label={t('Reject Reason')} value={details} />
+            </>
           )}
           {props.log.upstream_request_id && (
             <DetailRow
@@ -1690,7 +1722,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Content */}
-        {details && (
+        {details && !rejection && (
           <div className='space-y-1.5'>
             <Label className='text-xs font-semibold'>{t('Content')}</Label>
             <div className='bg-muted/30 relative min-w-0 overflow-hidden rounded-md border p-2.5'>

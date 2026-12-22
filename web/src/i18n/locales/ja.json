@@ -1,5 +1,15 @@
 {
   "translation": {
+    "Blocked": "ブロック済み",
+    "Error code": "エラーコード",
+    "Estimated input": "推定入力",
+    "Input tokens per request": "リクエストごとの入力上限",
+    "Channel default": "チャンネルの既定値",
+    "Model overrides": "モデル別の上限",
+    "No longer on this channel": "このチャンネルから削除されたモデルです",
+    "Enter a whole number from 0 to 2147483647.": "0 から 2147483647 までの整数を入力してください。",
+    "The gateway estimates the full input, including history and tools. Requests above the limit are rejected before forwarding. Output tokens do not count.": "履歴やツールを含む推定入力トークン数が上限を超えると転送前に拒否します。出力は含みません。",
+    "Select a client model to override the default. Enter 0 for unlimited. All other models inherit the channel default.": "クライアント側のモデル名を選択します。0 は無制限、その他のモデルには既定値が適用されます。",
     "Script panels": "スクリプトパネル",
     "Open script panel": "パネルを開く",
     "Script settings": "スクリプト設定",

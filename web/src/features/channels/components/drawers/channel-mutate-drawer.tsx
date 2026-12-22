@@ -242,6 +242,7 @@ import {
 } from '../../lib/task-plugin-base-url'
 import type { Channel } from '../../types'
 import { AdaptationConfigTransfer } from '../adaptation-config-transfer'
+import { ChannelInputLimits } from '../channel-input-limits'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
 import { ChannelTypeLogo } from '../channel-type-badge'
@@ -388,6 +389,7 @@ const SENSITIVE_FORM_FIELDS = [
   'http2_connection_shards',
   'tls_insecure_skip_verify',
   'pass_through_body_enabled',
+  'input_token_limits',
   'responses_websocket_enabled',
   'system_prompt',
   'system_prompt_override',
@@ -6108,6 +6110,13 @@ export function ChannelMutateDrawer({
         }
         request={
           <>
+            <ChannelInputLimits
+              className={channelConfigurationBlockClassName(
+                configuration.blocks.inputLimits
+              )}
+              models={currentModelsArray}
+              disabled={sensitiveLocked || isSubmitting}
+            />
             <AdaptationConfigTransfer
               onImportStart={cancelPresetImport}
               onPending={setPackageRead}

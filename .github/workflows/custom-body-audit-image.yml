@@ -73,6 +73,7 @@ jobs:
           git diff -- go.mod go.sum
           git diff --exit-code -- go.mod go.sum
           go test ./pkg/contentpolicy -count=1
+          go test ./relay -run '^TestChannelInputLimit' -count=1
           go test ./pkg/draftreview ./service -run '^Test(MergeEvidenceDistinguishesSourceFromClientDraft|HistorySeparatesMacroExpansionsFromChatTurns|LongHistoryWithReviewAndSendRule|TavernEffectivePresetAndIsolatedVariables|TavernRuntimePresetReadContract|RegistryChannelControlsOnlySeedRequestLocalState)$' -count=1
           go test ./controller -run '^TestPersonalChatHistory' -count=1
           go test ./controller -run '^TestHistory(Evidence|Graph|Catalog)' -count=1
@@ -118,6 +119,7 @@ jobs:
         run: >-
           bun run test
           src/features/usage-logs/components/__tests__/body-audit-request.test.tsx
+          src/features/usage-logs/components/__tests__/reject-reason.test.tsx
           src/features/usage-logs/components/__tests__/body-audit-result.test.tsx
           src/features/usage-logs/components/__tests__/body-audit-section-layout.test.tsx
           src/features/usage-logs/components/__tests__/audit-replay-dialog.test.tsx
@@ -134,6 +136,7 @@ jobs:
           src/features/channels/lib/__tests__/preset-text-controls.test.ts
           src/features/channels/lib/__tests__/preset-script-preparation.test.ts
           src/features/channels/components/__tests__/channel-configuration.test.tsx
+          src/features/channels/components/__tests__/channel-input-limits.test.tsx
           src/features/channels/components/__tests__/adaptation-config-transfer.test.tsx
           src/features/channels/components/__tests__/regex-rules-editor.test.tsx
           src/features/channels/components/__tests__/regex-playground.test.tsx

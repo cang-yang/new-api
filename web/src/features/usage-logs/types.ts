@@ -224,6 +224,9 @@ interface PreparationRuleReport {
 }
 
 export interface LogOtherData {
+  input_token_rejection?: { estimated: number; limit: number }
+  error_code?: string
+  status_code?: number
   admin_info?: {
     preparation_failure?: PreparationFailure
     draft_review?: {

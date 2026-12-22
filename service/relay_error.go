@@ -142,6 +142,9 @@ func recordRelayError(c *gin.Context, channelError types.ChannelError, err *type
 		}
 		other.SetPublic("error_type", err.GetErrorType())
 		other.SetPublic("error_code", err.GetErrorCode())
+		if rejection, ok := c.Get("input_token_rejection"); ok && err.GetErrorCode() == "LOCAL_INTERCEPT_INPUT_TOO_LARGE" {
+			other.SetPublic("input_token_rejection", rejection)
+		}
 		other.SetPublic("status_code", err.StatusCode)
 		other.SetPublic("channel_id", channelError.ChannelId)
 		other.SetPublic("channel_name", c.GetString("channel_name"))
