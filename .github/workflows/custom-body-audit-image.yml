@@ -95,7 +95,8 @@ jobs:
           TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres password=adaptation-test-only dbname=adaptation_test sslmode=disable
         run: |
           go test ./model -run '^TestChannelAdaptationLifecycle$' -count=1 -v
-          go test ./controller -run '^TestRecoveryChannelDatabases$' -count=1 -v
+          # The isolated database helper validates the loopback host in a URL.
+          TEST_POSTGRES_DSN='postgres://postgres:adaptation-test-only@127.0.0.1:5432/adaptation_test?sslmode=disable' go test ./controller -run '^TestRecoveryChannelDatabases$' -count=1 -v
           go test ./controller -run '^TestRelayFailureBodyAudit$' -count=1 -v
           go test ./model -run '^TestReviewWorkflowDatabaseMatrix$' -count=1 -v
           go test ./controller ./pkg/draftreview -run 'TestDraftReview|TestReviewSelection' -count=1
