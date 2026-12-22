@@ -25,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRequiredToolStreamRecovery(t *testing.T) {
+func TestChannelRecoveryRequiredToolStream(t *testing.T) {
 	cfg := recoveryFixture()
 	cfg.Rules[0].Kind = "error"
 	cfg.Rules[0].Statuses = "502"
@@ -87,7 +87,7 @@ data: {"error":{"type":"server_error","code":"upstream_error","message":"Interna
 	require.Equal(t, reply, rec.Body.String())
 }
 
-func TestRequiredToolGuardDoesNotRetryPolicyOrOverflow(t *testing.T) {
+func TestChannelRecoveryRequiredToolGuardDoesNotRetryPolicyOrOverflow(t *testing.T) {
 	cfg := recoveryFixture()
 	cfg.BufferRequiredTools = true
 	p, err := channelpolicy.Compile(cfg, 1)

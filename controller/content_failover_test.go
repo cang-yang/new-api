@@ -227,6 +227,8 @@ data: [DONE]
 		require.Equal(t, 200, res.Code, res.Body.String())
 		require.EqualValues(t, 2, counts[0].Load(), res.Body.String())
 		require.Zero(t, counts[1].Load())
+		require.Contains(t, res.Result().Header.Get("Content-Type"), "text/event-stream")
+		require.Equal(t, "no", res.Result().Header.Get("X-Accel-Buffering"))
 		require.NotContains(t, res.Body.String(), "discard")
 		require.Equal(t, 1, strings.Count(res.Body.String(), "call_ok"))
 		require.Equal(t, 1, strings.Count(res.Body.String(), "[DONE]"))

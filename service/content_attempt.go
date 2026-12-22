@@ -285,6 +285,11 @@ func (a *ContentAttempt) Close() {
 			a.cancel()
 		}
 		a.c.Writer = a.ResponseWriter
+		// Stream headers belonged to the held writer. A retry gets its own
+		// header map and must install the stream writer and headers again.
+		if a.hold && a.BufferStream && !a.ResponseWriter.Written() {
+			a.c.Set("event_stream_headers_set", false)
+		}
 		a.c.Set(contentAttemptKey, (*ContentAttempt)(nil))
 		<-contentSlots
 	}
