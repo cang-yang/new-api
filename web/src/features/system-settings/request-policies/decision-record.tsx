@@ -29,6 +29,10 @@ export function PolicyDecisionRecord(props: {
             }
           >
             {policyLabel(t, event.decision.reason, event.decision.source)}
+            {event.decision.target ? ` → #${event.decision.target}` : ''}
+            {event.decision.wait_ms
+              ? ` · ${t('Wait')} ${event.decision.wait_ms / 1000} ${t('s')}`
+              : ''}
             {event.channel_id
               ? ` · ${props.channelNames?.[event.channel_id] ?? `#${event.channel_id}`}`
               : ''}

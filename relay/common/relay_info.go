@@ -1018,6 +1018,14 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	return options
 }
 
+// ResetStreamAttempt discards the timing and event count of a withheld
+// stream, retaining StartTime so the delivered attempt includes retry waits.
+func (info *RelayInfo) ResetStreamAttempt() {
+	info.ReceivedResponseCount = 0
+	info.FirstResponseTime = info.StartTime.Add(-time.Second)
+	info.isFirstResponse = true
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.isFirstResponse {
 		info.FirstResponseTime = time.Now()

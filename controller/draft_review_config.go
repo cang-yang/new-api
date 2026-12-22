@@ -15,6 +15,20 @@ import (
 
 // Project only the fields required by the picker, never credentials or headers.
 func DraftReviewCandidates(c *gin.Context) {
+	channelCandidates(c, reviewChildTypes)
+}
+
+func RecoveryCandidates(c *gin.Context) {
+	var types []int
+	for kind := range constant.ChannelTypeNames {
+		if kind > 0 && kind != constant.ChannelTypeDraftReview {
+			types = append(types, kind)
+		}
+	}
+	channelCandidates(c, types)
+}
+
+func channelCandidates(c *gin.Context, types []int) {
 	type candidate struct {
 		ID     int    `json:"id"`
 		Name   string `json:"name"`
@@ -24,7 +38,7 @@ func DraftReviewCandidates(c *gin.Context) {
 	}
 	rows := []candidate{}
 	err := model.DB.Model(&model.Channel{}).Select([]string{"id", "name", "models", "group", "type"}).
-		Where("status = ? AND type IN ?", common.ChannelStatusEnabled, reviewChildTypes).Order("id").Find(&rows).Error
+		Where("status = ? AND type IN ?", common.ChannelStatusEnabled, types).Order("id").Find(&rows).Error
 	if err != nil {
 		common.ApiError(c, err)
 		return

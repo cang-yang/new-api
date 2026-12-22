@@ -280,6 +280,7 @@ import { ModelRedirectPanel } from '../model-redirect-panel'
 import { PluginChannelRoutes } from '../plugin-channel-routes'
 import { AdaptationScopeCheck } from '../preset-capability-report'
 import type { PresetCheckStatus } from '../preset-import-check'
+import { ChannelRecovery } from '../recovery/channel-recovery'
 import { RegexSettings } from '../regex-settings'
 import { ResponsesWebSocketSetting } from '../responses-websocket-setting'
 import { SillyTavernPresetEditor } from '../sillytavern-preset-editor'
@@ -390,6 +391,7 @@ const SENSITIVE_FORM_FIELDS = [
   'tls_insecure_skip_verify',
   'pass_through_body_enabled',
   'input_token_limits',
+  'recovery',
   'responses_websocket_enabled',
   'system_prompt',
   'system_prompt_override',
@@ -6110,6 +6112,17 @@ export function ChannelMutateDrawer({
         }
         request={
           <>
+            <ChannelRecovery
+              key={`recovery:${channelId}:${open}`}
+              className={channelConfigurationBlockClassName(
+                configuration.blocks.recovery
+              )}
+              models={currentModelsArray}
+              groups={formValues.group}
+              name={formValues.name}
+              id={channelId}
+              disabled={sensitiveLocked || isSubmitting}
+            />
             <ChannelInputLimits
               className={channelConfigurationBlockClassName(
                 configuration.blocks.inputLimits

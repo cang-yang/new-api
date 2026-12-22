@@ -377,10 +377,26 @@ func SelectChannelForRequest(c *gin.Context, modelName string, retry *RetryParam
 		}
 	}
 
+	if channel != nil && RecoveryCooling(c, channel, modelName) {
+		if RequestPolicy(c).SessionMode == "strict" {
+			return nil, "", &ChannelSelectError{StatusCode: http.StatusServiceUnavailable, Message: "strict_session_binding_unavailable"}
+		}
+		constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRejectedResponse, RejectedChannelID: channel.Id})
+		channel = nil
+	}
 	if channel == nil {
 		var err error
 		var configured bool
 		channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
+		for n := 0; err == nil && channel != nil && RecoveryCooling(c, channel, modelName); n++ {
+			if n >= 31 || c.Request.Context().Err() != nil {
+				channel = nil
+				break
+			}
+			constraints.AddFilter(dto.ChannelFilter{Kind: dto.FilterRejectedResponse, RejectedChannelID: channel.Id})
+			retry.BestRemaining = true
+			channel, selectGroup, err = CacheGetRandomSatisfiedChannel(retry)
+		}
 		if channel == nil && err == nil {
 			groups := []string{usingGroup}
 			if usingGroup == "auto" {

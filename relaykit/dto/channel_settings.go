@@ -13,6 +13,7 @@ import (
 )
 
 type ChannelSettings struct {
+	Recovery                  *ChannelRecovery  `json:"recovery,omitempty"`
 	InputTokenLimits          *InputTokenLimits `json:"input_token_limits,omitempty"`
 	TaskPluginKey             string            `json:"task_plugin_key,omitempty"`
 	ForceFormat               bool              `json:"force_format,omitempty"`

@@ -36,7 +36,7 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o-mini":0.001}`))
 	defer func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrices)) }()
 	db := setupModelListControllerTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.Token{}, &model.Log{}, &model.UserSubscription{}))
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.SystemTask{}, &model.Token{}, &model.Log{}, &model.UserSubscription{}, &model.ErrorIncident{}))
 	prev := model.CurrentRequestPolicy().Options[contentpolicy.Option]
 	origMap := common.OptionMap
 	if common.OptionMap == nil {
@@ -57,11 +57,24 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 	require.NoError(t, db.Create(&token).Error)
 	counts := [2]atomic.Int32{}
 	var first *model.Channel
+	var backup *model.Channel
+	var failFirst atomic.Bool
+	var streaming atomic.Bool
 	var failBackup atomic.Bool
 	for i, msg := range []string{"maintenance", "ready"} {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			counts[i].Add(1)
 			w.Header().Set("Content-Type", "application/json")
+			if i == 0 && failFirst.Load() {
+				w.WriteHeader(503)
+				fmt.Fprint(w, `{"error":{"message":"try later","code":"overloaded"}}`)
+				return
+			}
+			if streaming.Load() {
+				w.Header().Set("Content-Type", "text/event-stream")
+				fmt.Fprintf(w, "data: {\"id\":\"test\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"%s\"}}]}\n\ndata: {\"id\":\"test\",\"model\":\"gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", msg)
+				return
+			}
 			text := msg
 			if failBackup.Load() {
 				text = "maintenance"
@@ -75,12 +88,14 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 		require.NoError(t, ch.AddAbilities(db))
 		if i == 0 {
 			first = ch
+		} else {
+			backup = ch
 		}
 	}
 	call := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"gpt-4o-mini","messages":[{"role":"user","content":"hi"}]}`))
+		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":"gpt-4o-mini","stream":%t,"messages":[{"role":"user","content":"hi"}]}`, streaming.Load())))
 		c.Request.Header.Set("Content-Type", "application/json")
 		for k, v := range map[constant.ContextKey]any{constant.ContextKeyUserId: u.Id, constant.ContextKeyUsingGroup: "default", constant.ContextKeyUserGroup: "default", constant.ContextKeyTokenGroup: "default", constant.ContextKeyOriginalModel: "gpt-4o-mini", constant.ContextKeyUserQuota: u.Quota, constant.ContextKeyTokenId: token.Id, constant.ContextKeyTokenKey: token.Key, constant.ContextKeyTokenUnlimited: true} {
 			common.SetContextKey(c, k, v)
@@ -115,4 +130,57 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
 	require.EqualValues(t, 2, count)
+	failBackup.Store(false)
+	timeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	defer func() { constant.StreamingTimeout = timeout }()
+	common.RetryTimes = 0
+	policy := &dto.ChannelRecovery{Mode: "custom", MaxRetries: 2, MaxWait: 3, Rules: []dto.RecoveryRule{{Enabled: true, Name: "temporary", Models: []string{"gpt-4o-mini"}, Kind: "error", Statuses: "500-503", Code: "overloaded", Pattern: "/try later/i", Effect: "retry", Steps: []dto.RecoveryStep{{Action: "same", Attempts: 1}, {Action: "target", Channel: backup.Id, Attempts: 1, Rebuild: true}}}}}
+	for _, tc := range []struct {
+		name                          string
+		mode                          string
+		httpError, stream             bool
+		code, firstCalls, backupCalls int
+	}{
+		{"HTTP error retries once then rebuilds on the selected backup", "custom", true, false, 200, 2, 1},
+		{"content matches after receive regex", "custom", false, false, 200, 2, 1},
+		{"complete stream is checked before release", "custom", false, true, 200, 2, 1},
+		{"disabled mode suppresses automatic retry", "off", true, false, 503, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for i := range counts {
+				counts[i].Store(0)
+			}
+			failFirst.Store(tc.httpError)
+			streaming.Store(tc.stream)
+			policy.Mode, policy.BufferStream = tc.mode, tc.stream
+			if !tc.httpError {
+				r := &policy.Rules[0]
+				r.Kind, r.Pattern, r.Code, r.Statuses = "contains", "BROKEN_FINAL", "", ""
+			} else {
+				r := &policy.Rules[0]
+				r.Kind, r.Pattern, r.Code, r.Statuses = "error", "/try later/i", "overloaded", "500-503"
+			}
+			first.SetSetting(dto.ChannelSettings{Recovery: policy})
+			require.NoError(t, first.ValidateSettings())
+			require.NoError(t, db.Model(first).Update("setting", first.Setting).Error)
+			before := count
+			res := call()
+			require.Equal(t, tc.code, res.Code, res.Body.String())
+			require.EqualValues(t, tc.firstCalls, counts[0].Load())
+			require.EqualValues(t, tc.backupCalls, counts[1].Load())
+			if tc.code == 200 {
+				require.Contains(t, res.Body.String(), "ready")
+				require.NotContains(t, res.Body.String(), "BROKEN_FINAL")
+				require.NotContains(t, res.Body.String(), "maintenance")
+			}
+			require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
+			require.EqualValues(t, tc.backupCalls, count-before)
+			if tc.stream {
+				var delivered model.Log
+				require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Last(&delivered).Error)
+				require.Contains(t, delivered.Other, `"received_event_count":2`)
+			}
+		})
+	}
 }

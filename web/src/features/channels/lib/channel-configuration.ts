@@ -55,6 +55,7 @@ const CONFIGURATION_BLOCKS = {
     fields: ['priority', 'weight', 'test_model', 'auto_ban'],
   },
   inputLimits: { section: 'request', fields: ['input_token_limits'] },
+  recovery: { section: 'request', fields: ['recovery'] },
   overrideRules: {
     section: 'request',
     fields: [
@@ -182,6 +183,7 @@ export function getChannelConfigurationState(
       Number(values.input_token_limits?.default) ||
       values.input_token_limits?.models.length
     ),
+    recovery: Boolean(values.recovery && values.recovery.mode !== 'inherit'),
     overrideRules:
       hasConfiguredJson(values.status_code_mapping) ||
       hasConfiguredJson(values.param_override) ||

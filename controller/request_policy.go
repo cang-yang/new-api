@@ -9,13 +9,68 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/channelpolicy"
 	"github.com/QuantumNous/new-api/pkg/contentpolicy"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 )
 
 func GetRequestPolicy(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"options": model.CurrentRequestPolicy().Options}})
+}
+
+func PreviewChannelRecovery(c *gin.Context) {
+	var q struct {
+		Channel int
+		Config  *dto.ChannelRecovery
+		Sample  *struct {
+			Stage, Model, Code, Text string
+			Status                   int
+			Structured               bool
+		}
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2*contentpolicy.Limit)
+	if c.ShouldBindJSON(&q) != nil || q.Config == nil {
+		common.ApiError(c, errors.New("invalid retry configuration"))
+		return
+	}
+	p, err := channelpolicy.Compile(q.Config, q.Channel)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	i, blocked := -1, false
+	if s := q.Sample; s != nil && p.Config.Mode == "custom" {
+		switch s.Stage {
+		case "error", "transport":
+			if s.Stage == "error" && (s.Status < 400 || s.Status > 599) {
+				common.ApiError(c, errors.New("Enter HTTP errors such as 429, 500-503."))
+				return
+			}
+			i = p.Failure(s.Model, s.Status, s.Code, s.Text, s.Stage == "transport")
+			blocked = s.Stage == "error" && channelpolicy.Blocked(s.Status, s.Code)
+		case "upstream", "final":
+			body, _ := common.Marshal(gin.H{"choices": []gin.H{{"message": gin.H{"role": "assistant", "content": s.Text}, "finish_reason": "stop"}}})
+			if len(body) > contentpolicy.Limit {
+				common.ApiError(c, errors.New("sample exceeds inspection limit"))
+				return
+			}
+			for _, hit := range p.Content(s.Model, s.Structured).Match(s.Stage, body) {
+				if hit.Incomplete {
+					continue
+				}
+				i = p.Index(hit.Name)
+				if hit.Action != "observe" {
+					break
+				}
+			}
+		default:
+			common.ApiError(c, errors.New("invalid sample type"))
+			return
+		}
+	}
+	common.ApiSuccess(c, gin.H{"index": i, "blocked": blocked})
 }
 
 func UpdateRequestPolicy(c *gin.Context) {

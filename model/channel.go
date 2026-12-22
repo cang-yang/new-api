@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/channelpolicy"
 	"github.com/QuantumNous/new-api/pkg/jsplugin"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -1198,6 +1199,9 @@ func (channel *Channel) ValidateSettings() error {
 		return err
 	}
 	if err := channelParams.InputTokenLimits.Validate(); err != nil {
+		return err
+	}
+	if _, err := channelpolicy.Compile(channelParams.Recovery, channel.Id); err != nil {
 		return err
 	}
 	channelOtherSettings := &dto.ChannelOtherSettings{}

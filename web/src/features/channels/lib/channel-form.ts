@@ -41,6 +41,7 @@ import {
   validateAdvancedCustomConfig,
 } from './advanced-custom'
 import { readTaskExtendPluginKeys } from './channel-plugin-extensions'
+import { recoverySchema, type Recovery } from './recovery'
 import { regexRulesSchema } from './regex-rules'
 import { validReplyAdapter } from './reply-adapter'
 import { supportsResponsesWebSocket } from './responses-websocket'
@@ -397,6 +398,7 @@ export const channelFormSchema = z
     http2_connection_shards: z.number().int().optional(),
     tls_insecure_skip_verify: z.boolean().optional(),
     pass_through_body_enabled: z.boolean().optional(),
+    recovery: recoverySchema.optional(),
     input_token_limits: z
       .object({
         default: inputTokenLimitValue.or(z.literal('')),
@@ -675,6 +677,7 @@ export function transformChannelToFormDefaults(
 ): ChannelFormValues {
   // Parse channel extra settings from setting field
   let extraSettings = {
+    recovery: undefined as Recovery | undefined,
     input_token_limits: {
       default: '',
       models: [] as { model: string; limit: string }[],
@@ -702,6 +705,7 @@ export function transformChannelToFormDefaults(
         parsed.http2_connection_shards
       )
       extraSettings = {
+        recovery: parsed.recovery ?? undefined,
         input_token_limits: {
           default: String(parsed.input_token_limits?.default || ''),
           models: (parsed.input_token_limits?.models ?? []).map(
@@ -957,6 +961,7 @@ export function transformChannelToFormDefaults(
 export function buildSettingJSON(formData: ChannelFormValues): string {
   const limits = formData.input_token_limits
   const settingObj: Record<string, unknown> = {
+    recovery: formData.recovery,
     input_token_limits:
       limits && (Number(limits.default) || limits.models.length)
         ? {

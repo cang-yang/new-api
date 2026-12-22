@@ -8,11 +8,35 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/contentpolicy"
+	kitdto "github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChannelRecoveryCooldownScope(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ch := &model.Channel{Id: 8799}
+	ch.SetSetting(kitdto.ChannelSettings{Recovery: &kitdto.ChannelRecovery{Mode: "custom", Rules: []kitdto.RecoveryRule{{Enabled: true, Effect: "retry", Steps: []kitdto.RecoveryStep{{Action: "auto", Cooldown: 15}}}}}})
+	require.False(t, common.RedisEnabled)
+	t.Cleanup(func() { _, _ = recoveryCooldowns().DeleteByPrefix("8799:") })
+	StartRecoveryCooldown(c, ch.Id, "test-alias", 15)
+	require.True(t, RecoveryCooling(c, ch, "test-alias"))
+	require.False(t, RecoveryCooling(c, ch, "another-alias"))
+}
+
+func TestChannelRecoveryStreamRequiresCompletePlainText(t *testing.T) {
+	role := "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n"
+	end := "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+	require.Nil(t, streamAnswer([]byte(role)))
+	for _, delta := range []string{`{"tool_calls":[{"index":0}]}`, `{"refusal":"blocked"}`, `{"function_call":{"name":"lookup"}}`} {
+		require.Nil(t, streamAnswer([]byte(role+`data: {"choices":[{"delta":`+delta+`}]}`+"\n\n"+end)))
+	}
+	require.Contains(t, string(streamAnswer([]byte(": ping\n\n"+role+`data: {"choices":[{"delta":{"content":"hello"}}]}`+"\n\n"+end))), `"content":"hello"`)
+}
 
 func TestContentAttemptDiscardACommitB(t *testing.T) {
 	for _, stage := range []string{"upstream", "final"} {

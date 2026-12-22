@@ -68,6 +68,8 @@ type ContentAttempt struct {
 	closed          bool
 	Circuit         *ContentCircuit
 	upstreamChecked bool
+	MatchedRule     string
+	BufferStream    bool
 	regexIncomplete bool
 	parent          context.Context
 	timeout         context.Context
@@ -96,7 +98,11 @@ func BeginContentAttempt(c *gin.Context, rs contentpolicy.Rules) (*ContentAttemp
 		a.headers = c.Writer.Header().Clone()
 		if c.Request != nil {
 			a.parent = c.Request.Context()
-			a.timeout, a.cancel = context.WithTimeout(a.parent, 90*time.Second)
+			limit := 90 * time.Second
+			if c.GetBool("channel_recovery_active") {
+				limit = 5 * time.Minute
+			}
+			a.timeout, a.cancel = context.WithTimeout(a.parent, limit)
 			c.Request = c.Request.WithContext(a.timeout)
 		}
 	}
@@ -113,6 +119,10 @@ func getContentAttempt(c *gin.Context) *ContentAttempt {
 	return a
 }
 func CaptureContentUpstream(c *gin.Context, r *http.Response) {
+	if r != nil && c.GetBool("channel_recovery_active") {
+		c.Set("recovery_status", r.StatusCode)
+		c.Set("recovery_retry_after", r.Header.Get("Retry-After"))
+	}
 	if c.GetBool("composite_stage_log") && r != nil {
 		c.Set("composite_retry_after", r.Header.Get("Retry-After"))
 		if strings.Contains(r.Header.Get("Content-Type"), "text/event-stream") {
@@ -124,6 +134,9 @@ func CaptureContentUpstream(c *gin.Context, r *http.Response) {
 		return
 	}
 	if strings.Contains(r.Header.Get("Content-Type"), "text/event-stream") {
+		if a.BufferStream {
+			return
+		}
 		// Some providers stream despite stream:false. Drop the gate before
 		// their streaming reader/pinger starts; never try to rewind this path.
 		if a.hold {
@@ -292,6 +305,7 @@ func (a *ContentAttempt) check(stage string, b []byte, available bool) *types.Ne
 			a.Circuit.Fail(a.c)
 		}
 		if r.Action != "observe" {
+			a.MatchedRule = r.Name
 			return types.NewErrorWithStatusCode(errors.New("response did not satisfy the configured delivery rule"), ContentMatch, 502)
 		}
 	}
@@ -347,7 +361,11 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 	if a.hold && a.final.lost {
 		return contentCheckError()
 	}
-	checked := a.Status() == 200 && (!a.hold || replayableChat(a.final.Bytes()))
+	final := a.final.Bytes()
+	if a.BufferStream && a.Status() == 200 {
+		final = streamAnswer(final)
+	}
+	checked := a.Status() == 200 && (!a.hold || replayableChat(final))
 	if checked {
 		var raw []byte
 		ok := a.raw != nil && a.raw.complete && !a.raw.s.lost
@@ -359,7 +377,7 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 				return e
 			}
 		}
-		if e := a.check("final", a.final.Bytes(), !a.final.lost); e != nil {
+		if e := a.check("final", final, !a.final.lost); e != nil {
 			return e
 		}
 	} else {
@@ -388,4 +406,61 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 		fn()
 	}
 	return nil
+}
+
+// Inspect a copy of a completed, single-choice chat stream. Never re-encode
+// the bytes delivered to the client. Unknown, partial and tool responses
+// cannot trigger a second invocation.
+func streamAnswer(data []byte) []byte {
+	var text strings.Builder
+	finished, done := false, false
+	for line := range strings.SplitSeq(string(data), "\n") {
+		value, ok := strings.CutPrefix(line, "data:")
+		if !ok {
+			continue
+		}
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if done {
+			return nil
+		}
+		if value == "[DONE]" {
+			done = true
+			continue
+		}
+		if !gjson.Valid(value) || gjson.Get(value, "error").Exists() {
+			return nil
+		}
+		choices := gjson.Get(value, "choices").Array()
+		if len(choices) == 0 {
+			continue
+		}
+		if finished || len(choices) != 1 || choices[0].Get("index").Int() != 0 {
+			return nil
+		}
+		ch := choices[0]
+		d := ch.Get("delta")
+		if !d.IsObject() || d.Get("refusal").String() != "" || d.Get("function_call").IsObject() || len(d.Get("tool_calls").Array()) > 0 {
+			return nil
+		}
+		part := d.Get("content")
+		if part.Type != gjson.Null && part.Type != gjson.String {
+			return nil
+		}
+		text.WriteString(part.String())
+		switch ch.Get("finish_reason").String() {
+		case "stop", "length":
+			finished = true
+		case "":
+		default:
+			return nil
+		}
+	}
+	if !done || !finished {
+		return nil
+	}
+	result, _ := common.Marshal(gin.H{"choices": []gin.H{{"message": gin.H{"role": "assistant", "content": text.String()}, "finish_reason": "stop"}}})
+	return result
 }

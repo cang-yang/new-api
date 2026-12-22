@@ -9,6 +9,24 @@ export function policyLabel(
   source?: string
 ): string {
   switch (value) {
+    case 'channel_retry_off':
+      return t('Never retry')
+    case 'recovery_same':
+      return t('Retry this channel')
+    case 'recovery_target':
+      return t('Selected backup')
+    case 'recovery_auto':
+      return t('Try another channel')
+    case 'recovery_wait_limit':
+      return t('Wait limit reached')
+    case 'recovery_stop':
+      return t('Stop Retry')
+    case 'recovery_unmatched':
+      return t('No matching rule')
+    case 'downstream_started':
+      return t('Delivery already started')
+    case 'client_canceled':
+      return t('Client disconnected')
     case 'no_eligible_backup':
       return t('No eligible backup channel')
     case 'stream_not_checked':

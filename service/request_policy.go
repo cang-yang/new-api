@@ -18,6 +18,9 @@ import (
 const requestPolicyContextKey = "request_policy_state"
 
 type PolicyDecision struct {
+	Rule   string `json:"rule,omitempty"`
+	WaitMS int64  `json:"wait_ms,omitempty"`
+	Target int    `json:"target,omitempty"`
 	Action string `json:"action"`
 	Reason string `json:"reason"`
 	Source string `json:"source"`
@@ -138,6 +141,9 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	}
 	state.AddEvent(event)
 	event.Decision, event.Health = decision, "unchanged"
+	if decision.Rule != "" {
+		event.Rule = decision.Rule
+	}
 	if AuditReplayChannel(c) == 0 && err.GetErrorCode() != ContentMatch && err.GetErrorCode() != ContentUnavailable && c.GetBool("auto_ban") && ShouldDisableChannel(err) {
 		event.Health = "channel_disable_requested"
 		if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {

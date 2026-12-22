@@ -234,13 +234,26 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	recovery, policyErr := startRecovery(c, relayInfo)
+	if policyErr != nil {
+		newAPIError = types.NewErrorWithStatusCode(errors.New("invalid channel retry policy"), types.ErrorCodeGetChannelFailed, 503, types.ErrOptionWithSkipRetry())
+		return
+	}
+	maxRetries := common.RetryTimes
+	if recovery != nil {
+		maxRetries = recovery.Config.MaxRetries
+	}
+	requestStream := relayInfo.IsStream
 	var contentRules contentpolicy.Rules
-	if relayFormat == types.RelayFormatOpenAI && relayInfo.RelayMode == relayconstant.RelayModeChatCompletions && !relayInfo.IsStream {
+	if relayFormat == types.RelayFormatOpenAI && relayInfo.RelayMode == relayconstant.RelayModeChatCompletions && (!requestStream || recovery != nil) {
 		if req, ok := initialCompiledRequest.(*kitdto.GeneralOpenAIRequest); ok && req.WebSearchOptions == nil && !slices.ContainsFunc(req.Tools, func(t kitdto.ToolCallRequest) bool { return t.Type != "function" }) {
 			contentRules = model.ActiveContentRules(relayInfo.OriginModelName)
 			if original, ok := request.(*kitdto.GeneralOpenAIRequest); ok {
 				format := original.ResponseFormat
 				contentRules = contentRules.ForRequest(format != nil && (format.Type == "json_schema" || format.Type == "json_object"))
+				if recovery != nil {
+					contentRules = recovery.chatRules(format != nil && (format.Type == "json_schema" || format.Type == "json_object"), requestStream)
+				}
 			}
 		}
 	}
@@ -252,9 +265,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	var activeAttempt *service.ContentAttempt
 	defer func() { activeAttempt.Close() }()
 
-	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
+	for ; retryParam.GetRetry() <= maxRetries; retryParam.IncreaseRetry() {
 		retryParam.ContentCircuit.Release(c)
-		if len(contentRules) > 0 && len(model.ActiveContentRules(relayInfo.OriginModelName)) == 0 {
+		if recovery == nil && len(contentRules) > 0 && len(model.ActiveContentRules(relayInfo.OriginModelName)) == 0 {
 			contentRules = nil
 			retryParam.ContentCircuit = nil
 		}
@@ -265,7 +278,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.PerformanceBusinessRejection = false
 		relayInfo.PerformanceOutputTokens = 0
 		relayInfo.RetryIndex = retryParam.GetRetry()
-		channel, channelErr := getChannel(c, relayInfo, retryParam)
+		var channel *model.Channel
+		var channelErr *types.NewAPIError
+		if recovery != nil && relayInfo.RetryIndex > 0 {
+			channel, channelErr = recovery.selectNext(c)
+			relayInfo.IsStream = requestStream
+			relayInfo.ResetStreamAttempt()
+		} else {
+			channel, channelErr = getChannel(c, relayInfo, retryParam)
+		}
+		if recovery != nil {
+			c.Set("recovery_status", 0)
+			c.Set("recovery_retry_after", "")
+		}
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
 			newAPIError = channelErr
@@ -281,6 +306,42 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		service.AppendUsedChannel(c, channel.Id)
 		retryParam.BestRemaining = false
+		if recovery != nil && recovery.next.Rebuild {
+			if relayInfo.RelayMode != relayconstant.RelayModeChatCompletions || originalRequestSnapshot == nil || len(ingressSteps) > 0 || relayFormat != types.RelayFormatOpenAI {
+				newAPIError = types.NewErrorWithStatusCode(errors.New("rebuilding requires an original chat request without ingress plugins"), types.ErrorCodeGetChannelFailed, 503, types.ErrOptionWithSkipRetry())
+				break
+			}
+			original, copyErr := common.DeepCopy(originalRequestSnapshot)
+			if copyErr != nil {
+				newAPIError = types.NewError(copyErr, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
+				break
+			}
+			service.ClosePresetScriptResponse(c)
+			delete(c.Keys, service.ClientRequirementsKey)
+			delete(c.Keys, "preset_script_response")
+			delete(c.Keys, "adaptation_cancelled")
+			relayInfo.ReasoningEffort = original.ReasoningEffort
+			next, err := prepareChannelAdaptation(c, relayInfo, original)
+			if err != nil {
+				newAPIError = types.NewErrorWithStatusCode(errors.New("could not prepare the backup channel request"), types.ErrorCodeGetChannelFailed, 503, types.ErrOptionWithSkipRetry())
+				break
+			}
+			initialOtherSettings, initialBasePlan = next.settings, next.plan
+			applies, sendRegexApplied = next.applies, next.sendRegexApplied
+			initialCompiledRequest, initialPresetAudit = relayInfo.Request, relayInfo.PresetAudit
+			if chat, ok := initialCompiledRequest.(*kitdto.GeneralOpenAIRequest); !ok || chat.WebSearchOptions != nil || slices.ContainsFunc(chat.Tools, func(t kitdto.ToolCallRequest) bool { return t.Type != "function" }) {
+				newAPIError = types.NewErrorWithStatusCode(errors.New("backup requires server-executed tools"), types.ErrorCodeGetChannelFailed, 503, types.ErrOptionWithSkipRetry())
+				break
+			}
+			if constant.CountToken {
+				n, countErr := service.CountRequestToken(c, relayInfo.Request.GetTokenCountMeta(), relayInfo)
+				if countErr != nil {
+					newAPIError = types.NewError(countErr, types.ErrorCodeCountTokenFailed, types.ErrOptionWithSkipRetry())
+					break
+				}
+				relayInfo.SetEstimatePromptTokens(n)
+			}
+		}
 		selectedSettingsForScripts, _ := common.GetContextKeyType[kitdto.ChannelOtherSettings](c, constant.ContextKeyChannelOtherSetting)
 		selectedSettingsForScripts.SillyTavernPreset = initialOtherSettings.SillyTavernPreset
 		selectedSettingsForScripts.Worldbook = initialOtherSettings.Worldbook
@@ -364,6 +425,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			activeAttempt, newAPIError = service.BeginContentAttempt(c, contentRules)
 			if activeAttempt != nil {
 				activeAttempt.Circuit = retryParam.ContentCircuit
+				activeAttempt.BufferStream = recovery != nil && requestStream
 			}
 			if newAPIError != nil {
 				break
@@ -393,10 +455,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			remaining = min(remaining, common.RetryTimes+1-service.RequestPolicy(c).Attempts)
 		}
 		decision := service.DecideRelayRetry(c, newAPIError, remaining)
+		if recovery != nil {
+			decision = recovery.decide(c, newAPIError, activeAttempt)
+		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		if newAPIError.GetErrorCode() == service.ContentMatch || newAPIError.GetErrorCode() == service.ContentUnavailable {
 			service.RecordRelayErrorLog(c, channel.Id, newAPIError, relayInfo)
-			if decision.Action == "retry" {
+			if recovery == nil && decision.Action == "retry" {
 				service.GetChannelConstraints(c).AddFilter(taskdto.ChannelFilter{Kind: taskdto.FilterRejectedResponse, RejectedChannelID: channel.Id})
 				retryParam.BestRemaining = true
 				contentRetry = true
@@ -752,7 +817,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 		}
 	}
 	channel, selectGroup, err := service.CacheGetRandomSatisfiedChannel(retryParam)
-	for skipped := 0; err == nil && channel != nil && !retryParam.ContentCircuit.Allow(c, channel.Id); skipped++ {
+	for skipped := 0; err == nil && channel != nil && (service.RecoveryCooling(c, channel, info.OriginModelName) || !retryParam.ContentCircuit.Allow(c, channel.Id)); skipped++ {
 		if e := excludeCoolingChannel(c, retryParam, channel.Id); e != nil {
 			return nil, e
 		}

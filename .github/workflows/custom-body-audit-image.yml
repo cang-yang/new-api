@@ -73,6 +73,7 @@ jobs:
           git diff -- go.mod go.sum
           git diff --exit-code -- go.mod go.sum
           go test ./pkg/contentpolicy -count=1
+          go test ./controller ./service -run 'TestContentFailoverRelay|TestChannelRecovery' -count=1
           go test ./relay -run '^TestChannelInputLimit' -count=1
           go test ./pkg/draftreview ./service -run '^Test(MergeEvidenceDistinguishesSourceFromClientDraft|HistorySeparatesMacroExpansionsFromChatTurns|LongHistoryWithReviewAndSendRule|TavernEffectivePresetAndIsolatedVariables|TavernRuntimePresetReadContract|RegistryChannelControlsOnlySeedRequestLocalState)$' -count=1
           go test ./controller -run '^TestPersonalChatHistory' -count=1
@@ -94,6 +95,7 @@ jobs:
           TEST_POSTGRES_DSN: host=127.0.0.1 port=5432 user=postgres password=adaptation-test-only dbname=adaptation_test sslmode=disable
         run: |
           go test ./model -run '^TestChannelAdaptationLifecycle$' -count=1 -v
+          go test ./controller -run '^TestRecoveryChannelDatabases$' -count=1 -v
           go test ./controller -run '^TestRelayFailureBodyAudit$' -count=1 -v
           go test ./model -run '^TestReviewWorkflowDatabaseMatrix$' -count=1 -v
           go test ./controller ./pkg/draftreview -run 'TestDraftReview|TestReviewSelection' -count=1
@@ -118,6 +120,7 @@ jobs:
         working-directory: web
         run: >-
           bun run test
+          src/features/channels/components/__tests__/channel-recovery.test.tsx
           src/features/usage-logs/components/__tests__/body-audit-request.test.tsx
           src/features/usage-logs/components/__tests__/reject-reason.test.tsx
           src/features/usage-logs/components/__tests__/body-audit-result.test.tsx

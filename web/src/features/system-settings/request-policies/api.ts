@@ -4,7 +4,13 @@ import { requireServerSuccess } from '@/lib/server-error-message'
 export type PolicyConfig = {
   options: Record<string, string>
 }
-export type PolicyDecision = { action: string; reason: string; source: string }
+export type PolicyDecision = {
+  action: string
+  reason: string
+  source: string
+  wait_ms?: number
+  target?: number
+}
 export type PolicyEvent = {
   attempt: number
   channel_id?: number
