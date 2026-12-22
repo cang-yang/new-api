@@ -61,6 +61,13 @@ test('a draft is validated before applying to the channel and still editable on 
     'sm:max-w-4xl'
   )
   await click('Configure channel rules')
+  await user.click(screen.getByRole('tab', { name: 'Retry limits' }))
+  const guard = screen.getByRole('switch', {
+    name: 'Protect required tool calls',
+  })
+  expect(guard).not.toBeChecked()
+  await user.click(guard)
+  await user.click(screen.getAllByRole('tab')[0])
   await click(/Temporary server error/)
   const status = screen.getByPlaceholderText('429, 500-503')
   await user.clear(status)
@@ -74,6 +81,9 @@ test('a draft is validated before applying to the channel and still editable on 
     expect(screen.getByTestId('saved')).toHaveTextContent('500-503')
   )
   expect(screen.getByTestId('saved')).not.toHaveTextContent('rowId')
+  expect(screen.getByTestId('saved')).toHaveTextContent(
+    '"buffer_required_tools":true'
+  )
   await click('Manage rules')
   const button = screen.getByRole('button', { name: 'Temporary server error' })
   expect(button).toHaveAttribute('aria-expanded', 'false')

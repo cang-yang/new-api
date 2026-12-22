@@ -244,6 +244,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		maxRetries = recovery.Config.MaxRetries
 	}
 	requestStream := relayInfo.IsStream
+	guardTools := false
 	var contentRules contentpolicy.Rules
 	if relayFormat == types.RelayFormatOpenAI && relayInfo.RelayMode == relayconstant.RelayModeChatCompletions && (!requestStream || recovery != nil) {
 		if req, ok := initialCompiledRequest.(*kitdto.GeneralOpenAIRequest); ok && req.WebSearchOptions == nil && !slices.ContainsFunc(req.Tools, func(t kitdto.ToolCallRequest) bool { return t.Type != "function" }) {
@@ -252,6 +253,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				format := original.ResponseFormat
 				contentRules = contentRules.ForRequest(format != nil && (format.Type == "json_schema" || format.Type == "json_object"))
 				if recovery != nil {
+					guardTools = requestStream && recovery.guardToolStream(original) && recovery.guardToolStream(req)
 					contentRules = recovery.chatRules(format != nil && (format.Type == "json_schema" || format.Type == "json_object"), requestStream)
 				}
 			}
@@ -420,9 +422,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
 
-		if len(contentRules) > 0 {
+		if len(contentRules) > 0 || guardTools {
 			requestplugin.PrepareContentReport(c, relayInfo)
-			activeAttempt, newAPIError = service.BeginContentAttempt(c, contentRules)
+			activeAttempt, newAPIError = service.BeginChatAttempt(c, contentRules, guardTools)
 			if activeAttempt != nil {
 				activeAttempt.Circuit = retryParam.ContentCircuit
 				activeAttempt.BufferStream = recovery != nil && requestStream

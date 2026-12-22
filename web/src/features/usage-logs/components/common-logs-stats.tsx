@@ -21,12 +21,15 @@ import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLogQuota } from '@/lib/format'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatLogQuota, formatNumber } from '@/lib/format'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
+import type { UsageLog } from '../data/schema'
+import { summarizeRecovery } from '../lib/recovery'
 import { buildApiParams } from '../lib/utils'
 import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
@@ -45,6 +48,67 @@ function StatBadge(props: {
         {props.value}
       </span>
     </span>
+  )
+}
+
+export function RecoverySummary(props: { logs: UsageLog[] }) {
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+  const stats = summarizeRecovery(props.logs)
+  if (!stats.failed && !stats.blocked && !stats.recovered && !stats.pending) {
+    return null
+  }
+  return (
+    <div className='flex min-w-0 flex-wrap items-center gap-2 text-xs'>
+      <span className='text-muted-foreground'>
+        {t('Request outcomes on this page')}
+      </span>
+      <StatBadge
+        label={t('Completed')}
+        value={formatNumber(stats.success, locale)}
+        accent='bg-success'
+      />
+      <StatBadge
+        label={t('Failed')}
+        value={formatNumber(stats.failed, locale)}
+        accent='bg-destructive'
+      />
+      {stats.blocked > 0 && (
+        <StatBadge
+          label={t('Blocked')}
+          value={formatNumber(stats.blocked, locale)}
+          accent='bg-warning'
+        />
+      )}
+      {stats.recovered > 0 && (
+        <StatBadge
+          label={t('Recovered on retry')}
+          value={formatNumber(stats.recovered, locale)}
+          accent='bg-info'
+        />
+      )}
+      {stats.retryFailed > 0 && (
+        <StatBadge
+          label={t('Retry failed')}
+          value={formatNumber(stats.retryFailed, locale)}
+          accent='bg-destructive'
+        />
+      )}
+      {stats.started > 0 && (
+        <StatBadge
+          label={t('Delivery already started')}
+          value={formatNumber(stats.started, locale)}
+          accent='bg-warning'
+        />
+      )}
+      {stats.pending > 0 && (
+        <StatBadge
+          label={t('Unresolved retries')}
+          value={formatNumber(stats.pending, locale)}
+          accent='bg-muted-foreground'
+        />
+      )}
+    </div>
   )
 }
 

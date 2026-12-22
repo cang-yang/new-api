@@ -77,10 +77,16 @@ type ContentAttempt struct {
 }
 
 func BeginContentAttempt(c *gin.Context, rs contentpolicy.Rules) (*ContentAttempt, *types.NewAPIError) {
-	if len(rs) == 0 {
+	return BeginChatAttempt(c, rs, false)
+}
+
+// BeginChatAttempt also protects streams where the provider enforces a
+// required tool contract only at EOF. No text rule is needed for that case.
+func BeginChatAttempt(c *gin.Context, rs contentpolicy.Rules, guardTools bool) (*ContentAttempt, *types.NewAPIError) {
+	if len(rs) == 0 && !guardTools {
 		return nil, nil
 	}
-	a := &ContentAttempt{ResponseWriter: c.Writer, c: c, rules: rs, hold: rs.Needs("", true), size: -1, status: 200}
+	a := &ContentAttempt{ResponseWriter: c.Writer, c: c, rules: rs, hold: guardTools || rs.Needs("", true), BufferStream: guardTools, size: -1, status: 200}
 	if c.Writer.Written() {
 		a.event("", "downstream_started", "skip")
 		return nil, nil
@@ -362,10 +368,10 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 		return contentCheckError()
 	}
 	final := a.final.Bytes()
-	if a.BufferStream && a.Status() == 200 {
+	if len(a.rules) != 0 && a.BufferStream && a.Status() == 200 {
 		final = streamAnswer(final)
 	}
-	checked := a.Status() == 200 && (!a.hold || replayableChat(final))
+	checked := len(a.rules) != 0 && a.Status() == 200 && (!a.hold || replayableChat(final))
 	if checked {
 		var raw []byte
 		ok := a.raw != nil && a.raw.complete && !a.raw.s.lost
@@ -380,7 +386,7 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 		if e := a.check("final", final, !a.final.lost); e != nil {
 			return e
 		}
-	} else {
+	} else if len(a.rules) != 0 {
 		a.event("", "response_not_replayable", "skip")
 	}
 	if a.hold {

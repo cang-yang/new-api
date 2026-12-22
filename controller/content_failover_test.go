@@ -61,9 +61,31 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 	var failFirst atomic.Bool
 	var streaming atomic.Bool
 	var failBackup atomic.Bool
+	var requiredTool atomic.Bool
 	for i, msg := range []string{"maintenance", "ready"} {
 		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			counts[i].Add(1)
+			if requiredTool.Load() {
+				w.Header().Set("Content-Type", "text/event-stream")
+				if counts[i].Load() == 1 {
+					fmt.Fprint(w, `data: {"choices":[{"index":0,"delta":{"content":"discard"}}]}
+
+data: {"choices":[{"index":0,"delta":{"content":"discard too"}}]}
+
+data: {"error":{"type":"server_error","code":"upstream_error","message":"Internal server error: Upstream did not return required tool call"}}
+
+`)
+					return
+				}
+				fmt.Fprint(w, `data: {"id":"ok","model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_ok","type":"function","function":{"name":"lookup","arguments":"{}"}}]}}]}
+
+data: {"id":"ok","model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":4,"total_tokens":14}}
+
+data: [DONE]
+
+`)
+				return
+			}
 			w.Header().Set("Content-Type", "application/json")
 			if i == 0 && failFirst.Load() {
 				w.WriteHeader(503)
@@ -95,7 +117,11 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 	call := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
-		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":"gpt-4o-mini","stream":%t,"messages":[{"role":"user","content":"hi"}]}`, streaming.Load())))
+		tools := ""
+		if requiredTool.Load() {
+			tools = `,"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],"tool_choice":"required"`
+		}
+		c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(fmt.Sprintf(`{"model":"gpt-4o-mini","stream":%t,"messages":[{"role":"user","content":"hi"}]%s}`, streaming.Load(), tools)))
 		c.Request.Header.Set("Content-Type", "application/json")
 		for k, v := range map[constant.ContextKey]any{constant.ContextKeyUserId: u.Id, constant.ContextKeyUsingGroup: "default", constant.ContextKeyUserGroup: "default", constant.ContextKeyTokenGroup: "default", constant.ContextKeyOriginalModel: "gpt-4o-mini", constant.ContextKeyUserQuota: u.Quota, constant.ContextKeyTokenId: token.Id, constant.ContextKeyTokenKey: token.Key, constant.ContextKeyTokenUnlimited: true} {
 			common.SetContextKey(c, k, v)
@@ -183,4 +209,33 @@ func TestContentFailoverRelayDeliversOnlyBackup(t *testing.T) {
 			}
 		})
 	}
+	t.Run("missing required tool in a 200 stream is retried and settled once", func(t *testing.T) {
+		failFirst.Store(false)
+		streaming.Store(true)
+		requiredTool.Store(true)
+		counts[0].Store(0)
+		counts[1].Store(0)
+		policy.Mode = "custom"
+		policy.BufferRequiredTools = true
+		policy.MaxRetries = 1
+		policy.Rules = []dto.RecoveryRule{{Enabled: true, Name: "missing", Models: []string{}, Kind: "error", Statuses: "502", Code: "upstream_error", Pattern: "/did not return required tool call/i", Effect: "retry", Steps: []dto.RecoveryStep{{Action: "same", Attempts: 1}}}}
+		first.SetOtherSettings(dto.ChannelOtherSettings{})
+		first.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: true, Recovery: policy})
+		require.NoError(t, first.ValidateSettings())
+		require.NoError(t, db.Model(first).Updates(map[string]any{"setting": first.Setting, "settings": first.OtherSettings}).Error)
+		res := call()
+		require.Equal(t, 200, res.Code, res.Body.String())
+		require.EqualValues(t, 2, counts[0].Load(), res.Body.String())
+		require.Zero(t, counts[1].Load())
+		require.NotContains(t, res.Body.String(), "discard")
+		require.Equal(t, 1, strings.Count(res.Body.String(), "call_ok"))
+		require.Equal(t, 1, strings.Count(res.Body.String(), "[DONE]"))
+		before := count
+		require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
+		require.EqualValues(t, 1, count-before)
+		var delivered model.Log
+		require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Last(&delivered).Error)
+		require.Contains(t, delivered.Other, "recovery_same")
+		require.Contains(t, delivered.Other, "request_completed")
+	})
 }

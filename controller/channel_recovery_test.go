@@ -3,8 +3,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,12 +15,112 @@ import (
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/channelpolicy"
+	"github.com/QuantumNous/new-api/pkg/contentpolicy"
+	"github.com/QuantumNous/new-api/relay/channel/openai"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRequiredToolStreamRecovery(t *testing.T) {
+	cfg := recoveryFixture()
+	cfg.Rules[0].Kind = "error"
+	cfg.Rules[0].Statuses = "502"
+	cfg.Rules[0].Code = "upstream_error"
+	cfg.Rules[0].Pattern = "/^Internal server error: Upstream did not return required tool call$/i"
+	p, err := channelpolicy.Compile(cfg, 1)
+	require.NoError(t, err)
+	r := &recoveryRun{Policy: p, model: "alias", rule: -1}
+	request := &dto.GeneralOpenAIRequest{Tools: []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "lookup"}}}, ToolChoice: "required"}
+	require.False(t, r.guardToolStream(request))
+	cfg.BufferRequiredTools = true
+	require.True(t, r.guardToolStream(request))
+	request.ToolChoice = map[string]any{"type": "function", "function": map[string]any{"name": "lookup"}}
+	require.True(t, r.guardToolStream(request))
+	request.ToolChoice = "auto"
+	require.False(t, r.guardToolStream(request))
+	request.ToolChoice = "required"
+	request.Tools = append(request.Tools, dto.ToolCallRequest{Type: "web_search"})
+	require.False(t, r.guardToolStream(request))
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	c.Set("channel_recovery_active", true)
+	a, e := service.BeginChatAttempt(c, nil, true)
+	require.Nil(t, e)
+	defer a.Close()
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 60
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	body := `data: {"choices":[{"delta":{"role":"assistant"}}]}
+
+data: {"choices":[{"delta":{"content":"discard"}}]}
+
+data: {"choices":[{"delta":{"content":"discard too"}}]}
+
+data: {"error":{"type":"server_error","code":"upstream_error","message":"Internal server error: Upstream did not return required tool call"}}
+
+`
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+	service.CaptureContentUpstream(c, resp)
+	c.Writer.Header().Set("X-First", "discard")
+	info := &relaycommon.RelayInfo{DisablePing: true, IsStream: true, RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "alias"}}
+	_, failure := openai.OaiStreamHandler(c, info, resp)
+	require.NotNil(t, failure)
+	require.True(t, a.Written())
+	require.Empty(t, rec.Body.String())
+	failure = a.Finish(failure)
+	require.Equal(t, "recovery_same", r.decide(c, failure, a).Reason)
+	require.False(t, c.Writer.Written())
+	require.Empty(t, rec.Header().Get("X-First"))
+	b, e := service.BeginChatAttempt(c, nil, true)
+	require.Nil(t, e)
+	defer b.Close()
+	service.CaptureContentUpstream(c, resp)
+	const reply = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"lookup\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+	_, err = c.Writer.WriteString(reply)
+	require.NoError(t, err)
+	require.Nil(t, b.Finish(nil))
+	require.Equal(t, reply, rec.Body.String())
+}
+
+func TestRequiredToolGuardDoesNotRetryPolicyOrOverflow(t *testing.T) {
+	cfg := recoveryFixture()
+	cfg.BufferRequiredTools = true
+	p, err := channelpolicy.Compile(cfg, 1)
+	require.NoError(t, err)
+	for _, kind := range []string{"safety", "overflow", "canceled"} {
+		t.Run(kind, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			c.Set("channel_recovery_active", true)
+			parent, cancel := context.WithCancel(c.Request.Context())
+			defer cancel()
+			c.Request = c.Request.WithContext(parent)
+			a, e := service.BeginChatAttempt(c, nil, true)
+			require.Nil(t, e)
+			defer a.Close()
+			switch kind {
+			case "safety":
+				e = service.OpenAIEnvelopeError(&types.OpenAIError{Code: "upstream_error", Message: "AI Studio ended generation for content policy"}, 200)
+			case "overflow":
+				_, writeErr := c.Writer.WriteString(strings.Repeat("x", contentpolicy.Limit+1))
+				require.NoError(t, writeErr)
+			case "canceled":
+				cancel()
+			}
+			failure := a.Finish(e)
+			require.NotNil(t, failure)
+			require.Empty(t, rec.Body.String())
+			r := recoveryRun{Policy: p, model: "alias", rule: -1}
+			require.Equal(t, "stop", r.decide(c, failure, a).Action)
+		})
+	}
+}
 
 func recoveryFixture() *dto.ChannelRecovery {
 	return &dto.ChannelRecovery{Mode: "custom", MaxRetries: 2, MaxWait: 6, Rules: []dto.RecoveryRule{{

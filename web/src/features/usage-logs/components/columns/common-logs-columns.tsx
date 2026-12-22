@@ -367,7 +367,8 @@ export function useCommonLogsColumns(
           const timestamp = row.getValue('created_at') as number
           const config = getLogTypeConfig(
             log.type,
-            log.type === 5 ? parseLogOther(log.other) : null
+            log.type === 5 || log.type === 2 ? parseLogOther(log.other) : null,
+            log.content
           )
 
           return (

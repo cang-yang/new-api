@@ -569,7 +569,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const wasAudit = useRef(false)
   const { copiedText, copyToClipboard } = useCopyToClipboard({ notify: false })
   const other = parseLogOther(props.log.other)
-  const typeConfig = getLogTypeConfig(props.log.type, other)
+  const typeConfig = getLogTypeConfig(props.log.type, other, props.log.content)
   const rejection =
     typeConfig.label === 'Blocked' ? other?.input_token_rejection : undefined
   const errorIncident =

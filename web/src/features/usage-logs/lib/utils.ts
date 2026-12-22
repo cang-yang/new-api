@@ -40,6 +40,7 @@ import type {
   GetMidjourneyLogsParams,
   GetTaskLogsParams,
 } from '../types'
+import { recoveryLabel } from './recovery'
 
 export { buildQueryParams } from './query-params'
 
@@ -64,13 +65,25 @@ export function isTimingLogType(type: number): boolean {
 /**
  * Get log type configuration by type number
  */
-export function getLogTypeConfig(type: number, other?: LogOtherData | null) {
-  if (
-    type === 5 &&
-    other?.input_token_rejection &&
-    other.error_code === 'LOCAL_INTERCEPT_INPUT_TOO_LARGE'
-  ) {
-    return { value: 5, label: 'Blocked', color: 'amber' } as const
+export function getLogTypeConfig(
+  type: number,
+  other?: LogOtherData | null,
+  content?: string
+) {
+  const label = recoveryLabel(type, other, content)
+  if (label) {
+    const colors = {
+      'Recovered on retry': 'success',
+      'Retry scheduled': 'info',
+      'Retry failed': 'danger',
+      Blocked: 'amber',
+      'Safety rejection': 'amber',
+      'Upstream rejected input': 'amber',
+      'Missing tool call': 'danger',
+      'Rate limit': 'warning',
+      'Client disconnected': 'neutral',
+    } as const
+    return { value: type, label, color: colors[label] }
   }
   return LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]
 }

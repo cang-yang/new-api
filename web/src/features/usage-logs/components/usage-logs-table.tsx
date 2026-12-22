@@ -50,6 +50,7 @@ import { parseLogOther } from '../lib/format'
 import { fetchLogsByCategory } from '../lib/utils'
 import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
+import { RecoverySummary } from './common-logs-stats'
 import { DetailsDialog } from './dialogs/details-dialog'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
@@ -283,7 +284,12 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
       }
       toolbar={
         isCommon ? (
-          <CommonLogsFilterBar table={table} />
+          <div className='flex min-w-0 flex-col gap-2'>
+            <CommonLogsFilterBar table={table} />
+            {isAdmin && !isFetching && (
+              <RecoverySummary logs={logs as UsageLog[]} />
+            )}
+          </div>
         ) : (
           <TaskLogsFilterBar table={table} logCategory={logCategory} />
         )

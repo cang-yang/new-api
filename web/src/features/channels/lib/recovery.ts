@@ -40,6 +40,7 @@ export const recoverySchema = z.object({
   max_retries: z.number().int().min(1).max(8),
   max_wait: z.number().int().min(0).max(120),
   buffer_stream: z.boolean(),
+  buffer_required_tools: z.boolean().optional(),
   rules: z.array(recoveryRule).max(32),
 })
 

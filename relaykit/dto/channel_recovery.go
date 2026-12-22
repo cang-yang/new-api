@@ -3,11 +3,12 @@ package dto
 // ChannelRecovery lives in the existing channel settings JSON. No policy
 // (including a missing field in an older snapshot) inherits the system rules.
 type ChannelRecovery struct {
-	Mode         string         `json:"mode"`
-	MaxRetries   int            `json:"max_retries"`
-	MaxWait      int            `json:"max_wait"`
-	BufferStream bool           `json:"buffer_stream"`
-	Rules        []RecoveryRule `json:"rules"`
+	Mode                string         `json:"mode"`
+	MaxRetries          int            `json:"max_retries"`
+	MaxWait             int            `json:"max_wait"`
+	BufferStream        bool           `json:"buffer_stream"`
+	BufferRequiredTools bool           `json:"buffer_required_tools,omitempty"`
+	Rules               []RecoveryRule `json:"rules"`
 }
 
 type RecoveryRule struct {

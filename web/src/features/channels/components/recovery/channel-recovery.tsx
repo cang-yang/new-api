@@ -440,6 +440,25 @@ function Editor(
                 <Field>
                   <Field orientation='horizontal'>
                     <Switch
+                      id={`${id}-required`}
+                      checked={draft.buffer_required_tools ?? false}
+                      onCheckedChange={(buffer_required_tools) =>
+                        update({ buffer_required_tools })
+                      }
+                    />
+                    <FieldLabel htmlFor={`${id}-required`}>
+                      {t('Protect required tool calls')}
+                    </FieldLabel>
+                  </Field>
+                  <FieldDescription>
+                    {t(
+                      'Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.'
+                    )}
+                  </FieldDescription>
+                </Field>
+                <Field>
+                  <Field orientation='horizontal'>
+                    <Switch
                       id={id}
                       checked={draft.buffer_stream}
                       onCheckedChange={(buffer_stream) =>

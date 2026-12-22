@@ -61,6 +61,31 @@ func startRecovery(c *gin.Context, info *relaycommon.RelayInfo) (*recoveryRun, e
 	return &recoveryRun{Policy: policy, model: info.OriginModelName, group: group, visited: []int{id}, rule: -1}, nil
 }
 
+// Only defer client-side function calls. Hosted tools may already have
+// executed by the time a provider reports a failure.
+func (r *recoveryRun) guardToolStream(req *dto.GeneralOpenAIRequest) bool {
+	if r == nil || r.Config.Mode != "custom" || !r.Config.BufferRequiredTools || req == nil ||
+		req.WebSearchOptions != nil || len(req.Tools) == 0 || (req.N != nil && *req.N != 1) {
+		return false
+	}
+	for _, tool := range req.Tools {
+		if tool.Type != "function" || len(tool.Native) != 0 || tool.Function.Name == "" {
+			return false
+		}
+	}
+	switch choice := req.ToolChoice.(type) {
+	case string:
+		return choice == "required"
+	case map[string]any:
+		fn, _ := choice["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		return choice["type"] == "function" && name != "" && slices.ContainsFunc(req.Tools, func(tool dto.ToolCallRequest) bool {
+			return tool.Function.Name == name
+		})
+	}
+	return false
+}
+
 func (r *recoveryRun) chatRules(structured, stream bool) contentpolicy.Rules {
 	rules := r.Content(r.model, structured)
 	if !stream {
@@ -114,7 +139,9 @@ func (r *recoveryRun) decide(c *gin.Context, e *types.NewAPIError, a *service.Co
 			return d
 		}
 		status := c.GetInt("recovery_status")
-		if status == 0 {
+		// Successful transport status can carry an error in an SSE frame.
+		// Use the classified failure without changing the wire audit.
+		if status == 0 || status >= 200 && status < 300 {
 			status = e.StatusCode
 		}
 		if channelpolicy.Blocked(status, string(code)) || channelpolicy.Blocked(e.StatusCode, string(code)) {
