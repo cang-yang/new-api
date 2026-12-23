@@ -459,6 +459,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		decision := service.DecideRelayRetry(c, newAPIError, remaining)
 		if recovery != nil {
 			decision = recovery.decide(c, newAPIError, activeAttempt)
+			activeAttempt.PrepareToolRetry(c, newAPIError, decision)
 		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
 		if newAPIError.GetErrorCode() == service.ContentMatch || newAPIError.GetErrorCode() == service.ContentUnavailable {

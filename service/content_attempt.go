@@ -21,6 +21,7 @@ import (
 const ContentMatch types.ErrorCode = "content_rule_matched"
 const ContentUnavailable types.ErrorCode = "content_check_unavailable"
 const contentAttemptKey = "content_response_attempt"
+const ToolRetryHeader = "X-Required-Tool-Recovery"
 
 var contentSlots = make(chan struct{}, 16)
 
@@ -57,24 +58,25 @@ func (r *sampleReader) Read(b []byte) (int, error) {
 
 type ContentAttempt struct {
 	gin.ResponseWriter
-	c               *gin.Context
-	rules           contentpolicy.Rules
-	hold            bool
-	headers         http.Header
-	status, size    int
-	raw             *sampleReader
-	final           sample
-	settle          func()
-	closed          bool
-	Circuit         *ContentCircuit
-	upstreamChecked bool
-	MatchedRule     string
-	BufferStream    bool
-	requiredTools   bool
-	regexIncomplete bool
-	parent          context.Context
-	timeout         context.Context
-	cancel          context.CancelFunc
+	c                 *gin.Context
+	rules             contentpolicy.Rules
+	hold              bool
+	headers           http.Header
+	status, size      int
+	raw               *sampleReader
+	final             sample
+	settle            func()
+	closed            bool
+	Circuit           *ContentCircuit
+	upstreamChecked   bool
+	MatchedRule       string
+	BufferStream      bool
+	requiredTools     bool
+	supportsToolRetry bool
+	regexIncomplete   bool
+	parent            context.Context
+	timeout           context.Context
+	cancel            context.CancelFunc
 }
 
 func BeginContentAttempt(c *gin.Context, rs contentpolicy.Rules) (*ContentAttempt, *types.NewAPIError) {
@@ -145,6 +147,10 @@ func CaptureContentUpstream(c *gin.Context, r *http.Response) {
 	if a == nil || r.Body == nil || r.StatusCode != 200 {
 		return
 	}
+	if a.requiredTools && r.Header.Get(ToolRetryHeader) == "supported-v1" {
+		a.supportsToolRetry = true
+		r.Header.Del(ToolRetryHeader)
+	}
 	if strings.Contains(r.Header.Get("Content-Type"), "text/event-stream") {
 		if a.BufferStream {
 			return
@@ -164,6 +170,22 @@ func CaptureContentUpstream(c *gin.Context, r *http.Response) {
 	}
 	a.raw = &sampleReader{ReadCloser: r.Body, s: &sample{}}
 	r.Body = a.raw
+}
+
+// Only a negotiated same-channel retry may carry a recovery hint. Never
+// forward client-supplied hints or change the original request body.
+func (a *ContentAttempt) PrepareToolRetry(c *gin.Context, err *types.NewAPIError, d PolicyDecision) {
+	enabled := a != nil && a.supportsToolRetry && d.Action == "retry" && d.Reason == "recovery_same" &&
+		err != nil && err.StatusCode == 502 && err.GetErrorCode() == "upstream_error" &&
+		strings.EqualFold(strings.TrimPrefix(err.Error(), "Internal server error: "), "Upstream did not return required tool call")
+	c.Set("retry_missing_required_tool", enabled)
+}
+
+func SetToolRetryHeader(c *gin.Context, h http.Header) {
+	h.Del(ToolRetryHeader)
+	if a := getContentAttempt(c); a != nil && a.requiredTools && c.GetBool("retry_missing_required_tool") {
+		h.Set(ToolRetryHeader, "missing-v1")
+	}
 }
 
 // Check a confirmed normal Chat Completions envelope before preset parsing

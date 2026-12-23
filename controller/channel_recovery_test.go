@@ -67,7 +67,9 @@ data: {"error":{"type":"server_error","code":"upstream_error","message":"Interna
 
 `
 	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+	resp.Header.Set(service.ToolRetryHeader, "supported-v1")
 	service.CaptureContentUpstream(c, resp)
+	require.Empty(t, resp.Header.Get(service.ToolRetryHeader))
 	c.Writer.Header().Set("X-First", "discard")
 	info := &relaycommon.RelayInfo{DisablePing: true, IsStream: true, RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "alias"}}
 	_, failure := openai.OaiStreamHandler(c, info, resp)
@@ -75,12 +77,26 @@ data: {"error":{"type":"server_error","code":"upstream_error","message":"Interna
 	require.True(t, a.Written())
 	require.Empty(t, rec.Body.String())
 	failure = a.Finish(failure)
-	require.Equal(t, "recovery_same", r.decide(c, failure, a).Reason)
+	decision := r.decide(c, failure, a)
+	require.Equal(t, "recovery_same", decision.Reason)
 	require.False(t, c.Writer.Written())
 	require.Empty(t, rec.Header().Get("X-First"))
 	b, e := service.BeginChatAttempt(c, nil, true)
 	require.Nil(t, e)
 	defer b.Close()
+	headers := http.Header{}
+	for _, tc := range []struct{ reason, want string }{
+		{"recovery_auto", ""}, {"recovery_same", "missing-v1"}, {"recovery_target", ""},
+	} {
+		decision.Reason = tc.reason
+		a.PrepareToolRetry(c, failure, decision)
+		service.SetToolRetryHeader(c, headers)
+		require.Equal(t, tc.want, headers.Get(service.ToolRetryHeader))
+	}
+	decision.Reason = "recovery_same"
+	b.PrepareToolRetry(c, failure, decision)
+	service.SetToolRetryHeader(c, headers)
+	require.Empty(t, headers.Get(service.ToolRetryHeader))
 	service.CaptureContentUpstream(c, resp)
 	const reply = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"lookup\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
 	_, err = c.Writer.WriteString(reply)
