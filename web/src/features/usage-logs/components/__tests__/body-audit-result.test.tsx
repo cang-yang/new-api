@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { createInstance } from 'i18next'
 import type { ReactNode } from 'react'
@@ -185,6 +185,91 @@ test('base64 audio keeps a media player and the original payload accessible', as
   )
   await user.click(screen.getByRole('tab', { name: 'Raw data' }))
   expect(screen.getByText('UklGRg==')).toBeVisible()
+})
+
+const preview = `https://codex.canggo.com/v1/images/preview?id=${'a'.repeat(64)}`
+const markdown = `![image](${preview})`
+
+test('chat image opens in the reader and raw data keeps the original Markdown', async () => {
+  const user = userEvent.setup()
+  const body = JSON.stringify({ choices: [{ message: { content: markdown } }] })
+  mount(<AuditPayload capture={{ encoding: 'utf-8', body }} />)
+  const image = screen.getByRole('img', { name: 'Generated image' })
+  expect(image).toHaveAttribute('src', preview)
+  expect(image).toHaveAttribute('referrerpolicy', 'no-referrer')
+  expect(screen.getByRole('region', { name: 'Reading content' })).toHaveClass(
+    '[container-type:size]'
+  )
+  expect(image).toHaveClass(
+    'object-contain',
+    'max-w-full',
+    'max-h-[max(10rem,calc(100cqh-6rem))]'
+  )
+  expect(screen.queryByText(markdown)).not.toBeInTheDocument()
+  fireEvent.load(image)
+  await user.click(screen.getByRole('button', { name: 'Original image' }))
+  expect(
+    await screen.findByRole('dialog', { name: 'Original image' })
+  ).toBeVisible()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('tab', { name: 'Raw data' }))
+  expect(screen.getByText(body)).toBeVisible()
+  expect(screen.queryByRole('img')).not.toBeInTheDocument()
+})
+
+test('split streamed image links preserve text and can be retried after a load error', async () => {
+  const user = userEvent.setup()
+  const body = [
+    `caption\n${markdown.slice(0, 38)}`,
+    `${markdown.slice(38)}\nend`,
+  ]
+    .map(
+      (content) =>
+        `data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`
+    )
+    .join('')
+  mount(
+    <AuditPayload capture={{ encoding: 'utf-8', body }} fixedView='readable' />
+  )
+  const image = screen.getByRole('img', { name: 'Generated image' })
+  expect(screen.getByText('caption')).toBeVisible()
+  expect(screen.getByText('end')).toBeVisible()
+  fireEvent.error(image)
+  expect(screen.getByText('Image not available')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Copy URL' })).toBeEnabled()
+  await user.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(screen.getByRole('img', { name: 'Generated image' })).toHaveAttribute(
+    'src',
+    preview
+  )
+})
+
+test('Responses can display a preview and an inline raster image together', () => {
+  const inline = 'data:image/png;base64,iVBORw0KGgo='
+  const body = JSON.stringify({
+    output: [
+      {
+        type: 'message',
+        content: [
+          { type: 'output_text', text: `${preview}\n![dot](${inline})` },
+        ],
+      },
+    ],
+  })
+  mount(<AuditPayload capture={{ encoding: 'utf-8', body }} />)
+  expect(
+    screen.getAllByRole('img').map((img) => img.getAttribute('src'))
+  ).toEqual([preview, inline])
+})
+
+test('untrusted Markdown and reasoning do not make the audit reader fetch remote images', () => {
+  const content = `![x](https://example.org/track.png)\n![x](${preview}&track=1)\n![x](data:image/svg+xml;base64,AAAA)`
+  const body = JSON.stringify({
+    choices: [{ message: { content, reasoning_content: markdown } }],
+  })
+  mount(<AuditPayload capture={{ encoding: 'utf-8', body }} />)
+  expect(screen.getByText(/track.png/)).toBeVisible()
+  expect(screen.queryByRole('img')).not.toBeInTheDocument()
 })
 test('reasoning-only responses are never labeled as answers', () => {
   mount(

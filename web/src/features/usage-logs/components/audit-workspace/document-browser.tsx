@@ -17,7 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { FileText, PanelLeft } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
@@ -28,8 +35,10 @@ import { Combobox } from '@/components/ui/combobox'
 import {
   displayValue,
   documentTitle,
+  imageAnswerParts,
   type AuditDocument,
 } from '../../lib/audit-workspace'
+import { GeneratedImage } from './generated-image'
 import { ReadingViewport, TextBlock, ValueExplorer } from './reader'
 
 function DocumentBody(props: {
@@ -39,6 +48,13 @@ function DocumentBody(props: {
 }) {
   const { t } = useTranslation()
   const doc = props.document
+  const parts = useMemo(
+    () =>
+      doc.category === 'answer' && typeof doc.value === 'string'
+        ? imageAnswerParts(doc.value)
+        : undefined,
+    [doc.category, doc.value]
+  )
   const hasMetadata = !!doc.metadata && Object.keys(doc.metadata).length > 0
   const notice = (
     <div className='mb-3 space-y-2 empty:hidden'>
@@ -72,18 +88,36 @@ function DocumentBody(props: {
       )}
     </div>
   )
+  if (parts) {
+    return (
+      <ReadingViewport fitImage>
+        {notice}
+        <div className='flex min-w-0 flex-col gap-3'>
+          {parts.map((part) =>
+            part.source ? (
+              <GeneratedImage
+                key={`${part.offset}:${part.source}`}
+                source={part.source}
+              />
+            ) : (
+              <TextBlock key={part.offset} text={part.text} />
+            )
+          )}
+        </div>
+      </ReadingViewport>
+    )
+  }
   if (!doc.media && !(typeof doc.value === 'string' && !doc.value.trim())) {
     return <ValueExplorer value={doc.value} notice={notice} />
   }
   return (
-    <ReadingViewport>
+    <ReadingViewport fitImage={doc.media?.kind === 'image'}>
       {notice}
       {doc.media?.kind === 'image' && (
-        <img
-          loading='lazy'
-          src={doc.media.source}
-          alt={doc.media.label || t('Generated image')}
-          className='max-h-full max-w-full object-contain'
+        <GeneratedImage
+          key={doc.media.source}
+          source={doc.media.source}
+          label={doc.media.label}
         />
       )}
       {doc.media?.kind === 'audio' && (

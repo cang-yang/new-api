@@ -119,7 +119,10 @@ export function TextBlock(props: {
   )
 }
 
-export function ReadingViewport(props: { children: ReactNode }) {
+export function ReadingViewport(props: {
+  children: ReactNode
+  fitImage?: boolean
+}) {
   const { t } = useTranslation()
   return (
     <div
@@ -127,7 +130,10 @@ export function ReadingViewport(props: { children: ReactNode }) {
       role='region'
       aria-label={t('Reading content')}
       tabIndex={0}
-      className='min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-4 outline-offset-[-2px] sm:px-8 sm:py-5 [@media(max-height:500px)]:py-2'
+      className={cn(
+        'min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain p-4 outline-offset-[-2px] sm:px-8 sm:py-5 [@media(max-height:500px)]:py-2',
+        props.fitImage && '[container-type:size]'
+      )}
     >
       <div className='mx-auto max-w-3xl min-w-0'>{props.children}</div>
     </div>

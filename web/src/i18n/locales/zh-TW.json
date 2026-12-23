@@ -3910,6 +3910,7 @@
     "Image input": "圖片輸入",
     "Image input price": "圖像輸入價格",
     "Image not available": "圖片不可用",
+    "The image link may have expired. The original response is still available in Raw data.": "圖片連結可能已過期。仍可在「原始資料」中查看原始回覆。",
     "Image Out": "圖像輸出",
     "Image output price": "圖像輸出價格",
     "Image Preview": "圖片預覽",

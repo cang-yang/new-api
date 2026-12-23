@@ -3910,6 +3910,7 @@
     "Image input": "Đầu vào hình ảnh",
     "Image input price": "Giá đầu vào hình ảnh",
     "Image not available": "Hình ảnh không khả dụng",
+    "The image link may have expired. The original response is still available in Raw data.": "Liên kết hình ảnh có thể đã hết hạn. Bạn vẫn có thể xem phản hồi gốc trong phần dữ liệu thô.",
     "Image Out": "Ảnh ra",
     "Image output price": "Giá đầu ra hình ảnh",
     "Image Preview": "Xem trước ảnh",

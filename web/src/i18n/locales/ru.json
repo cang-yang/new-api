@@ -3910,6 +3910,7 @@
     "Image input": "Ввод изображения",
     "Image input price": "Цена входного изображения",
     "Image not available": "Изображение недоступно",
+    "The image link may have expired. The original response is still available in Raw data.": "Возможно, срок действия ссылки истёк. Исходный ответ доступен в разделе необработанных данных.",
     "Image Out": "Выход изображения",
     "Image output price": "Цена выходного изображения",
     "Image Preview": "Предпросмотр изображения",

@@ -3910,6 +3910,7 @@
     "Image input": "Entrée image",
     "Image input price": "Prix d’entrée image",
     "Image not available": "Image indisponible",
+    "The image link may have expired. The original response is still available in Raw data.": "Le lien de l’image a peut-être expiré. La réponse d’origine reste accessible dans les données brutes.",
     "Image Out": "Sortie d’image",
     "Image output price": "Prix de sortie image",
     "Image Preview": "Aperçu de l'image",

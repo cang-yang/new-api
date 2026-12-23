@@ -347,6 +347,36 @@ export function requestDocuments(value: unknown): AuditDocument[] {
   return documents
 }
 
+// An assistant can echo arbitrary user-controlled Markdown. Only fetch the
+// image gateway's exact capability URLs, never arbitrary links or HTML.
+const previewURL =
+  /^https:\/\/codex\.canggo\.com\/v1\/images\/preview\?id=[a-f0-9]{64}$/
+const raster = /^data:image\/(?:png|jpeg|webp);base64,[a-zA-Z0-9+/]+={0,2}$/
+
+export function imageAnswerParts(answer: string) {
+  if (!answer.includes('/images/preview?') && !answer.includes('data:image/')) {
+    return
+  }
+  const parts: Array<{ offset: number; text: string; source?: string }> = []
+  let offset = 0
+  let count = 0
+  for (const match of answer.matchAll(
+    /^[ \t]*(?:!\[[^\]\r\n]{0,256}\]\(([^()\s]+)\)|(\S+))[ \t]*$/gm
+  )) {
+    const source = match[1] ?? match[2]
+    if (!previewURL.test(source) && !raster.test(source)) continue
+    const before = answer.slice(offset, match.index)
+    if (before.trim()) parts.push({ offset, text: before })
+    parts.push({ offset: match.index, text: match[0], source })
+    offset = match.index + match[0].length
+    if (++count === 16) break
+  }
+  if (!count) return
+  const tail = answer.slice(offset)
+  if (tail.trim()) parts.push({ offset, text: tail })
+  return parts
+}
+
 export function responseDocuments(
   result: ParsedBodyAuditResponse
 ): AuditDocument[] {
