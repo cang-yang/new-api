@@ -3807,7 +3807,7 @@
     "Hit criteria: If cached tokens exist in usage, it counts as a hit.": "Critère de hit : si des tokens en cache existent dans l'utilisation, cela compte comme un hit.",
     "Hit Rate": "Taux de succès",
     "Hit tier": "Palier atteint",
-    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.": "Attendre la fin du flux pour les fonctions imposées ou nommées afin de permettre une nouvelle tentative. Un seul choix, 1 Mio ou 5 min maximum.",
+    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.": "Attendre la fin du flux pour les fonctions imposées ou nommées afin de permettre une nouvelle tentative. Un seul choix, 1 Mio ou 7 min maximum.",
     "Holds the reply until completion. This delays the first token. Only final chat text is checked for streams.": "Envoi après réception complète. Premier jeton retardé. Seul le texte final est vérifié.",
     "Home": "Accueil",
     "Home Page Content": "Contenu de la page d'accueil",

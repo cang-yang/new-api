@@ -3807,7 +3807,7 @@
     "Hit criteria: If cached tokens exist in usage, it counts as a hit.": "Hit criteria: If cached tokens exist in usage, it counts as a hit.",
     "Hit Rate": "Hit Rate",
     "Hit tier": "Hit tier",
-    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.": "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.",
+    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.": "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.",
     "Holds the reply until completion. This delays the first token. Only final chat text is checked for streams.": "Holds the reply until completion. This delays the first token. Only final chat text is checked for streams.",
     "Home": "Home",
     "Home Page Content": "Home Page Content",

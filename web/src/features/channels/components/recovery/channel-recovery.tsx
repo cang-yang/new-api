@@ -452,7 +452,7 @@ function Editor(
                   </Field>
                   <FieldDescription>
                     {t(
-                      'Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.'
+                      'Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.'
                     )}
                   </FieldDescription>
                 </Field>

@@ -3807,7 +3807,7 @@
     "Hit criteria: If cached tokens exist in usage, it counts as a hit.": "命中判定：usage 中存在 cached tokens 即视为命中。",
     "Hit Rate": "命中率",
     "Hit tier": "命中档位",
-    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.": "仅对要求调用工具或指定函数的单候选流式请求，等回复完成后再交付，以便出错时按规则重试。最多暂存 1 MiB，最长 5 分钟。",
+    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.": "仅对要求调用工具或指定函数的单候选流式请求，等回复完成后再交付，以便出错时按规则重试。最多暂存 1 MiB，最长 7 分钟。",
     "Holds the reply until completion. This delays the first token. Only final chat text is checked for streams.": "收到完整回复后再发送，首字会变慢。流式仅检查发送前的助手正文。",
     "Home": "主页",
     "Home Page Content": "首页内容",

@@ -70,6 +70,7 @@ type ContentAttempt struct {
 	upstreamChecked bool
 	MatchedRule     string
 	BufferStream    bool
+	requiredTools   bool
 	regexIncomplete bool
 	parent          context.Context
 	timeout         context.Context
@@ -86,7 +87,7 @@ func BeginChatAttempt(c *gin.Context, rs contentpolicy.Rules, guardTools bool) (
 	if len(rs) == 0 && !guardTools {
 		return nil, nil
 	}
-	a := &ContentAttempt{ResponseWriter: c.Writer, c: c, rules: rs, hold: guardTools || rs.Needs("", true), BufferStream: guardTools, size: -1, status: 200}
+	a := &ContentAttempt{ResponseWriter: c.Writer, c: c, rules: rs, hold: guardTools || rs.Needs("", true), BufferStream: guardTools, requiredTools: guardTools, size: -1, status: 200}
 	if c.Writer.Written() {
 		a.event("", "downstream_started", "skip")
 		return nil, nil
@@ -105,7 +106,12 @@ func BeginChatAttempt(c *gin.Context, rs contentpolicy.Rules, guardTools bool) (
 		if c.Request != nil {
 			a.parent = c.Request.Context()
 			limit := 90 * time.Second
-			if c.GetBool("channel_recovery_active") {
+			if guardTools {
+				// A function may arrive only at the very end of a long stream.
+				// Keep an absolute cap even when the peer sends only pings.
+				// The scanner's idle timeout and earlier parent deadlines still apply.
+				limit = 7 * time.Minute
+			} else if c.GetBool("channel_recovery_active") {
 				limit = 5 * time.Minute
 			}
 			a.timeout, a.cancel = context.WithTimeout(a.parent, limit)
@@ -359,6 +365,10 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 	}
 	defer a.Close()
 	if a.timeout != nil && a.timeout.Err() == context.DeadlineExceeded && a.parent.Err() == nil {
+		if a.requiredTools {
+			a.event("", "required_tool_stream_timeout", "stop")
+			return types.NewErrorWithStatusCode(errors.New("required tool stream did not finish within 7 minutes; no partial response was delivered"), ContentUnavailable, http.StatusGatewayTimeout, types.ErrOptionWithSkipRetry())
+		}
 		return contentCheckError()
 	}
 	if existing != nil {
@@ -370,6 +380,10 @@ func (a *ContentAttempt) Finish(existing *types.NewAPIError) *types.NewAPIError 
 		return existing
 	}
 	if a.hold && a.final.lost {
+		if a.requiredTools {
+			a.event("", "required_tool_stream_overflow", "stop")
+			return types.NewErrorWithStatusCode(errors.New("required tool stream exceeded the 1 MiB response buffer; no partial response was delivered"), ContentUnavailable, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+		}
 		return contentCheckError()
 	}
 	final := a.final.Bytes()

@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -85,6 +87,51 @@ data: {"error":{"type":"server_error","code":"upstream_error","message":"Interna
 	require.NoError(t, err)
 	require.Nil(t, b.Finish(nil))
 	require.Equal(t, reply, rec.Body.String())
+}
+
+func TestChannelRecoveryToolDeadlines(t *testing.T) {
+	for _, kind := range []string{"slow", "timeout", "parent"} {
+		t.Run(kind, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Set("channel_recovery_active", true)
+				parent := context.Background()
+				if kind == "parent" {
+					ctx, cancel := context.WithTimeout(parent, time.Minute)
+					defer cancel()
+					parent = ctx
+				}
+				c.Request = httptest.NewRequestWithContext(parent, "POST", "/v1/chat/completions", nil)
+				a, e := service.BeginChatAttempt(c, nil, true)
+				require.Nil(t, e)
+				defer a.Close()
+				_, err := c.Writer.WriteString(": ping\n\n")
+				require.NoError(t, err)
+				if kind == "slow" {
+					time.Sleep(342 * time.Second) // virtual time
+					const reply = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+					_, err = c.Writer.WriteString(reply)
+					require.NoError(t, err)
+					require.Nil(t, a.Finish(nil))
+					require.Equal(t, ": ping\n\n"+reply, rec.Body.String())
+					return
+				}
+				<-c.Request.Context().Done()
+				failure := a.Finish(nil)
+				require.NotNil(t, failure)
+				require.Empty(t, rec.Body.String())
+				require.True(t, types.IsSkipRetryError(failure))
+				if kind == "parent" {
+					require.Equal(t, 499, failure.StatusCode)
+				} else {
+					require.Equal(t, 504, failure.StatusCode)
+					require.Contains(t, failure.Error(), "required tool stream")
+					require.NoError(t, c.Request.Context().Err())
+				}
+			})
+		})
+	}
 }
 
 func TestChannelRecoveryRequiredToolGuardDoesNotRetryPolicyOrOverflow(t *testing.T) {

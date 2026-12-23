@@ -3807,7 +3807,7 @@
     "Hit criteria: If cached tokens exist in usage, it counts as a hit.": "ヒット判定：usage に cached tokens が存在すればヒットとみなします。",
     "Hit Rate": "ヒット率",
     "Hit tier": "一致したティア",
-    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.": "必須または指定の関数を使うストリームを完了まで保留し、エラー時に再試行できます。候補が1つの場合のみ、最大1 MiBまたは5分です。",
+    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.": "必須または指定の関数を使うストリームを完了まで保留し、エラー時に再試行できます。候補が1つの場合のみ、最大1 MiBまたは7分です。",
     "Holds the reply until completion. This delays the first token. Only final chat text is checked for streams.": "完了まで送信を保留し、初回表示が遅くなります。最終本文のみ検査します。",
     "Home": "ホーム",
     "Home Page Content": "ホームコンテンツ",

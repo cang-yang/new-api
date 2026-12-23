@@ -3807,7 +3807,7 @@
     "Hit criteria: If cached tokens exist in usage, it counts as a hit.": "Критерий попадания: если в usage есть кэшированные токены, это считается попаданием.",
     "Hit Rate": "Частота попаданий",
     "Hit tier": "Совпавший уровень",
-    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 5 minutes.": "Для обязательной или заданной функции ответ передаётся после завершения потока, чтобы разрешить повтор. Один вариант, до 1 МиБ или 5 минут.",
+    "Hold required or named function streams until completion so errors can be retried. Single choice only, up to 1 MiB or 7 minutes.": "Для обязательной или заданной функции ответ передаётся после завершения потока, чтобы разрешить повтор. Один вариант, до 1 МиБ или 7 минут.",
     "Holds the reply until completion. This delays the first token. Only final chat text is checked for streams.": "Ответ задерживается до завершения. Проверяется только итоговый текст.",
     "Home": "Главная",
     "Home Page Content": "Содержимое главной страницы",
