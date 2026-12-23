@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Reasoning summary": "推理摘要",
+    "Response output": "响应输出",
+    "Tool result": "工具结果",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

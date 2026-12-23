@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Reasoning summary": "推論の要約",
+    "Response output": "レスポンスの出力",
+    "Tool result": "ツールの結果",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

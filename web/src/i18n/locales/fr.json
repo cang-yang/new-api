@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Reasoning summary": "Résumé du raisonnement",
+    "Response output": "Contenu de la réponse",
+    "Tool result": "Résultat de l’outil",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

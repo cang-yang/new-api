@@ -168,6 +168,151 @@ describe('body audit readable response parsing', () => {
   const eventStream = (...events: unknown[]) =>
     events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('')
 
+  test('reconciles streamed custom input with snapshots without treating text as function JSON', () => {
+    const input = 'first line\nsecond line'
+    const call = {
+      type: 'custom_tool_call',
+      id: 'ct',
+      call_id: 'call-1',
+      name: 'exec',
+    }
+    const summary = { type: 'reasoning', summary: [{ text: 'Plan' }] }
+    const result = parseBodyAuditResponse({
+      encoding: 'utf-8',
+      body: eventStream(
+        {
+          type: 'response.output_item.added',
+          output_index: 1,
+          item: { ...call, input: '' },
+        },
+        ...Array.from(input, (delta) => ({
+          type: 'response.custom_tool_call_input.delta',
+          item_id: 'ct',
+          output_index: 1,
+          delta,
+        })),
+        {
+          type: 'response.custom_tool_call_input.done',
+          output_index: 1,
+          input,
+        },
+        {
+          type: 'response.output_item.done',
+          output_index: 1,
+          item: { ...call, input },
+        },
+        {
+          type: 'response.completed',
+          response: { output: [summary, { ...call, input }] },
+        }
+      ),
+    })
+    expect(result.reasoningOnly).toBe(false)
+    expect(result.kind).toBe('tools')
+    expect(result.toolCalls).toMatchObject([
+      { name: 'exec', id: 'call-1', arguments: input, valid: true },
+    ])
+    expect(responseDocuments(result)).toMatchObject([
+      { category: 'reasoning', value: 'Plan' },
+      { category: 'tool', value: input, invalid: false },
+    ])
+  })
+
+  test('keeps interleaved partial outputs in protocol order when the terminal event is absent', () => {
+    const result = parseBodyAuditResponse({
+      encoding: 'utf-8',
+      body: eventStream(
+        {
+          type: 'response.output_item.added',
+          output_index: 2,
+          item: { type: 'custom_tool_call', id: 'ct', name: 'exec' },
+        },
+        {
+          type: 'response.custom_tool_call_input.delta',
+          item_id: 'ct',
+          delta: 'A',
+        },
+        {
+          type: 'response.function_call_arguments.delta',
+          output_index: 1,
+          delta: '{"nested":[1]}',
+        },
+        {
+          type: 'response.reasoning_summary_part.done',
+          output_index: 0,
+          part: { text: 'Plan' },
+        },
+        {
+          type: 'response.custom_tool_call_input.delta',
+          item_id: 'ct',
+          delta: 'B',
+        }
+      ),
+    })
+    expect(result.warnings).toContain('incomplete')
+    expect(responseDocuments(result).map((doc) => doc.value)).toEqual([
+      'Plan',
+      { nested: [1] },
+      'AB',
+    ])
+  })
+
+  test('replaces provisional output with the complete snapshot, retaining omitted tool input by item id', () => {
+    const item = { type: 'custom_tool_call', id: 'tool-id', name: 'exec' }
+    const result = parseBodyAuditResponse({
+      encoding: 'utf-8',
+      body: eventStream(
+        { type: 'response.output_text.delta', output_index: 0, delta: 'draft' },
+        {
+          type: 'response.output_item.done',
+          output_index: 1,
+          item: { ...item, input: 'preserved' },
+        },
+        {
+          type: 'response.output_text.delta',
+          output_index: 2,
+          delta: 'obsolete',
+        },
+        { type: 'response.completed', response: { output: [item] } }
+      ),
+    })
+    expect(result.text).toBe('')
+    expect(responseDocuments(result)).toMatchObject([
+      { category: 'tool', value: 'preserved' },
+    ])
+  })
+
+  test('does not label native and unknown output following a summary as reasoning only', () => {
+    const result = parseBodyAuditResponse({
+      encoding: 'utf-8',
+      body: JSON.stringify({
+        output: [
+          { type: 'reasoning', summary: [{ text: 'Plan' }] },
+          { type: 'web_search_call', action: { query: 'example' } },
+          {
+            type: 'image_generation_call',
+            output_format: 'webp',
+            result: 'QUJD',
+          },
+          { type: 'message', content: [{ type: 'future_part', data: 34 }] },
+        ],
+      }),
+    })
+    expect(result.reasoningOnly).toBe(false)
+    expect(responseDocuments(result)).toMatchObject([
+      { category: 'reasoning' },
+      { category: 'data', value: { action: { query: 'example' } } },
+      {
+        category: 'media',
+        media: {
+          kind: 'image',
+          source: expect.stringContaining('webp;base64,QUJD'),
+        },
+      },
+      { category: 'data', value: { data: 34 } },
+    ])
+  })
+
   test('retains empty tool input when a stream closes without argument deltas', () => {
     const result = parseBodyAuditResponse({
       body: eventStream(

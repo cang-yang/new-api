@@ -140,6 +140,7 @@ export interface AuditDocument {
     | 'answer'
     | 'reasoning'
     | 'tool'
+    | 'result'
     | 'data'
     | 'media'
   value: unknown
@@ -148,6 +149,7 @@ export interface AuditDocument {
   invalid?: boolean
   metadata?: Record<string, unknown>
   media?: BodyAuditMediaItem
+  outputType?: string
 }
 
 export interface AuditCapture {
@@ -403,7 +405,7 @@ export function responseDocuments(
   for (const tool of result.toolCalls ?? []) {
     let value: unknown = tool.arguments
     let invalid = !tool.valid
-    if (tool.valid) {
+    if (tool.valid && !tool.freeText) {
       try {
         value = JSON.parse(tool.arguments)
       } catch {
@@ -418,6 +420,40 @@ export function responseDocuments(
       value,
       invalid,
       metadata: { id: tool.id, choice: tool.choiceIndex + 1 },
+    })
+  }
+  if (result.responseParts?.length) {
+    const tools = new Map(
+      documents
+        .filter((doc) => doc.category === 'tool')
+        .map((doc) => [doc.id, doc])
+    )
+    return result.responseParts.map((part): AuditDocument => {
+      const tool = tools.get(`tool:${part.key}`)
+      if (tool) {
+        return {
+          ...tool,
+          outputType: part.type,
+          metadata: { id: part.callId, type: part.type },
+        }
+      }
+      const doc: AuditDocument = {
+        id: part.key,
+        outputType: part.type,
+        category: part.kind === 'image' ? 'data' : part.kind,
+        value: part.value,
+        name: part.name,
+        metadata: { id: part.callId, type: part.type },
+      }
+      if (
+        part.kind === 'image' &&
+        typeof part.value === 'string' &&
+        raster.test(part.value)
+      ) {
+        doc.category = 'media'
+        doc.media = { kind: 'image', source: part.value }
+      }
+      return doc
     })
   }
   for (const output of outputs) {
@@ -458,6 +494,7 @@ export function documentTitle(document: AuditDocument, t: TFunction): string {
     answer: t('Answer'),
     reasoning: t('Reasoning'),
     tool: t('Tool call'),
+    result: t('Tool result'),
     data: t('Structured content'),
     media: t('Media'),
   }

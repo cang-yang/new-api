@@ -24,7 +24,19 @@ export interface AuditToolCall {
   name: string
   arguments: string
   valid: boolean
+  freeText?: boolean
   choiceIndex: number
+}
+
+export interface AuditResponsePart {
+  key: string
+  outputIndex: number
+  partIndex: number
+  kind: 'answer' | 'reasoning' | 'tool' | 'result' | 'data' | 'image'
+  type: string
+  value: unknown
+  name?: string
+  callId?: string
 }
 
 export interface AuditOutput {
@@ -44,6 +56,7 @@ export type AuditWarning =
 export interface AuditContent {
   outputs: AuditOutput[]
   toolCalls: AuditToolCall[]
+  responseParts: AuditResponsePart[]
   warnings: AuditWarning[]
 }
 
@@ -67,6 +80,9 @@ class AuditContentAccumulator {
   private tools = new Map<string, AuditToolCall>()
   private initialToolInputs = new Map<string, unknown>()
   private warnings = new Set<AuditWarning>()
+  private responseParts = new Map<string, AuditResponsePart>()
+  private itemIndexes = new Map<string, number>()
+  private awaitingResponseEnd = false
 
   warn(warning: AuditWarning) {
     this.warnings.add(warning)
@@ -156,7 +172,7 @@ class AuditContentAccumulator {
   snapshot(value: unknown, depth = 0) {
     if (depth > 12) return
     const data = record(value)
-    if (data.error) this.warn('upstream-error')
+    if (data.error || data.status === 'failed') this.warn('upstream-error')
     if (data.status === 'incomplete') {
       this.warn(
         record(data.incomplete_details).reason === 'max_output_tokens'
@@ -181,9 +197,29 @@ class AuditContentAccumulator {
       return
     }
     if (Array.isArray(data.output)) {
-      data.output.forEach((item, position) =>
-        this.responseItem(record(item), position)
-      )
+      // A complete snapshot supersedes provisional slots. Some relays leave
+      // out the already streamed input; only carry it over for the same item.
+      const streamed = this.responseParts
+      const indexes = this.itemIndexes
+      if (data.output.length && streamed.size) {
+        this.responseParts = new Map()
+        this.itemIndexes = new Map()
+      }
+      data.output.forEach((value, position) => {
+        const item = record(value)
+        const priorIndex = indexes.get(text(item.id))
+        const prior = streamed.get(`response:${priorIndex}:0`)
+        if (
+          prior?.kind === 'tool' &&
+          prior.type === item.type &&
+          item.input === undefined &&
+          item.arguments === undefined
+        ) {
+          this.responseItem({ ...item, input: prior.value }, position)
+        } else {
+          this.responseItem(item, position)
+        }
+      })
       return
     }
     if (Array.isArray(data.content) || typeof data.content === 'string') {
@@ -249,24 +285,94 @@ class AuditContentAccumulator {
     if (choice.finish_reason === 'content_filter') this.warn('content-filter')
   }
 
-  private responseItem(item: Record<string, unknown>, outputIndex: number) {
-    if (item.type === 'function_call') {
-      this.tool(`response:${outputIndex}:tool`, item, 0, false)
-    } else if (item.type === 'reasoning') {
-      const summary = Array.isArray(item.summary) ? item.summary : []
-      summary.forEach((part, partIndex) => {
-        this.block(`response:${outputIndex}:reasoning:${partIndex}`).reasoning =
-          text(record(part).text)
-      })
-    } else if (Array.isArray(item.content)) {
-      item.content.forEach((part, partIndex) => {
-        this.parts(
-          [part],
-          `response:${outputIndex}:text:${partIndex}`,
-          0,
-          false
+  // Deltas, part.done, item.done and the final snapshot describe the same
+  // output slots. Keep one value per slot, even when events are interleaved.
+  private responsePart(
+    outputIndex: number,
+    partIndex: number,
+    kind: AuditResponsePart['kind'],
+    type: string,
+    value: unknown,
+    item?: Record<string, unknown>,
+    append = false
+  ) {
+    const key = `response:${outputIndex}:${partIndex}`
+    const old = this.responseParts.get(key)
+    const previous = old?.kind === kind ? old : undefined
+    this.responseParts.set(key, {
+      key,
+      outputIndex,
+      partIndex,
+      kind,
+      type,
+      name: text(item?.name) || previous?.name,
+      callId: text(item?.call_id) || previous?.callId,
+      value: append
+        ? text(previous?.value) + text(value)
+        : (value ?? previous?.value ?? ''),
+    })
+  }
+
+  private responseContent(value: unknown, n: number, i: number) {
+    const part = record(value)
+    const type = text(part.type)
+    if (typeof value === 'string') {
+      this.responsePart(n, i, 'answer', 'output_text', value)
+    } else if (
+      ['', 'text', 'output_text', 'refusal'].includes(type) &&
+      (part.text ?? part.refusal) !== undefined
+    ) {
+      this.responsePart(
+        n,
+        i,
+        'answer',
+        type || 'output_text',
+        part.text ?? part.refusal
+      )
+    } else if (type === 'function_call' || type === 'custom_tool_call') {
+      this.responsePart(n, i, 'tool', type, part.arguments ?? part.input, part)
+    } else {
+      this.responsePart(n, i, 'data', type, value)
+    }
+  }
+
+  private responseItem(item: Record<string, unknown>, n: number) {
+    const type = text(item.type)
+    if (text(item.id)) this.itemIndexes.set(text(item.id), n)
+    if (type === 'function_call' || type === 'custom_tool_call') {
+      this.responseContent(item, n, 0)
+    } else if (
+      type === 'function_call_output' ||
+      type === 'custom_tool_call_output'
+    ) {
+      this.responsePart(n, 0, 'result', type, item.output, item)
+    } else if (type === 'reasoning') {
+      if (Array.isArray(item.summary)) {
+        item.summary.forEach((part, i) =>
+          this.responsePart(
+            n,
+            i,
+            'reasoning',
+            'summary_text',
+            text(record(part).text)
+          )
         )
-      })
+      }
+    } else if ((!type || type === 'message') && Array.isArray(item.content)) {
+      item.content.forEach((part, i) => this.responseContent(part, n, i))
+    } else if (type === 'image_generation_call' && text(item.result)) {
+      const format = ['jpeg', 'webp'].includes(text(item.output_format))
+        ? text(item.output_format)
+        : 'png'
+      this.responsePart(
+        n,
+        0,
+        'image',
+        type,
+        `data:image/${format};base64,${text(item.result)}`
+      )
+    } else {
+      this.responsePart(n, 0, 'data', type, item)
     }
   }
 
@@ -285,7 +391,12 @@ class AuditContentAccumulator {
       )
     }
     if (type.startsWith('response.')) {
-      const n = index(data.output_index)
+      this.awaitingResponseEnd = true
+      const n = index(
+        data.output_index,
+        this.itemIndexes.get(text(data.item_id))
+      )
+      const delta = type.endsWith('.delta')
       if (
         [
           'response.completed',
@@ -294,15 +405,8 @@ class AuditContentAccumulator {
           'response.failed',
         ].includes(type)
       ) {
-        // Only a real final output snapshot replaces accumulated blocks.
-        if (
-          Array.isArray(record(data.response).output) &&
-          (record(data.response).output as unknown[]).length > 0
-        ) {
-          this.blocks.clear()
-          this.tools.clear()
-          this.snapshot(data.response)
-        }
+        this.awaitingResponseEnd = false
+        this.snapshot(data.response)
       } else if (
         type === 'response.output_item.done' ||
         type === 'response.output_item.added'
@@ -312,41 +416,52 @@ class AuditContentAccumulator {
         type === 'response.content_part.done' ||
         type === 'response.content_part.added'
       ) {
-        this.parts(
-          [data.part],
-          `response:${n}:text:${index(data.content_index)}`,
-          0,
-          false
-        )
+        this.responseContent(data.part, n, index(data.content_index))
       } else if (
         type === 'response.output_text.delta' ||
         type === 'response.output_text.done' ||
         type === 'response.refusal.delta' ||
         type === 'response.refusal.done'
       ) {
-        const block = this.block(
-          `response:${n}:text:${index(data.content_index)}`
+        this.responsePart(
+          n,
+          index(data.content_index),
+          'answer',
+          type.startsWith('response.refusal.') ? 'refusal' : 'output_text',
+          data.delta ?? data.text ?? data.refusal,
+          undefined,
+          delta
         )
-        if (type.endsWith('.delta')) block.text += text(data.delta)
-        else block.text = text(data.text ?? data.refusal)
       } else if (
         type === 'response.reasoning_summary_text.delta' ||
-        type === 'response.reasoning_summary_text.done'
+        type === 'response.reasoning_summary_text.done' ||
+        type === 'response.reasoning_summary_part.done'
       ) {
-        const block = this.block(
-          `response:${n}:reasoning:${index(data.summary_index)}`
+        this.responsePart(
+          n,
+          index(data.summary_index),
+          'reasoning',
+          'summary_text',
+          data.delta ?? data.text ?? record(data.part).text,
+          undefined,
+          delta
         )
-        if (type.endsWith('.delta')) block.reasoning += text(data.delta)
-        else block.reasoning = text(data.text)
       } else if (
         type === 'response.function_call_arguments.delta' ||
-        type === 'response.function_call_arguments.done'
+        type === 'response.function_call_arguments.done' ||
+        type === 'response.custom_tool_call_input.delta' ||
+        type === 'response.custom_tool_call_input.done'
       ) {
-        this.tool(
-          `response:${n}:tool`,
-          { arguments: data.delta ?? data.arguments },
+        this.responsePart(
+          n,
           0,
-          type.endsWith('.delta')
+          'tool',
+          type.startsWith('response.custom_tool_call_input.')
+            ? 'custom_tool_call'
+            : 'function_call',
+          data.delta ?? data.input ?? data.arguments,
+          data,
+          delta
         )
       }
       return
@@ -400,6 +515,30 @@ class AuditContentAccumulator {
   }
 
   result(): AuditContent {
+    if (this.awaitingResponseEnd) this.warn('incomplete')
+    const responseParts = [...this.responseParts.values()]
+      .filter(
+        (part) => !['reasoning', 'answer'].includes(part.kind) || !!part.value
+      )
+      .sort(
+        (a, b) => a.outputIndex - b.outputIndex || a.partIndex - b.partIndex
+      )
+    for (const part of responseParts) {
+      if (part.kind === 'answer') this.block(part.key).text = text(part.value)
+      if (part.kind === 'reasoning') {
+        this.block(part.key).reasoning = text(part.value)
+      }
+      if (part.kind === 'tool') {
+        this.tool(
+          part.key,
+          { name: part.name, call_id: part.callId, input: part.value },
+          0,
+          false
+        )
+        const tool = this.tools.get(part.key)
+        if (tool && part.type === 'custom_tool_call') tool.freeText = true
+      }
+    }
     const outputs = new Map<number, AuditOutput>()
     for (const block of this.blocks.values()) {
       const output = outputs.get(block.index) ?? {
@@ -412,6 +551,7 @@ class AuditContentAccumulator {
       outputs.set(block.index, output)
     }
     const toolCalls = [...this.tools.values()].map((tool) => {
+      if (tool.freeText) return { ...tool, valid: true }
       try {
         const args: unknown = JSON.parse(tool.arguments)
         return {
@@ -425,6 +565,7 @@ class AuditContentAccumulator {
     return {
       outputs: [...outputs.values()].sort((a, b) => a.index - b.index),
       toolCalls,
+      responseParts,
       warnings: [...this.warnings],
     }
   }

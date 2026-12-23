@@ -35,6 +35,7 @@ import {
 import { parseBodyAuditResponse } from '../../lib/body-audit-response'
 import { DocumentBrowser } from './document-browser'
 import { ReadingViewport, TextBlock } from './reader'
+import { ResponseTimeline } from './response-timeline'
 
 export function AuditPayload(props: {
   capture: AuditCapture
@@ -170,6 +171,14 @@ export function AuditPayload(props: {
     </div>
   ) : undefined
 
+  const timeline =
+    documents.some((doc) => doc.outputType !== undefined) &&
+    (documents.length > 1 || documents[0].category !== 'answer')
+  const readable = timeline ? (
+    <ResponseTimeline documents={documents} notice={notice} />
+  ) : (
+    <DocumentBrowser documents={documents} notice={notice} />
+  )
   const captureActions = (
     <div className='flex shrink-0 items-center sm:gap-2'>
       {props.capture.size !== undefined && (
@@ -218,17 +227,19 @@ export function AuditPayload(props: {
     return (
       <div className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'>
         <div className='flex shrink-0 items-center justify-end gap-2 border-b px-3 py-1'>
-          {props.fixedView === 'readable' && documents.length === 1 && (
-            <CopyButton
-              size='sm'
-              value={displayValue(documents[0].value)}
-              tooltip={t('Copy document')}
-            />
-          )}
+          {props.fixedView === 'readable' &&
+            !timeline &&
+            documents.length === 1 && (
+              <CopyButton
+                size='sm'
+                value={displayValue(documents[0].value)}
+                tooltip={t('Copy document')}
+              />
+            )}
           {captureActions}
         </div>
         {props.fixedView === 'readable' ? (
-          <DocumentBrowser documents={documents} notice={notice} />
+          readable
         ) : (
           <ReadingViewport>
             {notice}
@@ -262,7 +273,7 @@ export function AuditPayload(props: {
           <TabsTrigger value='raw'>{t('Raw data')}</TabsTrigger>
         </TabsList>
         <div className='flex shrink-0 items-center sm:gap-2'>
-          {view === 'readable' && documents.length === 1 && (
+          {view === 'readable' && !timeline && documents.length === 1 && (
             <CopyButton
               size='sm'
               className='w-8 px-0 sm:w-auto sm:px-2.5'
@@ -282,9 +293,7 @@ export function AuditPayload(props: {
             <EmptyState title={props.emptyMessage} className='min-h-0 py-8' />
           </ReadingViewport>
         )}
-        {view === 'readable' && !props.emptyMessage && (
-          <DocumentBrowser documents={documents} notice={notice} />
-        )}
+        {view === 'readable' && !props.emptyMessage && readable}
         {view !== 'readable' && (
           <>
             <div className='text-muted-foreground flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1 text-xs'>

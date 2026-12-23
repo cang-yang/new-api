@@ -46,6 +46,8 @@ export function HistoryComparison({
       b.kind !== 'text' ||
       a.reasoningOnly ||
       b.reasoningOnly ||
+      a.responseParts?.some((part) => part.kind !== 'answer') ||
+      b.responseParts?.some((part) => part.kind !== 'answer') ||
       a.warnings?.length ||
       b.warnings?.length ||
       a.toolCalls?.length ||

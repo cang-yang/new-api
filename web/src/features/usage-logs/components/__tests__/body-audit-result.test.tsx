@@ -244,6 +244,53 @@ test('split streamed image links preserve text and can be retried after a load e
   )
 })
 
+test('shows custom calls in order, separates results, and keeps unknown output inspectable', async () => {
+  const user = userEvent.setup()
+  const body = JSON.stringify({
+    status: 'completed',
+    output: [
+      {
+        type: 'reasoning',
+        summary: [{ text: 'Planning' }],
+        encrypted_content: 'opaque',
+      },
+      {
+        type: 'custom_tool_call',
+        name: 'exec',
+        input: '<img src="x">',
+        call_id: 'call-1',
+      },
+      {
+        type: 'custom_tool_call_output',
+        output: 'Actual result',
+        call_id: 'call-1',
+      },
+      { type: 'future_event', payload: 'unknown details' },
+      {
+        type: 'message',
+        content: [{ type: 'output_text', text: 'Final answer' }],
+      },
+    ],
+  })
+  mount(
+    <AuditPayload fixedView='readable' capture={{ encoding: 'utf-8', body }} />
+  )
+  const rows = screen.getAllByRole('listitem')
+  expect(rows).toHaveLength(5)
+  expect(rows[0]).toHaveTextContent('Planning')
+  expect(rows[1]).toHaveTextContent('exec')
+  expect(rows[1]).toHaveTextContent('<img src="x">')
+  expect(rows[1]).toHaveTextContent('not an execution result')
+  expect(rows[2]).toHaveTextContent('Actual result')
+  expect(rows[4]).toHaveTextContent('Final answer')
+  expect(screen.queryByRole('img')).not.toBeInTheDocument()
+  expect(
+    screen.queryByText(/opaque|not valid JSON|Only reasoning/)
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: /future_event/ }))
+  expect(await screen.findByText(/unknown details/)).toBeVisible()
+})
+
 test('Responses can display a preview and an inline raster image together', () => {
   const inline = 'data:image/png;base64,iVBORw0KGgo='
   const body = JSON.stringify({

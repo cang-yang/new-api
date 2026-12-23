@@ -21,6 +21,7 @@ import {
   readAuditStream,
   type AuditContent,
   type AuditOutput,
+  type AuditResponsePart,
   type AuditToolCall,
   type AuditWarning,
 } from './body-audit-content'
@@ -41,6 +42,7 @@ export interface ParsedBodyAuditResponse {
   reasoning?: string
   toolCalls?: AuditToolCall[]
   outputs?: AuditOutput[]
+  responseParts?: AuditResponsePart[]
   warnings?: AuditWarning[]
 }
 
@@ -65,6 +67,7 @@ function parsedResult(
     reasoning: options?.reasoning ?? '',
     toolCalls: options?.toolCalls ?? [],
     outputs: options?.outputs ?? [],
+    responseParts: options?.responseParts ?? [],
     warnings: options?.warnings ?? [],
   }
 }
@@ -82,7 +85,11 @@ function contentResult(
     .map((output) => output.reasoning)
     .filter(Boolean)
     .join('\n\n')
-  const reasoningOnly = !answer && !content.toolCalls.length && !!reasoning
+  const reasoningOnly =
+    !answer &&
+    !content.toolCalls.length &&
+    !!reasoning &&
+    content.responseParts.every((part) => part.kind === 'reasoning')
   let kind: ParsedBodyAuditResponse['kind'] = 'structured'
   if (answer || reasoningOnly) kind = 'text'
   else if (content.toolCalls.length) kind = 'tools'
