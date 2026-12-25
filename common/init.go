@@ -198,6 +198,7 @@ func initConstantEnv() {
 		constant.MaxPreConsumeQuotaPerRequest = 0
 	}
 	constant.BodyAuditEnabled = GetEnvOrDefaultBool("BODY_AUDIT_ENABLED", false)
+	constant.BodyAuditCompactStorage = GetEnvOrDefaultBool("BODY_AUDIT_COMPACT_STORAGE", true)
 	constant.BodyAuditMaxBodyMB = GetEnvOrDefault("BODY_AUDIT_MAX_BODY_MB", 32)
 	if constant.BodyAuditMaxBodyMB <= 0 {
 		constant.BodyAuditMaxBodyMB = 32

@@ -1,14 +1,134 @@
 package model
 
 import (
+	"bytes"
+	"os"
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
+
+func TestAuditStorageDatabases(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(t.TempDir() + "/audit.db")
+			case "mysql":
+				if os.Getenv("TEST_MYSQL_DSN") == "" {
+					t.Skip("dedicated MySQL database not configured")
+				}
+				driver = mysql.Open(os.Getenv("TEST_MYSQL_DSN"))
+			case "postgres":
+				if os.Getenv("TEST_POSTGRES_DSN") == "" {
+					t.Skip("dedicated PostgreSQL database not configured")
+				}
+				driver = postgres.Open(os.Getenv("TEST_POSTGRES_DSN"))
+			}
+			db, err := gorm.Open(driver, &gorm.Config{})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+			tables := []any{&BodyAudit{}, &AuditTrace{}, &AuditAttempt{}, &AuditBlob{}, &AuditReplayGrant{}, &AuditWireSend{}}
+			existing, err := db.Migrator().GetTables()
+			require.NoError(t, err)
+			require.Empty(t, existing, "use a dedicated empty database")
+			old, kind, compact := DB, common.MainDatabaseType(), constant.BodyAuditCompactStorage
+			DB, constant.BodyAuditCompactStorage = db, true
+			common.SetMainDatabaseType(common.DatabaseType(dialect))
+			t.Cleanup(func() {
+				DB, constant.BodyAuditCompactStorage = old, compact
+				common.SetMainDatabaseType(kind)
+				require.NoError(t, db.Migrator().DropTable(tables...))
+			})
+			versionSQL := "select version()"
+			if dialect == "sqlite" {
+				versionSQL = "select sqlite_version()"
+			}
+			var version string
+			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
+			t.Log(version)
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(tables...))
+			}
+			require.NoError(t, UpsertBodyAudit(&BodyAudit{RequestId: "fresh", ResponseBody: []byte("old inline"), CreatedAt: 100}))
+			// Reproduce the deployed schema: all existing fields and indexes,
+			// without any of the three new nullable payload links.
+			for _, name := range []string{"request_blob_id", "response_blob_id", "client_response_blob_id"} {
+				require.NoError(t, db.Migrator().DropColumn(&BodyAudit{}, name))
+				require.False(t, db.Migrator().HasColumn(&BodyAudit{}, name))
+			}
+			raw := bytes.Repeat([]byte("data: {\"content\":\"中文\"}\r\n\r\n"), 400)
+			constant.BodyAuditCompactStorage = false
+			legacy, err := CreateAuditBlob(&AuditBlob{CaptureStage: "client_response", Body: raw})
+			require.NoError(t, err)
+			assert.Equal(t, int64(len(raw)), legacy.StoredSize)
+			constant.BodyAuditCompactStorage = true
+			for range 2 {
+				require.NoError(t, db.AutoMigrate(tables...))
+			}
+			for _, idx := range []string{"idx_body_audits_request_id", "idx_body_audits_created_at", "idx_body_audits_user_id", "idx_body_audits_channel_id"} {
+				assert.True(t, db.Migrator().HasIndex(&BodyAudit{}, idx), idx)
+			}
+			oldAudit, err := GetBodyAuditByRequestId("fresh")
+			require.NoError(t, err)
+			assert.Equal(t, "old inline", string(oldAudit.ResponseBody))
+			oldBlob, err := GetAuditBlob(legacy.Id)
+			require.NoError(t, err)
+			assert.Equal(t, raw, oldBlob.Body)
+
+			wire, err := CreateAuditBlob(&AuditBlob{CaptureStage: "upstream_response", Body: raw, OriginalSize: int64(len(raw) + 20), Truncated: true})
+			require.NoError(t, err)
+			assert.Less(t, wire.StoredSize, int64(len(raw)))
+			client, err := CreateAuditCapture(&AuditBlob{CaptureStage: "client_response", Body: raw, Complete: true}, wire)
+			require.NoError(t, err)
+			assert.Zero(t, client.StoredSize)
+			assert.Equal(t, raw, client.Body)
+			require.NoError(t, UpsertBodyAudit(&BodyAudit{RequestId: "fresh", ResponseBlobId: wire.Id, ClientResponseBlobId: client.Id, ResponseBodyTruncated: true, ClientResponseComplete: true}))
+			audit, err := GetBodyAuditByRequestId("fresh")
+			require.NoError(t, err)
+			assert.Equal(t, oldAudit.Id, audit.Id)
+			assert.Equal(t, raw, audit.ResponseBody)
+			assert.True(t, audit.ResponseBodyTruncated)
+			delivery, err := GetBodyAuditDelivery("fresh")
+			require.NoError(t, err)
+			assert.Equal(t, raw, delivery.ClientResponseBody)
+			assert.True(t, delivery.ClientResponseComplete)
+			ok, err := SetStageBodyAuditOutput("fresh", []byte("edited"), 6)
+			require.NoError(t, err)
+			require.True(t, ok)
+			delivery, err = GetBodyAuditDelivery("fresh")
+			require.NoError(t, err)
+			assert.Equal(t, "edited", string(delivery.ClientResponseBody))
+			trace := &AuditTrace{RequestId: "fresh", CreatedAt: 100000, ClientResponseBlobId: client.Id}
+			require.NoError(t, CreateAuditTrace(trace))
+			require.NoError(t, CreateAuditAttempt(&AuditAttempt{TraceId: trace.Id, ResponseBlobId: wire.Id, RequestBlobId: legacy.Id}))
+			require.NoError(t, CreateAuditTrace(&AuditTrace{RequestId: "newer", CreatedAt: 200000}))
+			retained, err := GetAuditTraceByRequestId("newer")
+			require.NoError(t, err)
+			require.NoError(t, CreateAuditAttempt(&AuditAttempt{TraceId: retained.Id, RequestBlobId: legacy.Id}))
+			require.NoError(t, DeleteBodyAuditsBefore(101))
+			require.NoError(t, DeleteAuditTracesBefore(101000))
+			_, err = GetAuditBlob(client.Id)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+			_, err = GetAuditBlob(legacy.Id)
+			require.NoError(t, err, "a newer replay still depends on this payload")
+			require.NoError(t, DeleteAuditTracesBefore(201000))
+			_, err = GetAuditBlob(legacy.Id)
+			require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		})
+	}
+}
 
 func setupAuditTraceTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
@@ -51,6 +171,28 @@ func TestAuditReplayGrantCanOnlyBeClaimedOnce(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, didClaim)
 	assert.Equal(t, claimed.Id, repeated.Id)
+}
+
+func TestAuditStorageRejectsCorruptCaptures(t *testing.T) {
+	db := setupAuditTraceTestDB(t)
+	body := bytes.Repeat([]byte("a page of history\n"), 2048)
+	src, err := CreateAuditBlob(&AuditBlob{CaptureStage: "client_request", Body: body})
+	require.NoError(t, err)
+	require.Less(t, src.StoredSize, int64(len(body)))
+	ref, err := CreateAuditCapture(&AuditBlob{CaptureStage: "upstream_request", Body: body}, src)
+	require.NoError(t, err)
+	different, err := CreateAuditCapture(&AuditBlob{CaptureStage: "upstream_request", Body: append(body, '!')}, src)
+	require.NoError(t, err)
+	require.Positive(t, different.StoredSize)
+	require.NoError(t, db.Model(&AuditBlob{}).Where("id = ?", src.Id).Update("body", bytes.Repeat([]byte{0}, int(src.StoredSize))).Error)
+	_, err = GetAuditBlob(ref.Id)
+	require.ErrorIs(t, err, errAuditPayload)
+	require.NoError(t, DeleteAuditBlob(src.Id))
+	_, err = GetAuditBlob(ref.Id)
+	require.ErrorIs(t, err, errAuditPayload)
+	intact, err := GetAuditBlob(different.Id)
+	require.NoError(t, err)
+	assert.Equal(t, different.Body, intact.Body)
 }
 
 func TestAuditReplayGrantRejectsExpiredConfirmation(t *testing.T) {

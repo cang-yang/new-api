@@ -54,7 +54,9 @@ func (b *limitedAuditBuffer) Write(p []byte) (int, error) {
 func (b *limitedAuditBuffer) snapshot() ([]byte, int64, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]byte(nil), b.data...), b.totalSize, b.truncated
+	// The buffer is append-only. Cap the immutable snapshot so a reader's
+	// append cannot overwrite a later chunk. Do not copy it again at delivery.
+	return b.data[:len(b.data):len(b.data)], b.totalSize, b.truncated
 }
 
 type auditRequestReadCloser struct {
@@ -82,6 +84,11 @@ type bodyAuditCapture struct {
 	complete           bool
 	saveOnce           sync.Once
 	traceId            int64
+	traceCreatedAt     int64
+	originalBlob       *model.AuditBlob
+	requestBlob        *model.AuditBlob
+	responseBlob       *model.AuditBlob
+	clientBlob         *model.AuditBlob
 	attemptId          int64
 	attemptPersistOnce sync.Once
 	clientPersistOnce  sync.Once
@@ -92,6 +99,7 @@ type bodyAuditCapture struct {
 const bodyAuditClientResponseKey = "body_audit_client_response"
 const bodyAuditCaptureKey = "body_audit_capture"
 const compositeTraceKey = "body_audit_composite_trace"
+const compositeCreatedKey = "body_audit_composite_created"
 
 type bodyAuditClientResponseCapture struct {
 	mu        sync.Mutex
@@ -128,8 +136,6 @@ func (w *bodyAuditResponseWriter) WriteString(data string) (int, error) {
 	}
 	return n, err
 }
-
-var lastBodyAuditCleanup atomic.Int64
 
 func BeginBodyAuditClientResponse(c *gin.Context) {
 	if !constant.BodyAuditEnabled || c == nil || c.Writer == nil {
@@ -170,6 +176,7 @@ func BeginCompositeBodyAudit(c *gin.Context, info *relaycommon.RelayInfo) {
 	session.capture = capture
 	session.mu.Unlock()
 	c.Set(compositeTraceKey, capture.traceId)
+	c.Set(compositeCreatedKey, capture.traceCreatedAt)
 }
 
 // Child contexts isolate all request bodies, writers and credentials. Only
@@ -177,6 +184,7 @@ func BeginCompositeBodyAudit(c *gin.Context, info *relaycommon.RelayInfo) {
 func LinkCompositeBodyAudit(parent, child *gin.Context) {
 	if id := parent.GetInt64(compositeTraceKey); id > 0 {
 		child.Set(compositeTraceKey, id)
+		child.Set(compositeCreatedKey, parent.GetInt64(compositeCreatedKey))
 	}
 }
 
@@ -446,14 +454,26 @@ func (capture *bodyAuditCapture) persist(client *bodyAuditClientResponseSnapshot
 		audit.ClientResponseContentType = client.contentType
 		audit.ClientResponseComplete = client.complete
 	}
-	if err := model.UpsertBodyAudit(audit); err != nil {
-		logger.LogError(nil, "failed to save body audit: "+err.Error())
-	} else {
-		maybeCleanupBodyAudits()
-	}
 	capture.persistAttemptTrace(requestBody, requestSize, requestTruncated, responseBody, responseSize, responseTruncated)
 	if client != nil {
 		capture.persistClientTrace(client)
+	}
+	// Reference only successfully linked captures. An incomplete transport,
+	// late write or failed trace must still leave the inline audit usable.
+	if constant.BodyAuditCompactStorage && capture.traceCreatedAt > 0 {
+		audit.CreatedAt = capture.traceCreatedAt / 1000
+		if b := capture.requestBlob; b != nil && b.OriginalSize == requestSize {
+			audit.RequestBlobId, audit.RequestBody = b.Id, nil
+		}
+		if b := capture.responseBlob; b != nil && b.OriginalSize == responseSize {
+			audit.ResponseBlobId, audit.ResponseBody = b.Id, nil
+		}
+		if client != nil && capture.clientBlob != nil {
+			audit.ClientResponseBlobId, audit.ClientResponseBody = capture.clientBlob.Id, nil
+		}
+	}
+	if err := model.UpsertBodyAudit(audit); err != nil {
+		logger.LogError(nil, "failed to save body audit: "+err.Error())
 	}
 }
 
@@ -463,6 +483,7 @@ func (capture *bodyAuditCapture) beginTrace(c *gin.Context, req *http.Request, i
 	}
 	if id := c.GetInt64(compositeTraceKey); id > 0 {
 		capture.traceId = id
+		capture.traceCreatedAt = c.GetInt64(compositeCreatedKey)
 	} else {
 		capture.beginClientTrace(c, req, info)
 	}
@@ -541,8 +562,9 @@ func (capture *bodyAuditCapture) beginClientTrace(c *gin.Context, req *http.Requ
 		return
 	}
 	capture.traceId = trace.Id
+	capture.traceCreatedAt = trace.CreatedAt
 	if trace.OriginalRequestBlobId == 0 {
-		captureOriginalClientRequest(c, trace)
+		capture.originalBlob = captureOriginalClientRequest(c, trace)
 	}
 }
 
@@ -764,22 +786,22 @@ func isSnapshotSecretKey(key string) bool {
 		strings.HasSuffix(normalized, "token")
 }
 
-func captureOriginalClientRequest(c *gin.Context, trace *model.AuditTrace) {
+func captureOriginalClientRequest(c *gin.Context, trace *model.AuditTrace) *model.AuditBlob {
 	if c == nil || c.Request == nil || trace == nil || trace.Id == 0 {
-		return
+		return nil
 	}
 	value, exists := c.Get(common.KeyBodyStorage)
 	if !exists {
-		return
+		return nil
 	}
 	storage, ok := value.(common.BodyStorage)
 	if !ok || storage == nil {
-		return
+		return nil
 	}
 	reader, err := storage.NewReader()
 	if err != nil {
 		logger.LogError(nil, "failed to open original client request for audit: "+err.Error())
-		return
+		return nil
 	}
 	defer reader.Close()
 	limit := int64(constant.BodyAuditMaxBodyMB) * 1024 * 1024
@@ -788,7 +810,7 @@ func captureOriginalClientRequest(c *gin.Context, trace *model.AuditTrace) {
 	observed, err := io.ReadAll(io.LimitReader(reader, readLimit))
 	if err != nil {
 		logger.LogError(nil, "failed to read original client request for audit: "+err.Error())
-		return
+		return nil
 	}
 	truncated := originalSize > limit
 	blob, err := model.CreateAuditBlob(&model.AuditBlob{
@@ -797,7 +819,7 @@ func captureOriginalClientRequest(c *gin.Context, trace *model.AuditTrace) {
 	})
 	if err != nil {
 		logger.LogError(nil, "failed to save original client request audit blob: "+err.Error())
-		return
+		return nil
 	}
 	assigned, err := model.SetAuditTraceOriginalRequestBlobIfEmpty(trace.Id, blob.Id)
 	if err != nil {
@@ -805,15 +827,17 @@ func captureOriginalClientRequest(c *gin.Context, trace *model.AuditTrace) {
 			logger.LogError(nil, "failed to clean unlinked original client request audit blob: "+cleanupErr.Error())
 		}
 		logger.LogError(nil, "failed to link original client request audit blob: "+err.Error())
-		return
+		return nil
 	}
 	if assigned {
 		trace.OriginalRequestBlobId = blob.Id
-	} else {
-		if cleanupErr := model.DeleteAuditBlob(blob.Id); cleanupErr != nil {
-			logger.LogError(nil, "failed to clean duplicate original client request audit blob: "+cleanupErr.Error())
-		}
+		blob.Body = nil
+		return blob
 	}
+	if cleanupErr := model.DeleteAuditBlob(blob.Id); cleanupErr != nil {
+		logger.LogError(nil, "failed to clean duplicate original client request audit blob: "+cleanupErr.Error())
+	}
+	return nil
 }
 
 func (capture *bodyAuditCapture) persistAttemptTrace(requestBody []byte, requestSize int64, requestTruncated bool, responseBody []byte, responseSize int64, responseTruncated bool) {
@@ -821,10 +845,10 @@ func (capture *bodyAuditCapture) persistAttemptTrace(requestBody []byte, request
 		return
 	}
 	capture.attemptPersistOnce.Do(func() {
-		requestBlob, err := model.CreateAuditBlob(&model.AuditBlob{
+		requestBlob, err := model.CreateAuditCapture(&model.AuditBlob{
 			CaptureStage: "upstream_request", MediaType: "application/json", Body: requestBody,
 			OriginalSize: requestSize, Complete: !requestTruncated, Truncated: requestTruncated,
-		})
+		}, capture.originalBlob)
 		if err != nil {
 			logger.LogError(nil, "failed to save audit request blob: "+err.Error())
 			return
@@ -834,6 +858,7 @@ func (capture *bodyAuditCapture) persistAttemptTrace(requestBody []byte, request
 			OriginalSize: responseSize, Complete: capture.complete, Truncated: responseTruncated,
 		})
 		if err != nil {
+			_ = model.DeleteAuditBlob(requestBlob.Id)
 			logger.LogError(nil, "failed to save audit response blob: "+err.Error())
 			return
 		}
@@ -847,7 +872,10 @@ func (capture *bodyAuditCapture) persistAttemptTrace(requestBody []byte, request
 		}
 		if err := model.UpdateAuditAttemptCapture(capture.attemptId, requestBlob.Id, responseBlob.Id, state, capture.status, capture.complete, terminalKind); err != nil {
 			logger.LogError(nil, "failed to finalize audit attempt: "+err.Error())
+			return
 		}
+		requestBlob.Body, responseBlob.Body = nil, nil
+		capture.requestBlob, capture.responseBlob = requestBlob, responseBlob
 	})
 }
 
@@ -856,10 +884,10 @@ func (capture *bodyAuditCapture) persistClientTrace(client *bodyAuditClientRespo
 		return
 	}
 	capture.clientPersistOnce.Do(func() {
-		blob, err := model.CreateAuditBlob(&model.AuditBlob{
+		blob, err := model.CreateAuditCapture(&model.AuditBlob{
 			CaptureStage: "client_response", MediaType: client.contentType, Body: client.body,
 			OriginalSize: client.size, Complete: client.complete && (capture.attemptId == 0 || capture.complete), Truncated: client.truncated,
-		})
+		}, capture.responseBlob)
 		if err != nil {
 			logger.LogError(nil, "failed to save audit client response blob: "+err.Error())
 			return
@@ -875,7 +903,10 @@ func (capture *bodyAuditCapture) persistClientTrace(client *bodyAuditClientRespo
 		}
 		if err := model.FinalizeAuditTrace(capture.traceId, capture.attemptId, blob.Id, status, terminalKind); err != nil {
 			logger.LogError(nil, "failed to finalize audit trace: "+err.Error())
+			return
 		}
+		blob.Body = nil
+		capture.clientBlob = blob
 		if capture.attemptId == 0 {
 			origin := "local_error"
 			if capture.composite {
@@ -888,15 +919,25 @@ func (capture *bodyAuditCapture) persistClientTrace(client *bodyAuditClientRespo
 	})
 }
 
-func maybeCleanupBodyAudits() {
-	now := time.Now().Unix()
-	last := lastBodyAuditCleanup.Load()
-	if now-last < int64(time.Hour/time.Second) || !lastBodyAuditCleanup.CompareAndSwap(last, now) {
+// StartBodyAuditCleanup keeps expiry off the upstream response reader, even
+// after downtime. A single worker never overlaps its own cleanup passes.
+func StartBodyAuditCleanup() {
+	if !constant.BodyAuditEnabled || constant.BodyAuditRetentionDays <= 0 {
 		return
 	}
-	cutoff := now - int64(constant.BodyAuditRetentionDays)*int64(24*time.Hour/time.Second)
+	go func() {
+		for {
+			cleanupBodyAudits()
+			time.Sleep(5 * time.Minute)
+		}
+	}()
+}
+
+func cleanupBodyAudits() {
+	cutoff := time.Now().Unix() - int64(constant.BodyAuditRetentionDays)*int64(24*time.Hour/time.Second)
 	if err := model.DeleteBodyAuditsBefore(cutoff); err != nil {
 		logger.LogError(nil, "failed to clean expired body audits: "+err.Error())
+		return
 	}
 	if err := model.DeleteAuditTracesBefore(cutoff * 1000); err != nil {
 		logger.LogError(nil, "failed to clean expired audit traces: "+err.Error())

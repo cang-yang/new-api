@@ -732,18 +732,31 @@ func ExecuteAuditReplay(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	// Exact replays have an independent retention window. A request may
+	// itself refer to the original trace's client-side snapshot.
+	replayRequest, err := model.CreateAuditBlob(&model.AuditBlob{
+		CaptureStage: "upstream_request", MediaType: resources.body.MediaType, Body: resources.body.Body,
+		OriginalSize: resources.body.OriginalSize, Complete: resources.body.Complete, Truncated: resources.body.Truncated,
+	})
+	if err != nil {
+		_ = model.FinalizeAuditTrace(replayTrace.Id, 0, 0, "failed", "persistence_error")
+		_ = model.CompleteAuditReplayGrant(grant.Id, replayTrace.Id, 0, 0, "failed", err.Error())
+		common.ApiError(c, err)
+		return
+	}
 	replayAttempt := &model.AuditAttempt{
 		TraceId: replayTrace.Id, AttemptNo: 0, RoutingRetryIndex: 0,
 		ChannelId: resources.channel.Id, ChannelType: resources.channel.Type,
 		RequestModel: resources.attempt.RequestModel, UpstreamModel: resources.attempt.UpstreamModel,
 		RequestFormat: resources.attempt.RequestFormat, UpstreamFormat: resources.attempt.UpstreamFormat,
-		RequestBlobId: resources.body.Id, Method: resources.attempt.Method,
+		RequestBlobId: replayRequest.Id, Method: resources.attempt.Method,
 		Target: resources.target.String(), State: "recording", StartedAt: time.Now().UnixMilli(),
 	}
 	if snapshot != nil {
 		replayAttempt.ConfigSnapshotId = snapshot.Id
 	}
 	if err := model.CreateAuditAttempt(replayAttempt); err != nil {
+		_ = model.DeleteAuditBlob(replayRequest.Id)
 		_ = model.FinalizeAuditTrace(replayTrace.Id, 0, 0, "failed", "persistence_error")
 		_ = model.UpdateAuditTraceResult(replayTrace.Id, 0, "failed")
 		_ = model.CompleteAuditReplayGrant(grant.Id, replayTrace.Id, 0, 0, "failed", err.Error())
@@ -751,7 +764,7 @@ func ExecuteAuditReplay(c *gin.Context) {
 		return
 	}
 	failExecution := func(responseStatus int, terminalKind, message string) {
-		_ = model.UpdateAuditAttemptCapture(replayAttempt.Id, resources.body.Id, 0, "failed", responseStatus, false, terminalKind)
+		_ = model.UpdateAuditAttemptCapture(replayAttempt.Id, replayRequest.Id, 0, "failed", responseStatus, false, terminalKind)
 		_ = model.UpdateAuditAttemptOutcome(replayAttempt.Id, 0, "failed")
 		_ = model.FinalizeAuditTrace(replayTrace.Id, replayAttempt.Id, 0, "failed", terminalKind)
 		_ = model.UpdateAuditTraceResult(replayTrace.Id, responseStatus, "failed")
@@ -865,7 +878,7 @@ func ExecuteAuditReplay(c *gin.Context) {
 		traceStatus = "failed"
 		terminalKind = "incomplete_or_error"
 	}
-	_ = model.UpdateAuditAttemptCapture(replayAttempt.Id, resources.body.Id, responseBlob.Id, traceStatus, response.StatusCode, complete, terminalKind)
+	_ = model.UpdateAuditAttemptCapture(replayAttempt.Id, replayRequest.Id, responseBlob.Id, traceStatus, response.StatusCode, complete, terminalKind)
 	_ = model.UpdateAuditAttemptOutcome(replayAttempt.Id, time.Since(startedAt).Milliseconds(), traceStatus)
 	_ = model.FinalizeAuditTrace(replayTrace.Id, replayAttempt.Id, responseBlob.Id, traceStatus, terminalKind)
 	_ = model.UpdateAuditTraceResult(replayTrace.Id, response.StatusCode, traceStatus)

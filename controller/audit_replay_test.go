@@ -297,13 +297,21 @@ func TestExactUpstreamReplayUsesCurrentChannelCredentialAndIsIdempotent(t *testi
 		Key: "CURRENT-CHANNEL-KEY", BaseURL: &baseURL, Models: "demo", Group: "default",
 	}
 	require.NoError(t, model.DB.Create(channel).Error)
-	trace := &model.AuditTrace{RequestId: "req-exact", Source: "relay", Status: "succeeded"}
+	trace := &model.AuditTrace{RequestId: "req-exact", Source: "relay", Status: "succeeded", CreatedAt: 10}
 	require.NoError(t, model.CreateAuditTrace(trace))
-	requestBlob, err := model.CreateAuditBlob(&model.AuditBlob{
-		CaptureStage: "upstream_request", MediaType: "application/json",
-		Body: []byte(`{"model":"demo","max_tokens":64,"messages":[{"role":"user","content":"hello"}]}`), Complete: true,
+	original, err := model.CreateAuditBlob(&model.AuditBlob{
+		CaptureStage: "client_request", MediaType: "application/json",
+		Body: []byte(`{"model":"demo","max_tokens":64,"messages":[{"role":"user","content":"` + strings.Repeat("hello ", 500) + `"}]}`), Complete: true,
 	})
 	require.NoError(t, err)
+	linked, err := model.SetAuditTraceOriginalRequestBlobIfEmpty(trace.Id, original.Id)
+	require.NoError(t, err)
+	require.True(t, linked)
+	requestBlob, err := model.CreateAuditCapture(&model.AuditBlob{
+		CaptureStage: "upstream_request", MediaType: "application/json", Body: original.Body, Complete: true,
+	}, original)
+	require.NoError(t, err)
+	require.Zero(t, requestBlob.StoredSize)
 	attempt := &model.AuditAttempt{
 		TraceId: trace.Id, AttemptNo: 0, ChannelId: channel.Id,
 		ChannelType: channel.Type, UpstreamModel: "demo", Method: http.MethodPost,
@@ -350,6 +358,12 @@ func TestExactUpstreamReplayUsesCurrentChannelCredentialAndIsIdempotent(t *testi
 	require.NoError(t, model.DB.First(&snapshot, replayTrace.PolicySnapshotId).Error)
 	assert.NotContains(t, string(snapshot.CanonicalJson), "CURRENT-CHANNEL-KEY")
 	assert.NotContains(t, string(snapshot.CanonicalJson), "HISTORICAL-KEY")
+	require.NoError(t, model.DB.AutoMigrate(&model.AuditWireSend{}))
+	require.NoError(t, model.DeleteAuditTracesBefore(20))
+	_, attempts, blobs, err := model.GetAuditTraceBundleByRequestId(replayTrace.RequestId)
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	assert.Equal(t, original.Body, blobs[attempts[0].RequestBlobId].Body)
 }
 
 func TestExactUpstreamReplayRejectsMissingCurrentCustomChannelCredentialWithoutSending(t *testing.T) {

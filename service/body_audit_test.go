@@ -219,6 +219,61 @@ func TestBodyAuditCapturesConvertedClientResponseSeparately(t *testing.T) {
 	assert.True(t, audit.ClientResponseComplete)
 }
 
+func TestBodyAuditCompactStoragePreservesAllFourBoundaries(t *testing.T) {
+	oldDB, enabled, limit, compact := model.DB, constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB, constant.BodyAuditCompactStorage
+	t.Cleanup(func() {
+		model.DB, constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB, constant.BodyAuditCompactStorage = oldDB, enabled, limit, compact
+	})
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	migrateBodyAuditTestModels(t, db)
+	model.DB, constant.BodyAuditEnabled, constant.BodyAuditMaxBodyMB, constant.BodyAuditCompactStorage = db, true, 1, true
+	input := `{"messages":[{"role":"user","content":"` + strings.Repeat("多轮历史", 1024) + `"}]}`
+	output := strings.Repeat("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}\n\n", 512) + "data: [DONE]\n\n"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(input))
+	c.Set(common.RequestIdKey, "compact")
+	storage, err := common.GetBodyStorage(c)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = storage.Close() })
+	BeginBodyAuditClientResponse(c)
+	req := httptest.NewRequest("POST", "https://example.com/chat", strings.NewReader(input))
+	capture := BeginBodyAudit(c, req, &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}})
+	require.NotNil(t, capture)
+	_, err = io.Copy(io.Discard, req.Body)
+	require.NoError(t, err)
+	resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(output))}
+	WrapBodyAuditResponse(capture, resp)
+	_, err = io.Copy(c.Writer, resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	FinalizeBodyAuditClientResponse(c)
+	var row model.BodyAudit
+	require.NoError(t, db.First(&row).Error)
+	assert.Empty(t, row.RequestBody)
+	assert.Empty(t, row.ResponseBody)
+	assert.Empty(t, row.ClientResponseBody)
+	trace, attempts, blobs, err := model.GetAuditTraceBundleByRequestId("compact")
+	require.NoError(t, err)
+	require.Len(t, attempts, 1)
+	require.Len(t, blobs, 4)
+	assert.Equal(t, input, string(blobs[trace.OriginalRequestBlobId].Body))
+	assert.Equal(t, output, string(blobs[trace.ClientResponseBlobId].Body))
+	assert.Zero(t, blobs[attempts[0].RequestBlobId].StoredSize)
+	assert.Zero(t, blobs[trace.ClientResponseBlobId].StoredSize)
+	// Disabling new compact writes must not disable reads.
+	constant.BodyAuditCompactStorage = false
+	audit, err := model.GetBodyAuditByRequestId("compact")
+	require.NoError(t, err)
+	assert.Equal(t, input, string(audit.RequestBody))
+	assert.Equal(t, output, string(audit.ResponseBody))
+	assert.Equal(t, output, string(audit.ClientResponseBody))
+	client, err := model.GetAuditBlob(trace.ClientResponseBlobId)
+	require.NoError(t, err)
+	assert.Equal(t, "client_response", client.CaptureStage)
+	assert.Equal(t, output, string(client.Body))
+}
+
 func TestBodyAuditCapturesStreamingClientWritesWithoutBlockingFlush(t *testing.T) {
 	previousDB := model.DB
 	previousEnabled := constant.BodyAuditEnabled

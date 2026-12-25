@@ -116,8 +116,7 @@ func GetBodyAudit(c *gin.Context) {
 	// Read one child channel's recorded delivery without loading its (often
 	// much larger) outbound prompt and wire response just to compare manuscripts.
 	if c.Query("boundary") == "delivery" {
-		var audit model.BodyAudit
-		err := model.DB.Select("client_response_body", "client_response_body_size", "client_response_content_type", "client_response_complete", "client_response_body_truncated", "client_response_status").Where("request_id = ?", c.Param("request_id")).Take(&audit).Error
+		audit, err := model.GetBodyAuditDelivery(c.Param("request_id"))
 		if errors.Is(err, gorm.ErrRecordNotFound) || err == nil && audit.ClientResponseStatus == 0 {
 			common.ApiSuccess(c, nil)
 			return

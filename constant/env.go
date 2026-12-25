@@ -25,6 +25,7 @@ var MaxPreConsumeQuotaPerRequest int
 // administrator-only inspection from the usage log details dialog.
 var BodyAuditEnabled bool
 var BodyAuditMaxBodyMB int
+var BodyAuditCompactStorage = true
 var BodyAuditRetentionDays int
 var AzureDefaultAPIVersion string
 var NotifyLimitCount int

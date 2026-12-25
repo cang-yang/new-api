@@ -113,8 +113,8 @@ type AuditConfigSnapshot struct {
 	CreatedAt     int64  `json:"created_at" gorm:"bigint;index"`
 }
 
-// AuditBlob is an immutable captured payload. StorageBackend is "db" today;
-// ObjectKey leaves an additive path to filesystem/object storage later.
+// AuditBlob is an immutable capture. Body is decoded by the model layer;
+// StoredSize counts physical payload bytes, not logical traffic.
 type AuditBlob struct {
 	Id             int64  `json:"id" gorm:"primaryKey;autoIncrement"`
 	Digest         string `json:"digest" gorm:"size:64;index"`
@@ -351,17 +351,8 @@ func GetAuditTraceBundleByRequestId(requestId string) (*AuditTrace, []AuditAttem
 		appendBlobId(attempt.RequestBlobId)
 		appendBlobId(attempt.ResponseBlobId)
 	}
-	blobs := make(map[int64]AuditBlob, len(blobIds))
-	if len(blobIds) > 0 {
-		var rows []AuditBlob
-		if err := DB.Where("id IN ?", blobIds).Find(&rows).Error; err != nil {
-			return nil, nil, nil, err
-		}
-		for _, blob := range rows {
-			blobs[blob.Id] = blob
-		}
-	}
-	return trace, attempts, blobs, nil
+	blobs, err := loadAuditBlobs(blobIds)
+	return trace, attempts, blobs, err
 }
 
 func CreateAuditWireSend(send *AuditWireSend) error {
@@ -372,21 +363,7 @@ func CreateAuditWireSend(send *AuditWireSend) error {
 }
 
 func CreateAuditBlob(blob *AuditBlob) (*AuditBlob, error) {
-	if blob.StorageBackend == "" {
-		blob.StorageBackend = "db"
-	}
-	if blob.OriginalSize == 0 && len(blob.Body) > 0 {
-		blob.OriginalSize = int64(len(blob.Body))
-	}
-	blob.StoredSize = int64(len(blob.Body))
-	if blob.Digest == "" {
-		sum := sha256.Sum256(blob.Body)
-		blob.Digest = hex.EncodeToString(sum[:])
-	}
-	if blob.CreatedAt == 0 {
-		blob.CreatedAt = nowMillis()
-	}
-	return blob, DB.Create(blob).Error
+	return CreateAuditCapture(blob, nil)
 }
 
 func canonicalJSON(payload []byte) ([]byte, error) {
@@ -531,9 +508,13 @@ func UpdateAuditTraceResult(traceId int64, clientStatus int, outcome string) err
 }
 
 func GetAuditBlob(id int64) (*AuditBlob, error) {
-	var blob AuditBlob
-	if err := DB.First(&blob, id).Error; err != nil {
+	blobs, err := loadAuditBlobs([]int64{id})
+	if err != nil {
 		return nil, err
+	}
+	blob, ok := blobs[id]
+	if !ok {
+		return nil, gorm.ErrRecordNotFound
 	}
 	return &blob, nil
 }
@@ -570,62 +551,75 @@ func DeleteAuditTrace(traceId int64) error {
 	})
 }
 
+// Keep expiry transactions small even after downtime or a retention change.
+const auditExpiryBatch = 32
+
 func DeleteAuditTracesBefore(timestamp int64) error {
-	return DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("state = ? AND expires_at < ?", "prepared", time.Now().UnixMilli()).Delete(&AuditReplayGrant{}).Error; err != nil {
-			return err
-		}
-		var traces []AuditTrace
-		if err := tx.Where("created_at < ?", timestamp).Find(&traces).Error; err != nil {
-			return err
-		}
-		if len(traces) == 0 {
+	if err := DB.Where("state = ? AND expires_at < ?", "prepared", time.Now().UnixMilli()).Delete(&AuditReplayGrant{}).Error; err != nil {
+		return err
+	}
+	for {
+		var count int
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			var traces []AuditTrace
+			if err := lockForUpdate(tx).Select("id", "original_request_blob_id", "client_response_blob_id").
+				Where("created_at < ?", timestamp).Order("created_at, id").Limit(auditExpiryBatch).Find(&traces).Error; err != nil {
+				return err
+			}
+			count = len(traces)
+			if len(traces) == 0 {
+				return nil
+			}
+			traceIds := make([]int64, 0, len(traces))
+			blobIds := make([]int64, 0, len(traces)*3)
+			for _, trace := range traces {
+				traceIds = append(traceIds, trace.Id)
+				if trace.OriginalRequestBlobId != 0 {
+					blobIds = append(blobIds, trace.OriginalRequestBlobId)
+				}
+				if trace.ClientResponseBlobId != 0 {
+					blobIds = append(blobIds, trace.ClientResponseBlobId)
+				}
+			}
+			var attempts []AuditAttempt
+			if err := tx.Select("id", "request_blob_id", "response_blob_id").Where("trace_id IN ?", traceIds).Find(&attempts).Error; err != nil {
+				return err
+			}
+			attemptIds := make([]int64, 0, len(attempts))
+			for _, attempt := range attempts {
+				attemptIds = append(attemptIds, attempt.Id)
+				if attempt.RequestBlobId != 0 {
+					blobIds = append(blobIds, attempt.RequestBlobId)
+				}
+				if attempt.ResponseBlobId != 0 {
+					blobIds = append(blobIds, attempt.ResponseBlobId)
+				}
+			}
+			if len(attemptIds) > 0 {
+				if err := tx.Where("attempt_id IN ?", attemptIds).Delete(&AuditWireSend{}).Error; err != nil {
+					return err
+				}
+			}
+			if err := tx.Where("trace_id IN ? OR replay_trace_id IN ?", traceIds, traceIds).Delete(&AuditReplayGrant{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("trace_id IN ?", traceIds).Delete(&AuditAttempt{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", traceIds).Delete(&AuditTrace{}).Error; err != nil {
+				return err
+			}
+			if len(blobIds) > 0 {
+				// Older exact replays may still own an original attempt's request.
+				shared := tx.Model(&AuditAttempt{}).Select("request_blob_id").Where("request_blob_id IN ?", blobIds)
+				if err := tx.Where("id IN ? AND id NOT IN (?)", blobIds, shared).Delete(&AuditBlob{}).Error; err != nil {
+					return err
+				}
+			}
 			return nil
-		}
-		traceIds := make([]int64, 0, len(traces))
-		blobIds := make([]int64, 0, len(traces)*3)
-		for _, trace := range traces {
-			traceIds = append(traceIds, trace.Id)
-			if trace.OriginalRequestBlobId != 0 {
-				blobIds = append(blobIds, trace.OriginalRequestBlobId)
-			}
-			if trace.ClientResponseBlobId != 0 {
-				blobIds = append(blobIds, trace.ClientResponseBlobId)
-			}
-		}
-		var attempts []AuditAttempt
-		if err := tx.Where("trace_id IN ?", traceIds).Find(&attempts).Error; err != nil {
+		})
+		if err != nil || count < auditExpiryBatch {
 			return err
 		}
-		attemptIds := make([]int64, 0, len(attempts))
-		for _, attempt := range attempts {
-			attemptIds = append(attemptIds, attempt.Id)
-			if attempt.RequestBlobId != 0 {
-				blobIds = append(blobIds, attempt.RequestBlobId)
-			}
-			if attempt.ResponseBlobId != 0 {
-				blobIds = append(blobIds, attempt.ResponseBlobId)
-			}
-		}
-		if len(attemptIds) > 0 {
-			if err := tx.Where("attempt_id IN ?", attemptIds).Delete(&AuditWireSend{}).Error; err != nil {
-				return err
-			}
-		}
-		if err := tx.Where("trace_id IN ? OR replay_trace_id IN ?", traceIds, traceIds).Delete(&AuditReplayGrant{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("trace_id IN ?", traceIds).Delete(&AuditAttempt{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("id IN ?", traceIds).Delete(&AuditTrace{}).Error; err != nil {
-			return err
-		}
-		if len(blobIds) > 0 {
-			if err := tx.Where("id IN ?", blobIds).Delete(&AuditBlob{}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
 }
