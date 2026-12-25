@@ -13,6 +13,9 @@ export type HistoryFilters = Record<(typeof dimensions)[number], string[]> & {
   range: (typeof ranges)[number]
   from: string
   to: string
+  failed?: boolean
+  tests?: boolean
+  prior?: boolean
 }
 export const emptyFilters: HistoryFilters = {
   keys: [],

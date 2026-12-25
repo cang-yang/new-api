@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -119,6 +120,11 @@ func compactHistoryRecord(r *historyRecord, q string) {
 				m, _ := item.(map[string]any)
 				text, ok := m["content"].(string)
 				role, _ := m["role"].(string)
+				// Earlier parallel results are abbreviated like prior history.
+				// Hydrate the full batch before presenting it as the current input.
+				if i == lastPrompt-1 && historyToolOutput(m) {
+					r.PromptExcerpt = true
+				}
 				if m["images"] != nil && i == lastPrompt {
 					r.PromptExcerpt = true
 				}
@@ -424,11 +430,18 @@ func GetOwnChatOptions(c *gin.Context) {
 }
 
 func GetOwnChatRecord(c *gin.Context) {
+	row, ok := ownChatRecord(c, c.Param("request_id"))
+	if ok {
+		c.JSON(http.StatusOK, gin.H{"success": true, "data": row})
+	}
+}
+
+func ownChatRecord(c *gin.Context, requestID string) (historyRecord, bool) {
 	user := c.GetInt("id")
-	id := strings.TrimSpace(c.Param("request_id"))
+	id := strings.TrimSpace(requestID)
 	if user <= 0 || id == "" || len(id) > 64 {
 		c.Status(http.StatusNotFound)
-		return
+		return historyRecord{}, false
 	}
 	filter := model.LogFilter{RequestId: id}
 	if c.GetInt("role") < common.RoleAdminUser {
@@ -441,7 +454,7 @@ func GetOwnChatRecord(c *gin.Context) {
 		traces, err = model.PersonalHistoryTraces(c.Request.Context(), user, filter, model.HistoryPosition{}, []string{id}, 1)
 		if err == nil && len(traces) == 0 {
 			c.Status(http.StatusNotFound)
-			return
+			return historyRecord{}, false
 		}
 		if err == nil {
 			row, err = historyWithClientBodies(traceHistoryMetadata(&traces[0]), &traces[0])
@@ -451,9 +464,101 @@ func GetOwnChatRecord(c *gin.Context) {
 	}
 	if err != nil {
 		common.ApiError(c, err)
+		return historyRecord{}, false
+	}
+	return row, true
+}
+
+// Export the selected path in bounded pages. Each id is independently
+// authorized as a personal detail, even for administrators. The caller
+// advances by the number of returned items, not the requested batch size.
+func ExportOwnChat(c *gin.Context) {
+	if c.GetInt("role") < common.RoleAdminUser && !operation_setting.GetLogSetting().UserExportEnabled {
+		common.ApiErrorT(c, "Log export is disabled")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true, "data": row})
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8192)
+	if c.ShouldBindJSON(&body) != nil || len(body.IDs) < 1 || len(body.IDs) > 12 {
+		c.Status(http.StatusBadRequest)
+		return
+	}
+	select {
+	case historyPreviewSlots <- struct{}{}:
+		defer func() { <-historyPreviewSlots }()
+	default:
+		c.Header("Retry-After", "2")
+		c.Status(http.StatusTooManyRequests)
+		return
+	}
+	var rows []historyRecord
+	size := 0
+	for _, id := range body.IDs {
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		row, ok := ownChatRecord(c, id)
+		if !ok {
+			return
+		}
+		row.Input = historyExchangeInput(row.Input)
+		rows = append(rows, row)
+		size += len(row.Input) + len(row.Output)
+		if size >= 4<<20 {
+			break
+		}
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": rows})
+}
+
+func historyToolOutput(m map[string]any) bool {
+	return m["role"] == "tool" || m["type"] == "function_call_output" || m["type"] == "custom_tool_call_output"
+}
+
+// Match the reader's current message, without resending the entire
+// accumulated conversation or the client's settings for every round.
+func historyExchangeInput(raw string) string {
+	var input map[string]any
+	if common.UnmarshalPreservingNumbers([]byte(raw), &input) != nil {
+		return ""
+	}
+	exchange := map[string]any{}
+	for _, key := range []string{"messages", "input", "contents"} {
+		if input[key] == nil {
+			continue
+		}
+		if text, ok := input[key].(string); ok && key == "input" {
+			exchange[key] = text
+		}
+		items, _ := input[key].([]any)
+		for i := len(items) - 1; i >= 0; i-- {
+			m, _ := items[i].(map[string]any)
+			if m["role"] == "user" || historyToolOutput(m) {
+				start := i
+				for start > 0 {
+					prev, _ := items[start-1].(map[string]any)
+					if !historyToolOutput(prev) {
+						break
+					}
+					start--
+				}
+				exchange[key] = items[start : i+1]
+				break
+			}
+		}
+		break
+	}
+	if input["messages"] == nil && input["input"] == nil && input["contents"] == nil {
+		for _, key := range []string{"prompt", "image", "images", "mask"} {
+			if input[key] != nil {
+				exchange[key] = input[key]
+			}
+		}
+	}
+	b, _ := common.Marshal(exchange)
+	return string(b)
 }
 
 // Page-sized previews only; full bodies are requested on demand by the reader.

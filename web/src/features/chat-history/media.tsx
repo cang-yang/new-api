@@ -2,16 +2,38 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { Markdown } from '@/components/ui/markdown'
 import { GeneratedImage } from '@/features/usage-logs/components/audit-workspace/generated-image'
 
 import type { MessagePart } from './media-content'
 
-function Highlight(props: { text: string; query: string }) {
+function Highlight(props: {
+  text: string
+  query: string
+  formatted?: boolean
+}) {
   const query = props.query.trim()
   const start = query
     ? props.text.toLowerCase().indexOf(query.toLowerCase())
     : -1
-  if (start < 0) return props.text
+  if (start < 0) {
+    if (
+      props.formatted &&
+      props.text.length < 100_000 &&
+      /[\n*_`#>|~]/.test(props.text)
+    ) {
+      return (
+        <Markdown
+          textOnly
+          breaks
+          className='max-w-full text-[length:inherit] whitespace-normal [&_p]:leading-[1.75]'
+        >
+          {props.text}
+        </Markdown>
+      )
+    }
+    return props.text
+  }
   return (
     <>
       {props.text.slice(0, start)}
@@ -52,9 +74,16 @@ export function MessageParts(props: {
   text: string
   parts?: MessagePart[]
   query: string
+  formatted?: boolean
 }) {
   if (!props.parts?.length) {
-    return <Highlight text={props.text} query={props.query} />
+    return (
+      <Highlight
+        text={props.text}
+        query={props.query}
+        formatted={props.formatted}
+      />
+    )
   }
   const occurrences = new Map<string, number>()
   return (
@@ -65,9 +94,13 @@ export function MessageParts(props: {
         occurrences.set(value, ordinal + 1)
         const key = `${ordinal}:${value}`
         return typeof part === 'string' ? (
-          <span key={key}>
-            <Highlight text={part} query={props.query} />
-          </span>
+          <div key={key} className='max-w-full'>
+            <Highlight
+              text={part}
+              query={props.query}
+              formatted={props.formatted}
+            />
+          </div>
         ) : (
           <div key={key} className='w-fit max-w-full [&_figure_img]:max-h-80'>
             <ChatImage {...part} />

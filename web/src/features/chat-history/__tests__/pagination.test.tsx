@@ -82,6 +82,126 @@ const latest = Array.from({ length: 16 }, (_, i) =>
   transcript(record(`Latest ${i}`, 100 + i, i === 0 ? 'thread' : undefined))
 )
 
+it('offers an independent export from the selected chat and closes it without replaying', async () => {
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [transcript(record('Export example', 1))],
+    next: null,
+  })
+  await openHistory()
+  await userEvent.click(
+    await screen.findByRole('button', { name: /Export example/ })
+  )
+  await userEvent.click(screen.getByRole('button', { name: 'Export chat' }))
+  const dialog = within(
+    await screen.findByRole('dialog', { name: 'Export chat' })
+  )
+  expect(dialog.getByRole('radio', { name: 'TXT' })).toBeChecked()
+  await userEvent.click(dialog.getByRole('radio', { name: 'JSON' }))
+  expect(dialog.getByRole('radio', { name: 'JSON' })).toBeChecked()
+  expect(dialog.getByRole('button', { name: 'Download' })).toBeEnabled()
+  await userEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  expect(historyApi.loadCapture).not.toHaveBeenCalled()
+})
+
+it('opens details as a side panel and returns to the original question with its scroll position', async () => {
+  const input =
+    '<additional_settings>client template</additional_settings><user_input>View the map</user_input>'
+  const turn = transcript(record(input, 1))
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [turn],
+    next: null,
+  })
+  await openHistory()
+  const entry = await screen.findByRole('button', { name: /View the map/ })
+  expect(entry).not.toHaveTextContent('client template')
+  await userEvent.click(entry)
+  const reader = screen
+    .getByRole('group', { name: 'You' })
+    .closest('[data-history-reader]')
+  if (!reader) throw new Error('missing reading pane')
+  expect(reader).toHaveTextContent(input)
+  reader.scrollTop = 127
+  await userEvent.click(screen.getByRole('button', { name: 'Request details' }))
+  expect(
+    await screen.findByRole('dialog', { name: 'Request details' })
+  ).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  expect(screen.getByRole('group', { name: 'You' })).toBeVisible()
+  expect(reader).toBeInTheDocument()
+  expect(reader.scrollTop).toBe(127)
+})
+
+it('restores an older page and its selection after leaving search', async () => {
+  const media = window.matchMedia('(min-width: 768px)')
+  vi.spyOn(window, 'matchMedia').mockReturnValue({ ...media, matches: true })
+  vi.spyOn(historyApi, 'loadHistory').mockImplementation(async (page) => ({
+    turns: page ? [transcript(record('Earlier trip', 1))] : latest,
+    next: page ? null : { page: 1, until: 200 },
+  }))
+  await openHistory()
+  await screen.findByRole('button', { name: /Latest 15/ })
+  const list = screen.getByRole('region', { name: 'Chat history' })
+  fireEvent.scroll(list)
+  await userEvent.click(
+    await within(list).findByRole('button', { name: /Earlier trip/ })
+  )
+  await userEvent.type(screen.getByRole('searchbox'), 'Latest 15{Enter}')
+  await screen.findByText('Latest 15', { selector: 'strong' })
+  await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+  expect(
+    await screen.findByText('Earlier trip', { selector: 'strong' })
+  ).toBeVisible()
+  expect(
+    await screen.findByRole('button', { name: /Earlier trip/ })
+  ).toHaveAttribute('aria-current', 'true')
+})
+
+it('keeps one row per chat while searching and navigates matching requests in the reader', async () => {
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [
+      transcript(record('Map again', 2, 'route')),
+      transcript(record('Map please', 1, 'route')),
+    ],
+    next: null,
+  })
+  await openHistory()
+  const search = screen.getByRole('searchbox')
+  await userEvent.type(search, 'Map{Enter}')
+  const list = within(screen.getByRole('region', { name: 'Chat history' }))
+  await userEvent.click(await list.findByRole('button', { name: /Map please/ }))
+  expect(list.getAllByRole('button')).toHaveLength(1)
+  expect(
+    await screen.findByRole('button', { name: 'Previous match' })
+  ).toBeEnabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Previous match' }))
+  expect(screen.getByRole('button', { name: 'Previous match' })).toBeDisabled()
+})
+
+it('does not change the selected conversation while composing a search and restores it when cleared', async () => {
+  const media = window.matchMedia('(min-width: 768px)')
+  vi.spyOn(window, 'matchMedia').mockReturnValue({ ...media, matches: true })
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: latest,
+    next: null,
+  })
+  await openHistory()
+  await userEvent.click(
+    await screen.findByRole('button', { name: /Latest 13/ })
+  )
+  const search = screen.getByRole('searchbox')
+  await userEvent.type(search, 'Latest 15')
+  expect(screen.getByText('Latest 13', { selector: 'strong' })).toBeVisible()
+  await userEvent.keyboard('{Enter}')
+  expect(
+    await screen.findByText('Latest 15', { selector: 'strong' })
+  ).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+  expect(
+    await screen.findByText('Latest 13', { selector: 'strong' })
+  ).toBeVisible()
+})
+
 it('opens the standard detail dialog from the selected chat turn and closes back to the same reader without executing', async () => {
   const id = '2026121123595900000000replay'
   vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
@@ -152,6 +272,86 @@ it('opens an older request together with its thread even with no loaded list row
     })
   ).toBeVisible()
 })
+
+it('retries failed context before enabling chat export for a direct request', async () => {
+  const id = '2026121123595900000000older'
+  vi.spyOn(historyApi, 'loadHistory').mockResolvedValue({
+    turns: [],
+    next: null,
+  })
+  vi.spyOn(historyApi, 'loadThreadContext')
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce([])
+  await openHistory()
+  await userEvent.type(screen.getByRole('searchbox'), `${id}{Enter}`)
+  const retry = await screen.findByRole('button', { name: 'Retry' })
+  expect(screen.getByRole('button', { name: 'Export chat' })).toBeDisabled()
+  await userEvent.click(retry)
+  await screen.findByRole('button', { name: 'Export chat' })
+  expect(screen.getByRole('button', { name: 'Export chat' })).toBeEnabled()
+})
+
+it.each([
+  ['All', false],
+  ['Continuous chats', false],
+  ['All', true],
+] as const)(
+  'selects a middle failed branch after filtering %s (clear search: %s)',
+  async (kind, search) => {
+    const media = window.matchMedia('(min-width: 768px)')
+    vi.spyOn(window, 'matchMedia').mockReturnValue({ ...media, matches: true })
+    const turns = ['root', 'failure', 'success'].map((id, i) =>
+      transcript({
+        ...record(id, i + 1),
+        thread: 'root',
+        parent: i ? 'root' : undefined,
+        failed: i === 1,
+        output: JSON.stringify({ output_text: `reply ${id}` }),
+      })
+    )
+    vi.spyOn(historyApi, 'loadHistoryOptions').mockResolvedValue({
+      tokens: [],
+      models: [],
+      groups: [],
+    })
+    vi.spyOn(historyApi, 'loadHistory').mockImplementation(
+      async (_, __, ___, ____, filters) => ({
+        turns: turns.map((turn, i) => ({
+          ...turn,
+          context_only: filters?.view === 'threads' && i === 1,
+        })),
+        next: null,
+      })
+    )
+    await openHistory()
+    if (kind !== 'All') {
+      await userEvent.click(screen.getByRole('button', { name: kind }))
+    }
+    const replies = () =>
+      screen
+        .getAllByRole('group', { name: 'Client response' })
+        .map((el) => el.textContent)
+        .join('\n')
+    await screen.findByRole('button', { name: /root.*Continuous chats/ })
+    expect(replies()).toContain('reply success')
+    if (search) {
+      await userEvent.type(screen.getByRole('searchbox'), 'failure{Enter}')
+      await screen.findByRole('button', { name: /root.*Continuous chats/ })
+      expect(replies()).toContain('reply failure')
+    }
+    await userEvent.click(screen.getByRole('button', { name: 'Filters' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Failed' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Apply' }))
+    if (search) {
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Clear search' })
+      )
+    }
+    await screen.findByRole('button', { name: /root.*Continuous chats/ })
+    expect(replies()).toContain('reply failure')
+    expect(replies()).not.toContain('reply success')
+  }
+)
 
 it('applies model and group to the same turn without breaking continuous chats', async () => {
   vi.spyOn(historyApi, 'loadHistoryOptions').mockResolvedValue({

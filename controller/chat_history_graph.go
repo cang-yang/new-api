@@ -88,7 +88,7 @@ func historyEvidence(r historyRecord) threadEvidence {
 	}
 	if lastRole == "user" && events.Complete && len(events.Reply) == 1 {
 		reply := events.Reply[0]
-		if reply.Role == "assistant" && reply.Media == "" && strings.TrimSpace(reply.Text) != "" && utf8.RuneCountInString(lastText+reply.Text) >= 24 {
+		if reply.Role == "assistant" && reply.Name == "" && reply.Media == "" && strings.TrimSpace(reply.Text) != "" && utf8.RuneCountInString(lastText+reply.Text) >= 24 {
 			e.After = historyTextSignature(chain + "assistant:" + historyTextSignature(reply.Text))
 		}
 	}
@@ -284,46 +284,59 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 		case e.Before != "":
 			c = endings[historyIdentity{n.Scope, e.Client, e.Before}]
 		}
+		// Buckets were built in request order. A later retry/replay is
+		// never a parent, nor should it make a previous link ambiguous.
+		before, _ := slices.BinarySearch(c, i)
+		c = c[:before]
 		if len(c) == 0 && useContinuity && n.Override == nil && e.Previous == "" && !e.Result && len(e.InTail) >= 2 {
 			reason = "exchange"
-			bucket := recent[historyIdentity{n.Scope, e.Client, e.InTail[0] + e.InTail[1]}]
-			// A widespread template is not evidence; bound work per node.
-			if len(bucket) <= 32 {
-				for _, j := range bucket {
-					if j >= i {
-						break
-					}
-					commonLen := min(len(e.InTail), len(ev[j].OutTail))
-					if slices.Equal(e.InTail[:commonLen], ev[j].OutTail[:commonLen]) {
-						c = append(c, j)
-						if len(c) > 3 {
-							break
-						}
-					}
-				}
-			}
+			c = recent[historyIdentity{n.Scope, e.Client, e.InTail[0] + e.InTail[1]}]
+			before, _ = slices.BinarySearch(c, i)
+			c = c[:before]
 		}
-		if len(c) != 1 || c[0] >= i || nodes[c[0]].Scope != n.Scope || ev[c[0]].Client != e.Client {
-			if len(c) > 1 && len(c) <= 3 && n.Override == nil {
-				for _, j := range c {
-					if j < i && (e.Session == "" || ev[j].Session == "" || e.Session == ev[j].Session) {
-						nodes[i].Possible = append(nodes[i].Possible, nodes[j].ID)
-					}
-				}
-			}
+		// Filter before deciding uniqueness, including inherited session
+		// labels. Never mutate shared buckets or pick the most recent tie.
+		if len(c) == 0 || len(c) > 32 {
 			continue
 		}
-		p := c[0]
-		if reason == "tool" {
-			commonLen := min(len(e.ContextIn), len(ev[p].ContextOut))
-			if !slices.Equal(e.ContextIn[:commonLen], ev[p].ContextOut[:commonLen]) {
+		var eligible [4]int
+		count := 0
+		b := root(i)
+		for _, j := range c {
+			if nodes[j].Scope != n.Scope || ev[j].Client != e.Client {
 				continue
 			}
+			a := root(j)
+			if labels[a] != "" && labels[b] != "" && labels[a] != labels[b] {
+				continue
+			}
+			var in, out []string
+			switch reason {
+			case "tool":
+				in, out = e.ContextIn, ev[j].ContextOut
+			case "exchange":
+				in, out = e.InTail, ev[j].OutTail
+			}
+			shared := min(len(in), len(out))
+			if !slices.Equal(in[:shared], out[:shared]) {
+				continue
+			}
+			eligible[count] = j
+			count++
+			if count == len(eligible) {
+				break
+			}
 		}
-		a, b := root(p), root(i)
-		if labels[a] != "" && labels[b] != "" && labels[a] != labels[b] {
+		if count != 1 {
+			if count < len(eligible) {
+				for _, j := range eligible[:count] {
+					nodes[i].Possible = append(nodes[i].Possible, nodes[j].ID)
+				}
+			}
 			continue
 		}
+		p := eligible[0]
+		a := root(p)
 		if a != b {
 			roots[b] = a
 			if labels[a] == "" {

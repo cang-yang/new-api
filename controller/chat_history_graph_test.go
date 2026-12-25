@@ -21,6 +21,16 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestHistoryExportRetainsOnlyCurrentToolBatch(t *testing.T) {
+	for _, tail := range []string{"", `,{"role":"user","content":"now"}`} {
+		batch := `{"role":"tool","content":"one"},{"role":"tool","content":"two"}` + tail
+		raw := `{"messages":[{"role":"tool","content":"old"},{"role":"assistant","content":"old"},` + batch + `,{"role":"system","content":"private"}]}`
+		require.JSONEq(t, `{"messages":[`+batch+`]}`, historyExchangeInput(raw))
+	}
+	raw := `{"input":[{"type":"function_call_output","output":"one"},{"type":"custom_tool_call_output","output":"two"}]}`
+	require.JSONEq(t, raw, historyExchangeInput(raw))
+}
+
 func TestHistoryEvidenceMatchesOnlyEquivalentClientExchanges(t *testing.T) {
 	parent := historyRecord{InputComplete: true, Complete: true, Input: `{"messages":[{"role":"system","content":"scope A"},{"role":"user","content":"Where are all my archived requests?"}]}`, Output: `{"id":"resp","choices":[{"finish_reason":"stop","message":{"content":"Archive\r\nlist."}}]}`}
 	child := historyRecord{InputComplete: true, Input: `{"messages":[{"role":"system","content":"scope A"},{"role":"user","content":[{"type":"text","text":"Where are all my archived requests?"}]},{"role":"assistant","content":"Archive\nlist."},{"role":"user","content":"Next?"}]}`}
@@ -85,6 +95,83 @@ func TestHistoryGraphClientContinuity(t *testing.T) {
 				require.Empty(t, g)
 			}
 		})
+	}
+}
+
+func TestHistoryCausalCandidates(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		nodes []historyNode
+		want  string
+	}{
+		{"later replay must not break an earlier link", []historyNode{
+			{ID: "a", Scope: 1, Proof: `{"After":"same"}`},
+			{ID: "next", Scope: 1, Proof: `{"Before":"same"}`},
+			{ID: "replay", Scope: 1, Proof: `{"After":"same"}`},
+		}, "a"},
+		{"tool id reused by two projects", []historyNode{
+			{ID: "a", Scope: 1, Proof: `{"ToolOut":"read","ContextOut":["check","alpha"]}`},
+			{ID: "b", Scope: 1, Proof: `{"ToolOut":"read","ContextOut":["check","beta"]}`},
+			{ID: "next", Scope: 1, Proof: `{"ToolIn":"read","ContextIn":["check","beta"],"Result":true}`},
+		}, "b"},
+		{"rolling window cannot distinguish two projects", []historyNode{
+			{ID: "a", Scope: 1, Proof: `{"ToolOut":"read","ContextOut":["check","alpha"]}`},
+			{ID: "b", Scope: 1, Proof: `{"ToolOut":"read","ContextOut":["check","beta"]}`},
+			{ID: "next", Scope: 1, Proof: `{"ToolIn":"read","ContextIn":["check"],"Result":true}`},
+		}, ""},
+		{"unlabelled intermediate inherits session boundary", []historyNode{
+			{ID: "a", Scope: 1, Proof: `{"Session":"A","Response":"p"}`},
+			{ID: "b", Scope: 1, Proof: `{"Previous":"p","After":"same"}`},
+			{ID: "c", Scope: 1, Proof: `{"Session":"B","After":"same"}`},
+			{ID: "next", Scope: 1, Proof: `{"Session":"B","Before":"same"}`},
+		}, "c"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			historyComponentsWithContinuity(tc.nodes, true)
+			for _, n := range tc.nodes {
+				if n.ID == "next" {
+					assert.Equal(t, tc.want, n.Parent)
+					assert.Equal(t, tc.want == "b", n.Continued)
+				}
+			}
+		})
+	}
+}
+
+func TestHistoryAnchoredShortExchange(t *testing.T) {
+	const anchor = `{"role":"user","content":"请帮我分析这个项目的入口位置和具体工作流程。"},{"role":"assistant","content":"项目从命令行入口开始，先读取配置，再启动本地服务。"},`
+	const question = `{"role":"user","content":"继续？"}`
+	const after = `,{"role":"assistant","content":"好。"},{"role":"user","content":"看下一段。"}`
+	node := func(id, items string) historyNode {
+		e := historyEvidence(historyRecord{InputComplete: true, Complete: true, Input: `{"input":[` + items + `]}`, Output: `{"output":[{"type":"message","role":"assistant","content":"好。"}]}`})
+		b, err := common.Marshal(e)
+		require.NoError(t, err)
+		return historyNode{ID: id, Scope: 1, Proof: string(b)}
+	}
+	parent := node("parent", anchor+question)
+	child := node("child", anchor+question+after)
+	nodes := []historyNode{parent, child}
+	require.Len(t, historyComponentsWithContinuity(nodes, true), 1)
+	assert.Equal(t, "parent", nodes[1].Parent)
+	require.Empty(t, historyComponentsWithContinuity([]historyNode{parent, child}, false))
+	for _, earlier := range []string{"", strings.Replace(anchor, "本地", "远程", 1), anchor + `{"role":"unknown","content":"?"},`} {
+		assert.Empty(t, historyComponentsWithContinuity([]historyNode{parent, node("other", earlier+question+after)}, true))
+	}
+	var repeated []historyNode
+	for i := range 48 {
+		repeated = append(repeated, node(fmt.Sprint(i), strings.Replace(anchor, "本地", fmt.Sprintf("任务%d", i), 1)+question))
+	}
+	repeated = append(repeated, parent, child)
+	require.Len(t, historyComponentsWithContinuity(repeated, true), 1)
+	assert.Equal(t, "parent", repeated[len(repeated)-1].Parent)
+}
+
+func TestHistoryResponsesDoneRequiresFinalSnapshot(t *testing.T) {
+	for _, tc := range []struct{ status, want string }{
+		{"completed", historyTextSignature("response-42")}, {"incomplete", ""}, {"in_progress", ""}, {"failed", ""},
+	} {
+		e := historyEvidence(historyRecord{InputComplete: true, Complete: true, Input: `{"input":"project overview"}`, Output: `data: {"type":"response.done","response":{"status":"` + tc.status + `","id":"response-42","output":[{"type":"message","role":"assistant","content":"This is the complete requested project overview."}]}}`})
+		assert.Equal(t, tc.want, e.Response, tc.status)
 	}
 }
 
@@ -206,6 +293,7 @@ func TestHistoryCatalogDatabases(t *testing.T) {
 			r.GET("/list", GetOwnChatRecordList)
 			r.GET("/threads", GetOwnHistoryThreads)
 			r.GET("/detail/:request_id", GetOwnChatRecord)
+			r.POST("/export", ExportOwnChat)
 			r.PUT("/detail/:request_id", SetOwnHistoryParent)
 			get := func(path string) string {
 				w := httptest.NewRecorder()
@@ -247,6 +335,28 @@ func TestHistoryCatalogDatabases(t *testing.T) {
 			require.Contains(t, get("/threads?member=r034"), `"id":"r000"`)
 			require.NotContains(t, get("/threads?member=foreign"), `"thread":"r000"`)
 			require.Contains(t, get("/list?grouped=1"), `"context_only":true`)
+			for _, tc := range []struct {
+				ids    string
+				status int
+			}{
+				{`["r034","r000"]`, 200},
+				{`["r000","foreign"]`, 404},
+				{`[]`, 400},
+			} {
+				rec := httptest.NewRecorder()
+				r.ServeHTTP(rec, httptest.NewRequest("POST", "/export", strings.NewReader(`{"ids":`+tc.ids+`}`)))
+				require.Equal(t, tc.status, rec.Code)
+				if tc.status != 200 {
+					assert.Empty(t, rec.Body.String())
+					continue
+				}
+				var page struct{ Data []historyRecord }
+				require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &page))
+				require.Len(t, page.Data, 2)
+				assert.Equal(t, "r034", page.Data[0].ID)
+				assert.Equal(t, "r000", page.Data[1].ID)
+				assert.JSONEq(t, `{"messages":[{"role":"user","content":"hi"}]}`, page.Data[0].Input)
+			}
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest("PUT", "/detail/r034", strings.NewReader(`{"parent":""}`)))
 			require.Equal(t, 200, w.Code)

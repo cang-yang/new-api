@@ -8,7 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-const historyEvidenceVersion = 3
+const historyEvidenceVersion = 4
 
 // A complete, contiguous tool batch. Never infer a call from its name, order,
 // or a partial argument stream. Keep the id-only path for clients which send
@@ -96,8 +96,26 @@ func historyTail(events []historyEvent) []string {
 		if b.ID == "" || x < 16 && a.Media == "" {
 			return nil
 		}
-	} else if (x < 16 || x+y < 32) && a.Media == "" && b.Media == "" || y == 0 && b.Media == "" || x == 0 && a.Media == "" {
+	} else if y == 0 && b.Media == "" || x == 0 && a.Media == "" {
 		return nil
+	} else if (x < 16 || x+y < 32) && a.Media == "" && b.Media == "" {
+		// A short exchange alone ("continue" / "OK") proves nothing.
+		// Require a preceding distinctive question and answer on both
+		// sides, contiguous and compared in full, even in rolling history.
+		if len(events) < 4 {
+			return nil
+		}
+		q, r := events[len(events)-4], events[len(events)-3]
+		if q.Role != "user" || r.Role != "assistant" ||
+			utf8.RuneCountInString(strings.TrimSpace(r.Text)) < 16 ||
+			utf8.RuneCountInString(strings.TrimSpace(q.Text)) < 16 {
+			return nil
+		}
+		tail := historyContextTail(events)
+		// Bind the anchor into the lookup key itself so hundreds of
+		// identical acknowledgements don't share one candidate bucket.
+		tail[0] = historyTextSignature("anchored:" + tail[0] + tail[2] + tail[3])
+		return tail
 	}
 	return historyContextTail(events)
 }

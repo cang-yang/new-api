@@ -76,7 +76,10 @@ func historyStreamOutput(body string) map[string]any {
 			if output != nil || kind == "response.failed" || kind == "response.incomplete" || kind == "response.cancelled" || response["error"] != nil {
 				return nil
 			}
-			if kind == "response.completed" {
+			if kind == "response.done" && response["status"] != "completed" {
+				return nil
+			}
+			if kind == "response.completed" || kind == "response.done" {
 				if response["output"] == nil {
 					return nil
 				}

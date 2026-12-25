@@ -197,9 +197,15 @@ function streamAnswer(raw: string) {
     if (str(f.type).startsWith('response.')) {
       responses = true
       plain = false
+      const response = obj(f.response)
       if (f.type === 'response.completed' || f.type === 'response.done') {
-        done = true
+        const status = str(response.status)
+        done =
+          status === 'completed' || (!status && f.type === 'response.completed')
+        // A trailing [DONE] is transport framing, not proof of success.
+        if (!done) interrupted = true
       }
+      if (response.error) f.error ??= response.error
     }
     if (
       f.type === 'image_generation.completed' ||
@@ -222,6 +228,7 @@ function streamAnswer(raw: string) {
       f.error ||
       f.type === 'error' ||
       f.type === 'response.failed' ||
+      f.type === 'response.cancelled' ||
       f.type === 'response.incomplete'
     ) {
       const error = f.error ?? obj(f.response).error
@@ -361,18 +368,37 @@ export function turnKind(group: Turn[]) {
   return 'Single requests'
 }
 export const hasPriorContext = (t: Turn) => dialogue(t).length > 1
+export function promptIndex(t: Turn) {
+  for (let i = t.messages.length - 1; i >= 0; i--) {
+    const role = t.messages[i].role
+    if (
+      role === 'user' ||
+      role === 'tool' ||
+      role === 'function_call_output' ||
+      role === 'custom_tool_call_output'
+    ) {
+      return i
+    }
+  }
+  return -1
+}
 export function prompt(t: Turn) {
-  return (
-    [...t.messages]
-      .reverse()
-      .find(
-        (m) =>
-          m.role === 'user' ||
-          m.role === 'tool' ||
-          m.role === 'function_call_output' ||
-          m.role === 'custom_tool_call_output'
-      )?.text ?? ''
-  )
+  return t.messages[promptIndex(t)]?.text ?? ''
+}
+
+export function exchangeInputs(turn: Turn) {
+  const end = promptIndex(turn)
+  if (end < 0) return []
+  let start = end
+  while (
+    start > 0 &&
+    ['tool', 'function_call_output', 'custom_tool_call_output'].includes(
+      turn.messages[start - 1].role
+    )
+  ) {
+    start--
+  }
+  return turn.messages.slice(start, end + 1)
 }
 
 // Build a forest, not a flat transcript: siblings are never one another's successor.

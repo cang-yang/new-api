@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { EmptyState } from '@/components/empty-state'
@@ -12,6 +18,7 @@ const scanPages = 8
 
 type Props = {
   count: number
+  selectedIndex: number
   pages: number
   more: boolean
   canScan: boolean
@@ -31,10 +38,22 @@ export function HistoryList(props: Props) {
     pages: props.pages + scanPages,
   }))
   const touchY = useRef(0)
+  const list = useRef<HTMLDivElement>(null)
+  const limit = Math.max(batch.results, props.selectedIndex + 1)
+  useLayoutEffect(() => {
+    const pane = list.current
+    const item = pane?.querySelector('[aria-current="true"]')
+    if (!pane || !item) return
+    const box = pane.getBoundingClientRect(),
+      rect = item.getBoundingClientRect()
+    if (rect.top < box.top || rect.bottom > box.bottom) {
+      pane.scrollTop += rect.top - box.top - 12
+    }
+  }, [props.selectedIndex])
   const hasSource = props.canScan && props.more
   const scanning =
     hasSource &&
-    props.count < batch.results &&
+    props.count < limit &&
     props.pages < batch.pages &&
     !props.failed
   const { fetching, load } = props
@@ -47,12 +66,12 @@ export function HistoryList(props: Props) {
       fetching ||
       props.failed ||
       scanning ||
-      (!hasSource && props.count <= batch.results)
+      (!hasSource && props.count <= limit)
     ) {
       return
     }
     setBatch({
-      results: Math.min(props.count, batch.results) + resultPage,
+      results: Math.min(props.count, limit) + resultPage,
       pages: props.pages + scanPages,
     })
   }
@@ -99,6 +118,7 @@ export function HistoryList(props: Props) {
   }
   return (
     <div
+      ref={list}
       role='region'
       aria-label={t('Chat history')}
       tabIndex={0}
@@ -121,7 +141,7 @@ export function HistoryList(props: Props) {
         }
       }}
     >
-      {props.children(batch.results)}
+      {props.children(limit)}
       {footer}
     </div>
   )

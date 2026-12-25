@@ -1,16 +1,29 @@
+import { Cancel01Icon, Search01Icon } from '@hugeicons/core-free-icons'
+import { HugeiconsIcon } from '@hugeicons/react'
 import {
+  skipToken,
   useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  sideDrawerContentClassName,
+  sideDrawerHeaderClassName,
+} from '@/components/drawer-layout'
+import { EmptyState } from '@/components/empty-state'
 import { SectionPageLayout } from '@/components/layout'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
+import {
+  InputGroup,
+  InputGroupInput,
+  InputGroupAddon,
+  InputGroupButton,
+} from '@/components/ui/input-group'
 import {
   Select,
   SelectContent,
@@ -19,11 +32,19 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  Sheet,
+  SheetContent,
+  SheetHeader,
+  SheetTitle,
+  SheetDescription,
+} from '@/components/ui/sheet'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { AuditReplayDialog } from '@/features/usage-logs/components/dialogs/audit-replay-dialog'
 import { useMediaQuery } from '@/hooks'
 import { toIntlLocale } from '@/i18n/languages'
-import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
+import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import {
@@ -32,12 +53,13 @@ import {
   loadThreadContext,
   setHistoryParent,
 } from './api'
+import { ConversationList } from './conversation-list'
+import { ExportChatDialog } from './export-chat-dialog'
 import { bounds, emptyFilters, matchesTurn } from './filter-values'
 import { HistoryFilterBar } from './filters'
 import { HistoryList } from './history-list'
-import { hasImages } from './media-content'
+import { chatLabel, conversationTitle } from './labels'
 import { HistoryReader } from './reader'
-import { readingRounds } from './rounds'
 import {
   groupTurns,
   hasPriorContext,
@@ -48,14 +70,6 @@ import {
 } from './transcript'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
-const kinds = [
-  'All',
-  'Continuous chats',
-  'Single requests',
-  'With prior context',
-  'Channel test',
-  'Failed',
-] as const
 export default function ChatHistory() {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage ?? i18n.language)
@@ -78,6 +92,9 @@ export default function ChatHistory() {
     [selected, setSelected] = useState(initial),
     [exact, setExact] = useState(initial)
   const [submitted, setSubmitted] = useState('')
+  const beforeSearch = useRef('')
+  const positions = useRef(new Map<string, { id: string; offset: number }>())
+  const [jump, setJump] = useState(0)
   const [mode, setMode] = useState<'chat' | 'requests'>('chat'),
     [kind, setKind] = useState<string>('All')
   const [reading, setReading] = useState(!!initial),
@@ -92,7 +109,9 @@ export default function ChatHistory() {
   if (mode === 'requests') view = 'requests'
   else if (
     kind === 'Continuous chats' &&
-    !submitted &&
+    !filters.failed &&
+    !filters.prior &&
+    !filters.tests &&
     filters.keys.length <= 200 &&
     filters.models.length <= 200 &&
     filters.groups.length <= 200 &&
@@ -101,18 +120,29 @@ export default function ChatHistory() {
   ) {
     view = 'threads'
   }
+  const listKey = (query: string, source: typeof view) => [
+    'own-chat-history',
+    user,
+    query,
+    keys,
+    start,
+    end,
+    revision,
+    source,
+    source === 'threads' ? [filters.models, filters.groups] : null,
+  ]
+  // Hold only the unsearched pages while this screen is mounted. Clearing a
+  // search can then restore an older page without scanning the archive again.
+  useQuery({
+    queryKey: listKey('', view),
+    queryFn: skipToken,
+    enabled: false,
+    gcTime: 0,
+    notifyOnChangeProps: [],
+  })
+  const source = submitted && view === 'threads' ? 'grouped' : view
   const history = useInfiniteQuery({
-    queryKey: [
-      'own-chat-history',
-      user,
-      submitted,
-      keys,
-      start,
-      end,
-      revision,
-      view,
-      view === 'threads' ? [filters.models, filters.groups] : null,
-    ],
+    queryKey: listKey(submitted, source),
     enabled: !!user,
     initialPageParam: { page: 0, until: end } as {
       page: number
@@ -128,7 +158,7 @@ export default function ChatHistory() {
         {
           start,
           keys,
-          view,
+          view: source,
           end,
           models: filters.models,
           groups: filters.groups,
@@ -236,7 +266,7 @@ export default function ChatHistory() {
   })
   const correct = (value: string | null) =>
     correction.mutate({ id: details, value })
-  const words = query.trim().toLowerCase()
+  const words = submitted.toLowerCase()
   const visible = useMemo(() => {
     const collection = mode === 'chat' ? groups : turns.map((v) => [v])
     return collection.flatMap((group) => {
@@ -245,19 +275,15 @@ export default function ChatHistory() {
         const hits = group.filter((v) => v.id === exact)
         return hits.length ? [{ group, hits }] : []
       }
-      if (
-        kind !== 'All' &&
-        kind !== 'Failed' &&
-        kind !== 'With prior context' &&
-        turnKind(group) !== kind
-      ) {
+      if (kind !== 'All' && turnKind(group) !== kind) {
         return []
       }
       const hits = group
         .filter((v) => !v.context_only)
-        .filter((v) => kind !== 'With prior context' || hasPriorContext(v))
+        .filter((v) => !filters.prior || hasPriorContext(v))
         .filter((v) => matchesTurn(v, filters, start, end))
-        .filter((v) => kind !== 'Failed' || v.failed)
+        .filter((v) => !filters.failed || v.failed)
+        .filter((v) => !filters.tests || v.background)
         .filter(
           (v) =>
             !words ||
@@ -270,6 +296,16 @@ export default function ChatHistory() {
                 m.text.toLowerCase().includes(words)
             )
         )
+      if (words && hits.length > 1) {
+        const direct = hits.filter(
+          (v) =>
+            v.answer.toLowerCase().includes(words) ||
+            prompt(v).toLowerCase().includes(words) ||
+            v.model.toLowerCase().includes(words) ||
+            v.id.toLowerCase() === words
+        )
+        if (direct.length) return [{ group, hits: direct }]
+      }
       return hits.length ? [{ group, hits }] : []
     })
   }, [
@@ -292,21 +328,39 @@ export default function ChatHistory() {
     visible.find((x) => x.group.some((v) => v.id === selected)) ?? visible[0]
   const active =
     chosen?.group.find((v) => v.id === selected) ?? chosen?.hits.at(-1)
-  const pick = (id: string) => {
+  const pick = (id: string, navigateToTurn = false) => {
+    if (navigateToTurn) setJump((v) => v + 1)
     setSelected(id)
     setReading(true)
     setDetails('')
   }
-  const label = (v: Turn) =>
-    prompt(v).trim().slice(0, 110) ||
-    (hasImages(v.messages.at(-1)?.parts) ? t('Image') : v.model || v.id)
-  const title = (group: Turn[]) =>
-    label(group.find((v) => !v.continued && v.messages.length > 0) ?? group[0])
-  const rounds = useMemo(
-    () => readingRounds(chosen?.group ?? []),
-    [chosen?.group]
-  )
-  const current = rounds.findIndex((r) => r.some((v) => v.id === active?.id))
+  const label = (v: Turn) => chatLabel(v, t('Image'))
+  const filtered =
+    !!words ||
+    !!filters.models.length ||
+    !!filters.groups.length ||
+    !!filters.prior ||
+    !!filters.failed ||
+    !!filters.tests ||
+    filters.range !== 'All'
+  function search(q: string) {
+    if (!submitted && !exact && q) beforeSearch.current = active?.id ?? ''
+    const id = /^\d{14}[\w-]{8,50}$/.test(q) ? q : ''
+    setSubmitted(id ? '' : q)
+    setQuery(q)
+    setExact(id)
+    setDetails('')
+    const previous = submitted || exact ? beforeSearch.current : active?.id
+    setSelected(q ? id : (previous ?? ''))
+    setReading(!!id)
+    setFocus(false)
+    if (initial && q !== initial) {
+      void navigate({
+        search: (prev) => ({ ...prev, requestId: undefined }),
+        replace: true,
+      })
+    }
+  }
   function backToList() {
     setReading(false)
     setFocus(false)
@@ -322,21 +376,6 @@ export default function ChatHistory() {
         replace: true,
       })
     }
-  }
-  const preview = (v: Turn) => {
-    const text = words
-      ? [
-          v.answer,
-          ...v.messages
-            .filter((m) => !['system', 'developer'].includes(m.role))
-            .map((m) => m.text),
-        ].find((s) => s.toLowerCase().includes(words))
-      : v.answer
-    if (!text) return hasImages(v.answerParts) ? t('Image') : v.model
-    const start = words
-      ? Math.max(0, text.toLowerCase().indexOf(words) - 24)
-      : 0
-    return text.slice(start, start + 110)
   }
   return (
     <SectionPageLayout fixedContent>
@@ -364,100 +403,119 @@ export default function ChatHistory() {
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='flex h-full min-h-0 flex-col gap-3'>
-          <div
-            className={`${reading ? 'hidden md:flex' : 'flex'} flex-wrap items-center gap-2`}
-          >
-            <form
-              className='flex min-w-48 flex-1 gap-1'
-              onSubmit={(e) => {
-                e.preventDefault()
-                const q = query.trim()
-                setSubmitted(q)
-                if (/^\d{14}[\w-]{8,50}$/.test(q)) {
-                  setExact(q)
-                  pick(q)
-                }
-              }}
-            >
-              <Input
-                type='search'
-                maxLength={120}
-                aria-label={t('Search messages or request ID')}
-                placeholder={t('Search messages or request ID')}
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value)
-                  setSubmitted('')
-                  setSelected('')
-                  setDetails('')
-                  setReading(false)
-                  setExact('')
-                  setFocus(false)
-                }}
-              />
-              <Button type='submit' variant='outline'>
-                {t('Search')}
-              </Button>
-            </form>
-            <Button
-              variant={mode === 'chat' ? 'secondary' : 'ghost'}
-              aria-pressed={mode === 'chat'}
-              onClick={() => setMode('chat')}
-            >
-              {t('By chat')}
-            </Button>
-            <Button
-              variant={mode === 'requests' ? 'secondary' : 'ghost'}
-              aria-pressed={mode === 'requests'}
-              onClick={() => {
-                setMode('requests')
-                setKind('All')
-              }}
-            >
-              {t('By request')}
-            </Button>
-          </div>
-          <nav
-            aria-label={t('Filter')}
-            className={`${reading ? 'hidden md:flex' : 'flex'} flex-wrap gap-1`}
-          >
-            {kinds
-              .filter((k) => mode === 'chat' || k !== 'Continuous chats')
-              .map((k) => (
-                <Button
-                  size='sm'
-                  variant={kind === k ? 'secondary' : 'ghost'}
-                  key={k}
-                  aria-pressed={kind === k}
-                  onClick={() => {
-                    setKind(k)
-                    setSelected('')
-                    setDetails('')
-                    setReading(false)
-                    setFocus(false)
-                  }}
-                >
-                  {t(k)}
-                </Button>
-              ))}
-          </nav>
-          <HistoryFilterBar
-            user={user}
-            visible={reading ? 'max-md:hidden' : ''}
-            value={filters}
-            apply={(next) => {
-              setFilters(next)
-              setSelected('')
-              setDetails('')
-              setReading(false)
-              setFocus(false)
-            }}
-          />
           <div className='flex min-h-0 flex-1 overflow-hidden rounded-xl border'>
             <aside
-              hidden={focus}
-              className={`${reading ? 'hidden md:flex' : 'flex'} ${focus ? 'hidden!' : ''} min-h-0 w-full flex-col md:w-80 md:shrink-0 md:border-e`}
+              className={cn(
+                'bg-muted/15 flex min-h-0 w-full flex-col md:w-76 md:shrink-0 md:border-e xl:w-84 2xl:w-92',
+                reading && 'hidden md:flex',
+                focus && active && 'md:hidden!'
+              )}
             >
+              <div className='flex max-h-[60%] shrink-0 flex-col gap-2 overflow-y-auto border-b p-3'>
+                <form
+                  role='search'
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    search(query.trim())
+                  }}
+                >
+                  <InputGroup>
+                    <InputGroupInput
+                      type='search'
+                      maxLength={120}
+                      aria-label={t('Search messages or request ID')}
+                      placeholder={t('Search messages or request ID')}
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault()
+                          search('')
+                        }
+                      }}
+                    />
+                    <InputGroupAddon align='inline-end'>
+                      {(query || submitted || exact) && (
+                        <InputGroupButton
+                          size='icon-xs'
+                          aria-label={t('Clear search')}
+                          onClick={() => search('')}
+                        >
+                          <HugeiconsIcon icon={Cancel01Icon} />
+                        </InputGroupButton>
+                      )}
+                      <InputGroupButton
+                        type='submit'
+                        size='icon-sm'
+                        aria-label={t('Search')}
+                      >
+                        <HugeiconsIcon icon={Search01Icon} />
+                      </InputGroupButton>
+                    </InputGroupAddon>
+                  </InputGroup>
+                </form>
+                <ToggleGroup
+                  size='sm'
+                  value={[mode]}
+                  className='w-full rounded-lg border'
+                  aria-label={t('View mode')}
+                  onValueChange={(v) => {
+                    if (v[0] === 'chat' || v[0] === 'requests') {
+                      setMode(v[0])
+                      setKind('All')
+                      setSelected(active?.id ?? '')
+                    }
+                  }}
+                >
+                  <ToggleGroupItem className='flex-1' value='chat'>
+                    {t('By chat')}
+                  </ToggleGroupItem>
+                  <ToggleGroupItem className='flex-1' value='requests'>
+                    {t('By request')}
+                  </ToggleGroupItem>
+                </ToggleGroup>
+                <div className='flex flex-wrap items-center gap-1'>
+                  {mode === 'chat' && !exact && (
+                    <ToggleGroup
+                      className='max-w-full flex-wrap'
+                      size='sm'
+                      aria-label={t('Filter')}
+                      value={[kind]}
+                      onValueChange={(v) => {
+                        setKind(v[0] ?? 'All')
+                        setSelected(active?.id ?? '')
+                      }}
+                    >
+                      <ToggleGroupItem value='All'>{t('All')}</ToggleGroupItem>
+                      <ToggleGroupItem value='Continuous chats'>
+                        {t('Continuous chats')}
+                      </ToggleGroupItem>
+                      <ToggleGroupItem value='Single requests'>
+                        {t('Single requests')}
+                      </ToggleGroupItem>
+                    </ToggleGroup>
+                  )}
+                  <HistoryFilterBar
+                    user={user}
+                    visible={exact ? 'hidden!' : 'contents!'}
+                    value={filters}
+                    apply={(next) => {
+                      setFilters(next)
+                      setSelected('')
+                      beforeSearch.current = ''
+                      setJump((v) => v + 1)
+                      setDetails('')
+                      setReading(false)
+                      setFocus(false)
+                    }}
+                  />
+                </div>
+                {(submitted || exact) && (
+                  <p className='text-muted-foreground truncate text-xs'>
+                    {t('Search')}: {submitted || exact}
+                  </p>
+                )}
+              </div>
               {history.data?.pages[0]?.pending && (
                 <p role='status' className='text-muted-foreground p-2 text-sm'>
                   {t(
@@ -470,20 +528,17 @@ export default function ChatHistory() {
                   user,
                   mode,
                   kind,
-                  query,
+                  exact,
                   filters,
                   revision,
                   submitted,
                 ])}
                 count={visible.length}
+                selectedIndex={visible.indexOf(chosen)}
                 pages={history.data?.pages.length ?? 0}
                 more={history.hasNextPage}
                 canScan={
-                  !!user &&
-                  !exact &&
-                  !focus &&
-                  (wide || !reading) &&
-                  query.trim() === submitted
+                  !!user && !exact && !(focus && active) && (wide || !reading)
                 }
                 pending={history.isPending}
                 indexing={history.data?.pages[0]?.pending}
@@ -496,75 +551,24 @@ export default function ChatHistory() {
                   if (capture.isError) void capture.refetch()
                 }}
               >
-                {(limit) =>
-                  visible.slice(0, limit).map(({ group, hits }) => {
-                    const last = group.at(-1) ?? group[0],
-                      target = hits.at(-1) ?? hits[0]
-                    return (
-                      <div key={group[0].id}>
-                        <Button
-                          variant={
-                            chosen?.group === group ? 'secondary' : 'ghost'
-                          }
-                          className='h-auto w-full items-start justify-start p-3 text-start'
-                          onClick={() => pick(target.id)}
-                        >
-                          <span className='grid w-full min-w-0 gap-1'>
-                            <span className='truncate font-medium'>
-                              {title(group)}
-                            </span>
-                            <span className='text-muted-foreground truncate text-xs'>
-                              {preview(target)}
-                            </span>
-                            <span className='text-muted-foreground text-xs whitespace-normal'>
-                              {group.length === 1 &&
-                              hasPriorContext(group[0]) &&
-                              !group[0].background
-                                ? t('Previous turn not confirmed')
-                                : t(turnKind(group))}{' '}
-                              {group.length > 1 && (
-                                <>
-                                  ·{' '}
-                                  {formatNumber(
-                                    readingRounds(group).length,
-                                    locale
-                                  )}{' '}
-                                  {t('Chat turns')} · {t('Requests')}{' '}
-                                  {formatNumber(group.length, locale)}
-                                </>
-                              )}
-                              <span className='block'>
-                                {new Date(last.time * 1000).toLocaleString(
-                                  locale
-                                )}
-                              </span>
-                            </span>
-                          </span>
-                        </Button>
-                        {(words ||
-                          filters.models.length > 0 ||
-                          filters.groups.length > 0) &&
-                          hits.length > 1 &&
-                          hits.map((v) => (
-                            <Button
-                              key={v.id}
-                              size='sm'
-                              variant='ghost'
-                              className='block max-w-full truncate'
-                              onClick={() => pick(v.id)}
-                            >
-                              {preview(v)}
-                            </Button>
-                          ))}
-                      </div>
-                    )
-                  })
-                }
+                {(limit) => (
+                  <ConversationList
+                    items={visible.slice(0, limit)}
+                    selected={chosen}
+                    filtered={filtered}
+                    words={words}
+                    byRequest={mode === 'requests'}
+                    pick={(id) => pick(id, filtered)}
+                  />
+                )}
               </HistoryList>
             </aside>
             <section
               className={`${reading ? 'flex' : 'hidden md:flex'} min-h-0 min-w-0 flex-1 flex-col`}
             >
+              {!active && !reading && wide && !history.isPending && (
+                <EmptyState title={t('No matching records loaded')} />
+              )}
               {!active && reading && (
                 <div className='p-4'>
                   <Button variant='outline' onClick={backToList}>
@@ -611,38 +615,24 @@ export default function ChatHistory() {
                     >
                       {t(details ? 'Back to chat' : 'Back to records')}
                     </Button>
-                    <strong className='truncate'>{title(chosen.group)}</strong>
-                    {rounds.length > 1 && !details && (
-                      <Select
-                        value={rounds[current]?.at(-1)?.id}
-                        onValueChange={(id) => {
-                          if (id) pick(id)
-                        }}
-                      >
-                        <SelectTrigger
-                          className='max-w-40 shrink-0'
-                          aria-label={t('Jump to turn')}
-                        >
-                          <span>
-                            {t('Jump to turn')} ·{' '}
-                            {formatNumber(current + 1, locale)}/
-                            {formatNumber(rounds.length, locale)}
-                          </span>
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            {rounds.map((row, i) => (
-                              <SelectItem
-                                key={row[0].id}
-                                value={row.at(-1)?.id ?? row[0].id}
-                              >
-                                {formatNumber(i + 1, locale)}. {label(row[0])}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    )}
+                    <strong
+                      className='min-w-0 flex-1 truncate'
+                      title={conversationTitle(chosen.group, t('Image'))}
+                    >
+                      {conversationTitle(chosen.group, t('Image'))}
+                    </strong>
+                    <ExportChatDialog
+                      key={`${user}:${mode}:${active.id}`}
+                      turns={chosen.group}
+                      parents={parent}
+                      active={active.id}
+                      admin={canReplay}
+                      disabled={
+                        !!exact &&
+                        mode === 'chat' &&
+                        (!context.isSuccess || context.isFetching)
+                      }
+                    />
                     <Button
                       className='hidden md:flex'
                       size='sm'
@@ -650,165 +640,207 @@ export default function ChatHistory() {
                       aria-pressed={focus}
                       onClick={() => setFocus(!focus)}
                     >
-                      {t('Focus mode')}
+                      {focus ? t('Back to records') : t('Focus mode')}
                     </Button>
                   </div>
-                  {details ? (
-                    <div className='min-h-0 overflow-auto p-4'>
-                      <Button
-                        className='hidden md:flex'
-                        onClick={() => setDetails('')}
-                      >
-                        {t('Back to chat')}
-                      </Button>
-                      <p className='my-3 wrap-anywhere select-all'>{details}</p>
-                      {edited?.linked_by && (
-                        <p className='text-muted-foreground text-sm'>
-                          {reasons[edited.linked_by]}
-                        </p>
-                      )}
-                      {raw.isPending && <p>{t('Loading...')}</p>}
-                      {raw.isError && (
-                        <p role='alert'>{t('Could not load records')}</p>
-                      )}
-                      <details className='my-3'>
-                        <summary className='cursor-pointer'>
-                          {t('Adjust chat grouping')}
-                        </summary>
-                        {!!edited?.possible?.length && (
-                          <div className='my-2 text-sm'>
-                            {t(
-                              'Possible earlier requests; not linked automatically'
-                            )}
-                            {edited.possible.map((id) => (
-                              <Link
-                                key={id}
-                                className='block underline'
-                                target='_blank'
-                                rel='noopener noreferrer'
-                                to='/usage-logs/$section'
-                                params={{ section: 'chats' }}
-                                search={{ requestId: id }}
-                              >
-                                {id}
-                              </Link>
-                            ))}
-                          </div>
-                        )}
-                        <div className='mt-2 flex flex-wrap gap-2'>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            disabled={correction.isPending}
-                            onClick={() => correct('')}
-                          >
-                            {t('Start a separate chat here')}
-                          </Button>
-                          <Button
-                            size='sm'
-                            variant='ghost'
-                            disabled={
-                              correction.isPending ||
-                              !(edited?.corrected || raw.data?.corrected)
-                            }
-                            onClick={() => correct(null)}
-                          >
-                            {t('Undo')}
-                          </Button>
-                        </div>
-                        <form
-                          className='mt-2 flex gap-2'
-                          onSubmit={(e) => {
-                            e.preventDefault()
-                            if (attachable) correct(attach.trim())
-                          }}
-                        >
-                          <Select
-                            value={attach || null}
-                            onValueChange={(v) => setAttach(v ?? '')}
-                            disabled={
-                              !eligible.length && !edited?.possible?.length
-                            }
-                          >
-                            <SelectTrigger
-                              className='min-w-0 flex-1'
-                              aria-label={t('Choose an earlier request')}
-                            >
-                              <SelectValue
-                                placeholder={t('Choose an earlier request')}
-                              />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectGroup>
-                                {eligible.map((v) => (
-                                  <SelectItem key={v.id} value={v.id}>
-                                    {new Date(v.time * 1000).toLocaleString()} ·{' '}
-                                    {label(v)}
-                                  </SelectItem>
-                                ))}
-                                {edited?.possible
-                                  ?.filter(
-                                    (id) => !eligible.some((v) => v.id === id)
-                                  )
-                                  .map((id) => (
-                                    <SelectItem key={id} value={id}>
-                                      {id}
-                                    </SelectItem>
-                                  ))}
-                              </SelectGroup>
-                            </SelectContent>
-                          </Select>
-                          <Button
-                            type='submit'
-                            disabled={!attachable || correction.isPending}
-                          >
-                            {t('Apply')}
-                          </Button>
-                        </form>
-                      </details>
-                      {raw.data &&
-                        [
-                          { title: 'Client request', body: raw.data.input },
-                          { title: 'Client response', body: raw.data.output },
-                        ].map((side) => (
-                          <details key={side.title}>
-                            <summary className='cursor-pointer'>
-                              {t(side.title)}
-                            </summary>
-                            <pre className='wrap-anywhere whitespace-pre-wrap'>
-                              {side.body ||
-                                t('Capture incomplete or unavailable')}
-                            </pre>
-                          </details>
-                        ))}
+                  {exact && mode === 'chat' && context.isError && (
+                    <div
+                      role='alert'
+                      className='flex flex-wrap items-center gap-2 px-3 py-1 text-sm'
+                    >
+                      {t('Could not load the rest of this chat.')}
                       <Button
                         variant='link'
-                        render={
-                          <Link
-                            to='/usage-logs/$section'
-                            params={{ section: 'common' }}
-                            search={{ requestId: details }}
-                          />
-                        }
+                        size='sm'
+                        onClick={() => void context.refetch()}
                       >
-                        {t('Common Logs')}
+                        {t('Retry')}
                       </Button>
                     </div>
-                  ) : (
-                    <HistoryReader
-                      turns={chosen.group}
-                      parents={parent}
-                      active={active.id}
-                      query={words}
-                      onPick={pick}
-                      onReplay={canReplay ? setReplayTurn : undefined}
-                      onDetails={(id) => {
-                        setSelected(id)
-                        setDetails(id)
-                        setAttach('')
-                      }}
-                    />
                   )}
+                  <Sheet
+                    open={!!details}
+                    onOpenChange={(open) => {
+                      if (!open) setDetails('')
+                    }}
+                  >
+                    <SheetContent
+                      className={sideDrawerContentClassName('sm:max-w-2xl')}
+                    >
+                      <SheetHeader className={sideDrawerHeaderClassName()}>
+                        <SheetTitle>{t('Request details')}</SheetTitle>
+                        <SheetDescription className='wrap-anywhere'>
+                          {details}
+                        </SheetDescription>
+                      </SheetHeader>
+                      <div className='min-h-0 overflow-auto p-4'>
+                        {edited?.linked_by && (
+                          <p className='text-muted-foreground text-sm'>
+                            {reasons[edited.linked_by]}
+                          </p>
+                        )}
+                        {raw.isPending && <p>{t('Loading...')}</p>}
+                        {raw.isError && (
+                          <p role='alert'>{t('Could not load records')}</p>
+                        )}
+                        <details className='my-3'>
+                          <summary className='cursor-pointer'>
+                            {t('Adjust chat grouping')}
+                          </summary>
+                          {!!edited?.possible?.length && (
+                            <div className='my-2 text-sm'>
+                              {t(
+                                'Possible earlier requests; not linked automatically'
+                              )}
+                              {edited.possible.map((id) => (
+                                <Link
+                                  key={id}
+                                  className='block underline'
+                                  target='_blank'
+                                  rel='noopener noreferrer'
+                                  to='/usage-logs/$section'
+                                  params={{ section: 'chats' }}
+                                  search={{ requestId: id }}
+                                >
+                                  {id}
+                                </Link>
+                              ))}
+                            </div>
+                          )}
+                          <div className='mt-2 flex flex-wrap gap-2'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              disabled={correction.isPending}
+                              onClick={() => correct('')}
+                            >
+                              {t('Start a separate chat here')}
+                            </Button>
+                            <Button
+                              size='sm'
+                              variant='ghost'
+                              disabled={
+                                correction.isPending ||
+                                !(edited?.corrected || raw.data?.corrected)
+                              }
+                              onClick={() => correct(null)}
+                            >
+                              {t('Undo')}
+                            </Button>
+                          </div>
+                          <form
+                            className='mt-2 flex gap-2'
+                            onSubmit={(e) => {
+                              e.preventDefault()
+                              if (attachable) correct(attach.trim())
+                            }}
+                          >
+                            <Select
+                              value={attach || null}
+                              onValueChange={(v) => setAttach(v ?? '')}
+                              disabled={
+                                !eligible.length && !edited?.possible?.length
+                              }
+                            >
+                              <SelectTrigger
+                                className='min-w-0 flex-1'
+                                aria-label={t('Choose an earlier request')}
+                              >
+                                <SelectValue
+                                  placeholder={t('Choose an earlier request')}
+                                />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectGroup>
+                                  {eligible.map((v) => (
+                                    <SelectItem key={v.id} value={v.id}>
+                                      {new Date(v.time * 1000).toLocaleString(
+                                        locale
+                                      )}{' '}
+                                      · {label(v)}
+                                    </SelectItem>
+                                  ))}
+                                  {edited?.possible
+                                    ?.filter(
+                                      (id) => !eligible.some((v) => v.id === id)
+                                    )
+                                    .map((id) => (
+                                      <SelectItem key={id} value={id}>
+                                        {id}
+                                      </SelectItem>
+                                    ))}
+                                </SelectGroup>
+                              </SelectContent>
+                            </Select>
+                            <Button
+                              type='submit'
+                              disabled={!attachable || correction.isPending}
+                            >
+                              {t('Apply')}
+                            </Button>
+                          </form>
+                        </details>
+                        {raw.data &&
+                          [
+                            { title: 'Client request', body: raw.data.input },
+                            { title: 'Client response', body: raw.data.output },
+                          ].map((side) => (
+                            <details key={side.title}>
+                              <summary className='cursor-pointer'>
+                                {t(side.title)}
+                              </summary>
+                              <pre className='wrap-anywhere whitespace-pre-wrap'>
+                                {side.body ||
+                                  t('Capture incomplete or unavailable')}
+                              </pre>
+                            </details>
+                          ))}
+                        <Button
+                          variant='link'
+                          render={
+                            <Link
+                              to='/usage-logs/$section'
+                              params={{ section: 'common' }}
+                              search={{ requestId: details }}
+                            />
+                          }
+                        >
+                          {t('Common Logs')}
+                        </Button>
+                      </div>
+                    </SheetContent>
+                  </Sheet>
+                  <HistoryReader
+                    memory={positions}
+                    memoryKey={JSON.stringify([
+                      user,
+                      mode,
+                      active.scope,
+                      mode === 'chat'
+                        ? active.thread || chosen.group[0].id
+                        : active.id,
+                      submitted,
+                      exact,
+                    ])}
+                    jump={jump}
+                    hits={
+                      filtered &&
+                      !exact &&
+                      (words || chosen.hits.length !== chosen.group.length)
+                        ? chosen.hits
+                        : undefined
+                    }
+                    turns={chosen.group}
+                    parents={parent}
+                    active={active.id}
+                    query={words}
+                    onPick={(id) => pick(id, true)}
+                    onReplay={canReplay ? setReplayTurn : undefined}
+                    onDetails={(id) => {
+                      setDetails(id)
+                      setAttach('')
+                    }}
+                  />
                 </>
               )}
             </section>

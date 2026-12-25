@@ -5,6 +5,17 @@ import { useTranslation } from 'react-i18next'
 import { MultiSelect } from '@/components/multi-select'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+} from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 
 import { loadHistoryOptions } from './api'
 import {
@@ -15,6 +26,7 @@ import {
 } from './filter-values'
 
 const labels = { keys: 'API Keys', models: 'Models', groups: 'Groups' } as const
+const facets = ['prior', 'tests', 'failed'] as const
 export function HistoryFilterBar({
   user,
   value,
@@ -26,7 +38,12 @@ export function HistoryFilterBar({
   apply: (next: HistoryFilters) => void
   visible: string
 }) {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const extra = {
+    prior: t('With prior context'),
+    tests: t('Channel test'),
+    failed: t('Failed'),
+  }
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState(value)
   const options = useQuery({
@@ -62,6 +79,15 @@ export function HistoryFilterBar({
       remove: () => change({ ...value, range: 'All', from: '', to: '' }),
     })
   }
+  for (const key of facets) {
+    if (value[key]) {
+      chips.push({
+        id: key,
+        label: extra[key],
+        remove: () => change({ ...value, [key]: false }),
+      })
+    }
+  }
   function change(next: HistoryFilters) {
     apply(next)
     setDraft(next)
@@ -71,6 +97,7 @@ export function HistoryFilterBar({
       <Button
         size='sm'
         variant={open || chips.length ? 'secondary' : 'outline'}
+        className='ms-auto'
         aria-expanded={open}
         aria-controls='chat-history-filters'
         onClick={() => {
@@ -79,17 +106,20 @@ export function HistoryFilterBar({
         }}
       >
         {t('Filters')}
-        {chips.length ? ` · ${chips.length}` : ''}
+        {chips.length
+          ? ` · ${formatNumber(chips.length, toIntlLocale(i18n.resolvedLanguage ?? i18n.language))}`
+          : ''}
       </Button>
       {chips.map((c) => (
         <Button
           size='sm'
           variant='outline'
           key={c.id}
+          className='max-w-full'
           onClick={c.remove}
           aria-label={`${t('Remove')}: ${c.label}`}
         >
-          {c.label} ×
+          <span className='truncate'>{c.label}</span> ×
         </Button>
       ))}
       {!!chips.length && (
@@ -100,7 +130,7 @@ export function HistoryFilterBar({
       {open && (
         <form
           id='chat-history-filters'
-          className='max-h-[45dvh] w-full overflow-auto rounded-xl border p-3'
+          className='w-full min-w-0 p-1'
           onSubmit={(e) => {
             e.preventDefault()
             change(draft)
@@ -119,7 +149,28 @@ export function HistoryFilterBar({
               </Button>
             </p>
           )}
-          <div className='grid gap-3 sm:grid-cols-2 xl:grid-cols-4'>
+          <div className='grid gap-3'>
+            <ToggleGroup
+              multiple
+              size='sm'
+              className='max-w-full flex-wrap'
+              aria-label={t('Filter')}
+              value={facets.filter((key) => draft[key])}
+              onValueChange={(v) =>
+                setDraft({
+                  ...draft,
+                  prior: v.includes('prior'),
+                  tests: v.includes('tests'),
+                  failed: v.includes('failed'),
+                })
+              }
+            >
+              {facets.map((key) => (
+                <ToggleGroupItem key={key} value={key}>
+                  {extra[key]}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
             {dimensions.map((d) => (
               <div key={d} className='grid min-w-0 content-start gap-1 text-sm'>
                 <label htmlFor={`history-${d}`}>{t(labels[d])}</label>
@@ -139,25 +190,28 @@ export function HistoryFilterBar({
                 />
               </div>
             ))}
-            <label className='grid content-start gap-1 text-sm'>
+            <div className='grid content-start gap-1 text-sm'>
               {t('Time range')}
-              <select
-                className='bg-background h-9 rounded-md border px-2'
+              <Select
                 value={draft.range}
-                onChange={(e) =>
-                  setDraft({
-                    ...draft,
-                    range: e.target.value as HistoryFilters['range'],
-                  })
-                }
+                onValueChange={(range) => {
+                  if (range) setDraft({ ...draft, range })
+                }}
               >
-                {ranges.map((r) => (
-                  <option key={r} value={r}>
-                    {t(r)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <SelectTrigger className='w-full' aria-label={t('Time range')}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {ranges.map((r) => (
+                      <SelectItem key={r} value={r}>
+                        {t(r)}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
           {draft.range === 'Custom' && (
             <div className='mt-2 flex flex-wrap gap-2'>

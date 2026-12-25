@@ -355,6 +355,7 @@ func SetApiRouter(router *gin.Engine) {
 		logRoute.GET("/self/chats", middleware.DisableCache(), middleware.UserAuth(), controller.GetOwnChatRecordList)
 		logRoute.GET("/self/chats/options", middleware.DisableCache(), middleware.UserAuth(), controller.GetOwnChatOptions)
 		logRoute.GET("/self/chats/threads", middleware.DisableCache(), middleware.UserAuth(), controller.GetOwnHistoryThreads)
+		logRoute.POST("/self/chats/export", middleware.DisableCache(), middleware.UserAuth(), controller.ExportOwnChat)
 		logRoute.PUT("/self/chats/:request_id/parent", middleware.UserAuth(), controller.SetOwnHistoryParent)
 		logRoute.GET("/self/chats/:request_id", middleware.DisableCache(), middleware.UserAuth(), controller.GetOwnChatRecord)
 		logRoute.GET("/export", middleware.AdminAuth(), controller.ExportAllLogs)

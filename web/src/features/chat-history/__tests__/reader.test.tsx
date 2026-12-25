@@ -1,5 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render as renderUI, screen } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render as renderUI,
+  screen,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactElement } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -19,6 +24,35 @@ afterEach(() => {
   useAuthStore.getState().auth.setUser(null)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
+})
+it('formats prose without loading inline HTML or reference images and keeps literal source available', async () => {
+  const answer =
+    '**Result**\n\n<img src="https://invalid.example/leak">\n\n![private][x]\n\n[x]: https://invalid.example/media'
+  const turn = transcript({
+    id: 'read',
+    scope: 1,
+    model: 'demo',
+    time: 1,
+    failed: false,
+    complete: true,
+    input_complete: true,
+    input: '{"input":"Ask"}',
+    output: JSON.stringify({ choices: [{ message: { content: answer } }] }),
+  })
+  render(
+    <HistoryReader
+      turns={[turn]}
+      active='read'
+      parents={new Map()}
+      query=''
+      onDetails={() => {}}
+      onPick={() => {}}
+    />
+  )
+  expect(screen.getByText('Result', { selector: 'strong' })).toBeVisible()
+  expect(document.querySelector('img')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Original text' }))
+  expect(screen.getByText(/\*\*Result\*\*/)).toBeVisible()
 })
 it('shows the question and final answer together without fetching every tool step', async () => {
   const base = {
@@ -87,7 +121,129 @@ it('shows the question and final answer together without fetching every tool ste
   expect(anchor).toHaveAttribute('data-round', 'a')
   expect(anchor).toContainElement(screen.getByText('Head north.'))
 })
-it('identifies speakers for assistive technology without printing names above the bubbles', () => {
+it('keeps a session-only turn and exposes a fork inside a collapsed tool round', async () => {
+  const parents = new Map([
+    ['left', 'root'],
+    ['right', 'root'],
+    ['end', 'right'],
+  ])
+  const turns = ['root', 'left', 'right', 'end', 'other'].map((id, i) =>
+    transcript({
+      id,
+      thread: 'root',
+      parent: parents.get(id),
+      continued: parents.has(id),
+      scope: 1,
+      time: i + 1,
+      failed: false,
+      complete: true,
+      input_complete: true,
+      model: id,
+      input: JSON.stringify({ input: `prompt ${id}` }),
+      output: JSON.stringify({ output_text: `reply ${id}` }),
+    })
+  )
+  const pick = vi.fn()
+  render(
+    <HistoryReader
+      turns={turns}
+      active='other'
+      parents={parents}
+      onDetails={() => {}}
+      onPick={pick}
+      query=''
+    />
+  )
+  expect(screen.getByText('reply other')).toBeVisible()
+  expect(screen.getByText('reply end')).toBeVisible()
+  expect(screen.queryByText('reply left')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /left/ }))
+  expect(pick).toHaveBeenCalledWith('left')
+})
+
+it('keeps an explicit penultimate turn selected when scrolling is clamped at the bottom', async () => {
+  const turns = ['a', 'b', 'c'].map((id, time) =>
+    transcript({
+      id,
+      time,
+      scope: 1,
+      model: 'demo',
+      failed: false,
+      complete: true,
+      input_complete: true,
+      input: JSON.stringify({ input: id }),
+    })
+  )
+  render(
+    <HistoryReader
+      turns={turns}
+      active='a'
+      parents={new Map()}
+      onDetails={() => {}}
+      onPick={() => {}}
+      query=''
+    />
+  )
+  const pane = document.querySelector<HTMLElement>('[data-history-reader]')
+  if (!pane) throw new Error('missing reader')
+  Object.defineProperties(pane, {
+    clientHeight: { value: 400 },
+    scrollHeight: { value: 500 },
+    scrollTop: { get: () => 100, set: () => {} },
+  })
+  await userEvent.click(screen.getByRole('button', { name: 'Next turn' }))
+  fireEvent.scroll(pane)
+  expect(
+    screen.getByRole('combobox', { name: 'Jump to turn' })
+  ).toHaveTextContent('2/3')
+})
+
+it('shows the selected branch and its continuation without merging sibling replies', async () => {
+  const turns = ['root', 'left', 'right', 'left-next', 'right-next'].map(
+    (id, i) =>
+      transcript({
+        id,
+        scope: 1,
+        model: 'demo',
+        time: i + 1,
+        failed: false,
+        complete: true,
+        input_complete: true,
+        input: JSON.stringify({ input: id }),
+        output: JSON.stringify({
+          choices: [{ message: { content: `Reply ${id}` } }],
+        }),
+      })
+  )
+  const pick = vi.fn()
+  render(
+    <HistoryReader
+      turns={turns}
+      active='left'
+      parents={
+        new Map([
+          ['left', 'root'],
+          ['right', 'root'],
+          ['left-next', 'left'],
+          ['right-next', 'right'],
+        ])
+      }
+      query=''
+      onDetails={() => {}}
+      onPick={pick}
+    />
+  )
+  expect(screen.getByText('Reply left-next')).toBeVisible()
+  expect(screen.queryByText('Reply right')).not.toBeInTheDocument()
+  expect(screen.queryByText('Reply right-next')).not.toBeInTheDocument()
+  const alternate = screen
+    .getByText(/Alternative continuations/)
+    .querySelector('button')
+  if (!alternate) throw new Error('missing branch switch')
+  await userEvent.click(alternate)
+  expect(pick).toHaveBeenCalledWith('right')
+})
+it('identifies speakers for assistive technology and shows role and model labels', () => {
   const turn = transcript({
     id: 'read',
     scope: 1,
@@ -116,6 +272,7 @@ it('identifies speakers for assistive technology without printing names above th
     screen.getByRole('group', { name: 'Client response' })
   ).toHaveTextContent('The west gallery.')
   expect(screen.queryByText('You', { exact: true })).not.toBeInTheDocument()
+  expect(screen.getByText('demo')).toBeVisible()
   expect(
     screen.queryByText('Client response', { exact: true })
   ).not.toBeInTheDocument()

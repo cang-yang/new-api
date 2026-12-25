@@ -26,6 +26,8 @@ import { useMemo } from 'react'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
+  /** Render untrusted text without embedded HTML or remote resources. */
+  textOnly?: boolean
   /** Resolve relative document links against their source, never the dashboard URL. */
   baseUrl?: string
   breaks?: boolean
@@ -720,6 +722,15 @@ const markdownParser = new Marked({
 
 markdownParser.use(...markdownExtensions)
 
+const textParser = new Marked({
+  ...markdownOptions,
+  renderer: {
+    html: (token) => escapeHtml(token.raw),
+    image: (token) => escapeHtml(token.text),
+    link: (token) => escapeHtml(token.raw),
+  },
+})
+
 function addExternalLinkAttributes(html: string, baseUrl?: string): string {
   if (typeof window === 'undefined') {
     return html
@@ -763,10 +774,49 @@ function renderMarkdown(
 }
 
 export function Markdown(props: MarkdownProps) {
-  const html = useMemo(
-    () => renderMarkdown(props.children, props.breaks, props.baseUrl),
-    [props.breaks, props.children, props.baseUrl]
-  )
+  const html = useMemo(() => {
+    if (!props.textOnly)
+      return renderMarkdown(props.children, props.breaks, props.baseUrl)
+    try {
+      return DOMPurify.sanitize(
+        textParser.parse(props.children, {
+          async: false,
+          breaks: props.breaks,
+        }),
+        {
+          ALLOWED_TAGS: [
+            'p',
+            'em',
+            'strong',
+            'code',
+            'pre',
+            'br',
+            'blockquote',
+            'ul',
+            'ol',
+            'li',
+            'del',
+            'h1',
+            'h2',
+            'h3',
+            'h4',
+            'h5',
+            'h6',
+            'hr',
+            'table',
+            'thead',
+            'tbody',
+            'tr',
+            'th',
+            'td',
+          ],
+          ALLOWED_ATTR: [],
+        }
+      )
+    } catch {
+      return escapeHtml(props.children)
+    }
+  }, [props.breaks, props.children, props.baseUrl, props.textOnly])
 
   return (
     <div
