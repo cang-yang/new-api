@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
@@ -188,8 +189,15 @@ func TestHistoryCatalogDatabases(t *testing.T) {
 				}
 			}
 			require.NoError(t, db.Create(&model.AuditTrace{RequestId: "foreign", Source: "relay", UserId: 2, TokenId: 1, CreatedAt: now * 1000, Status: "failed"}).Error)
+			require.NoError(t, db.Model(&model.AuditTrace{}).Where("request_id = ?", "r034").UpdateColumns(map[string]any{"history_index_version": 2, "history_index": "{}", "history_parent_override": "r000", "history_input_id": gorm.Expr("original_request_blob_id")}).Error)
 			_, e = indexHistoryBatch(context.Background(), 50)
 			require.NoError(t, e)
+			var rebuilt model.AuditTrace
+			require.NoError(t, db.Where("request_id = ?", "r034").First(&rebuilt).Error)
+			require.Equal(t, historyEvidenceVersion, rebuilt.HistoryIndexVersion)
+			require.NotNil(t, rebuilt.HistoryParentOverride)
+			require.Equal(t, "r000", *rebuilt.HistoryParentOverride)
+			require.NotEqual(t, "{}", *rebuilt.HistoryIndex)
 			n, e := indexHistoryBatch(context.Background(), 50)
 			require.NoError(t, e)
 			require.Zero(t, n)
@@ -254,5 +262,133 @@ func TestHistoryCatalogDatabases(t *testing.T) {
 			r.ServeHTTP(w, httptest.NewRequest("GET", "/detail/foreign", nil))
 			require.Equal(t, 404, w.Code)
 		})
+	}
+}
+
+func TestHistoryToolAndImageBoundaries(t *testing.T) {
+	test := func(name, in, out, next string, want bool) {
+		t.Run(name, func(t *testing.T) {
+			node := func(id, input, reply string) historyNode {
+				b, _ := common.Marshal(historyEvidence(historyRecord{Input: input, Output: reply, Complete: true, InputComplete: true}))
+				return historyNode{ID: id, Scope: 1, Proof: string(b)}
+			}
+			g := historyComponents([]historyNode{node("a", in, out), node("b", next, "")})
+			require.Equal(t, want, len(g) > 0)
+		})
+	}
+	const call = `{"type":"function_call","call_id":"1","name":"date","arguments":"{}"}`
+	const q = `{"input":[{"role":"user","content":"what time is the flight?"}]}`
+	const same = `{"role":"assistant","content":"today?"},{"role":"user","content":"yes"}`
+	test("short reply following conflicting questions", `{"input":[{"role":"user","content":"which flight?"},`+same+`]}`, `{"output":[`+call+`]}`, `{"input":[{"role":"user","content":"which train?"},`+same+`,`+call+`,{"type":"function_call_output","call_id":"1","output":"time"}]}`, false)
+	test("conflicting question", q, `{"output":[`+call+`]}`, `{"input":[{"role":"user","content":"what time is midnight?"},`+call+`,{"type":"function_call_output","call_id":"1","output":"time"}]}`, false)
+	test("image reply", q, `{"id":"r","status":"completed","output":[{"type":"image_generation_call","result":"bytes","status":"completed"}]}`, `{"previous_response_id":"r","input":"next"}`, true)
+	const user = `{"role":"user","parts":[{"inline_data":{"mime_type":"image/png","data":"image"}}]}`
+	const fn = `{"role":"model","parts":[{"functionCall":{"name":"read","args":{}}}]}`
+	const img = `{"contents":[` + user + `]}`
+	const reply = `{"candidates":[{"content":` + fn + `,"finishReason":"STOP"}]}`
+	const next = `{"contents":[` + user + `,` + fn + `,{"role":"user","parts":[{"functionResponse":{"name":"read","response":{}}}]}]}`
+	test("optional id", img, reply, next, true)
+	test("other image", img, reply, strings.Replace(next, `"image"`, `"other"`, 1), false)
+	test("fragment", img, strings.Replace(reply, `"args"`, `"willContinue":true,"args"`, 1), next, false)
+	const use = `{"type":"tool_use","id":"id","name":"read","input":{}}`
+	test("tool plus follow up", q, `{"content":[`+use+`],"stop_reason":"tool_use"}`, `{"messages":[{"role":"assistant","content":[`+use+`]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"id","content":"ok"},{"type":"text","text":"next"}]}]}`, true)
+}
+
+func TestHistoryMediaPreview(t *testing.T) {
+	image := strings.Repeat("AQID", 80)
+	r := historyRecord{Input: `{"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + image + `"}}]}]}`, Output: `{"output":[{"type":"image_generation_call","result":"` + image + `"}]}`}
+	compactHistoryRecord(&r, "")
+	require.NotContains(t, r.Input, image)
+	require.NotContains(t, r.Output, image)
+	require.True(t, r.AnswerExcerpt && r.PromptExcerpt)
+}
+
+func TestHistoryProtocolReplay(t *testing.T) {
+	const answer = "Review the signed\ninventory first."
+	const responses = `{"status":"completed","output":[{"type":"reasoning","summary":[]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Review the signed\ninventory first.","annotations":[]}]},{"type":"function_call","call_id":"a","name":"read","arguments":"{\"z\": 9007199254740993, \"a\":2}"}]}`
+	const chat = `{"choices":[{"message":{"reasoning_content":"private","content":"\nReview the signed\r\ninventory first.\n","tool_calls":[{"type":"function","id":"a","function":{"name":"read","arguments":"{\"a\":2,\"z\":9007199254740993}"}}]},"finish_reason":"tool_calls"}]}`
+	const claude = `{"type":"message","role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Review the signed\ninventory first."},{"type":"tool_use","id":"a","name":"read","input":{"z":9007199254740993,"a":2}}],"stop_reason":"tool_use"}`
+	const gemini = `{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"private"},{"text":"Review the signed\ninventory first."},{"functionCall":{"id":"a","name":"read","args":{"a":2,"z":9007199254740993}},"thoughtSignature":"signature"}]},"finishReason":"STOP"}]}`
+	for _, tc := range []struct {
+		name, input, output, stream string
+	}{
+		{"responses", `{"input":[{"role":"user","content":[{"type":"input_text","text":"Find it."}]}]}`, responses, `data: {"type":"response.created","response":{"status":"in_progress"}}
+data: {"type":"response.completed","response":` + responses + `}`},
+		{"chat", `{"messages":[{"role":"developer","content":"header"},{"role":"user","content":"Find it."}]}`, chat, `data: {"choices":[{"delta":{"content":"Review the signed\r"}}]}
+data: {"choices":[{"delta":{"content":"\ninventory first.","tool_calls":[{"index":0,"type":"function","id":"a","function":{"name":"read","arguments":"{\"z\":9007199254740993,"}}]}}]}
+data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"a\":2}"}}]},"finish_reason":"tool_calls"}]}
+data: [DONE]`},
+		{"claude", `{"messages":[{"role":"user","content":[{"type":"text","text":"Find "},{"type":"text","text":"it."}]}]}`, claude, `data: {"type":"message_start","message":{"role":"assistant"}}
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Review "}}
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the signed\ninventory first."}}
+data: {"type":"content_block_stop","index":0}
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"a","name":"read","input":{}}}
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"z\":9007199254740993,\"a\":2}"}}
+data: {"type":"content_block_stop","index":1}
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}
+data: {"type":"message_stop"}`},
+		{"gemini", `{"contents":[{"role":"user","parts":[{"text":"Find it."}]}]}`, gemini, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Review the signed\n"}]}}]}
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"inventory first."},{"functionCall":{"id":"a","name":"read","args":{"z":9007199254740993,"a":2}}}]},"finishReason":"STOP"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var in, out map[string]any
+			require.NoError(t, common.UnmarshalPreservingNumbers([]byte(tc.input), &in))
+			require.NoError(t, common.UnmarshalPreservingNumbers([]byte(tc.output), &out))
+			r := historyRecord{InputComplete: true, Complete: true, Input: tc.input, Output: tc.output}
+			want := historyEvents{
+				Messages: []historyEvent{{Role: "user", Text: "Find it."}},
+				Reply:    []historyEvent{{Role: "assistant", Text: answer}, {Role: "call", ID: "a", Name: "read", Args: `{"a":2,"z":9007199254740993}`}},
+				Complete: true,
+			}
+			assert.Equal(t, want, historyProtocol(r, in, out))
+			r.Output = tc.stream
+			assert.Equal(t, want, historyProtocol(r, in, nil))
+			r.Output = tc.stream[:strings.LastIndex(tc.stream, "\n")]
+			assert.Empty(t, historyProtocol(r, in, nil).Reply)
+			r.Output = tc.stream + "\ndata: {\"error\":{\"message\":\"failed\"}}"
+			assert.Empty(t, historyProtocol(r, in, nil).Reply)
+			r.Failed = true
+			assert.Empty(t, historyProtocol(r, in, out).Reply)
+		})
+	}
+}
+
+func TestHistoryProtocolRetainsDistinctEvidence(t *testing.T) {
+	const input = `{"input":[
+		{"role":"user","content":[{"type":"input_text","text":"Compare"},{"type":"input_image","image_url":"image-a"}]},
+		{"role":"user","content":[{"type":"input_text","text":"Compare"},{"type":"input_image","image_url":"image-b"}]},
+		{"role":"assistant","content":[{"type":"unknown","text":"Compare"}]},
+		{"type":"custom_tool_call","call_id":"unique","name":"apply","input":"{ \"b\": 2, \"a\": 1 }"},
+		{"type":"custom_tool_call_output","call_id":"unique","output":"done"},
+		{"type":"function_call","call_id":"unique","name":"apply","arguments":"{}"}
+	]}`
+	var in map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(input, &in))
+	m := historyProtocol(historyRecord{InputComplete: true}, in, nil).Messages
+	require.Len(t, m, 6)
+	assert.NotEmpty(t, m[0].Media)
+	assert.NotEqual(t, m[0].Media, m[1].Media)
+	assert.Equal(t, "barrier", m[2].Role)
+	assert.Equal(t, historyEvent{Role: "call", ID: "unique", Name: "apply", Args: `{ "b": 2, "a": 1 }`}, m[3])
+	assert.Equal(t, historyEvent{Role: "result", ID: "unique", Text: "done"}, m[4])
+	assert.Equal(t, "barrier", m[5].Role)
+}
+
+func TestHistoryProtocolRejectsPartialReplies(t *testing.T) {
+	for _, output := range []string{
+		`{"status":"incomplete","output":[{"type":"message","role":"assistant","content":"partial"}]}`,
+		`{"choices":[{"finish_reason":"length","message":{"content":"partial"}}]}`,
+		`{"candidates":[{"finishReason":"MAX_TOKENS","content":{"role":"model","parts":[{"text":"partial"}]}}]}`,
+		`{"stop_reason":"max_tokens","content":[{"type":"text","text":"partial"}]}`,
+		`data: {"choices":[{"delta":{"tool_calls":[{"type":"function","index":0,"id":"a","function":{"name":"read","arguments":"{\"offset\":"}}]},"finish_reason":"tool_calls"}]}
+data: [DONE]`,
+	} {
+		var out map[string]any
+		if !strings.HasPrefix(output, "data:") {
+			require.NoError(t, common.UnmarshalJsonStr(output, &out))
+		}
+		events := historyProtocol(historyRecord{InputComplete: true, Complete: true, Output: output}, map[string]any{"input": "Find it."}, out)
+		assert.False(t, events.Complete, output)
+		assert.Empty(t, events.Reply, output)
 	}
 }

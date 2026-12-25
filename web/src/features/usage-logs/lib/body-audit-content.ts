@@ -361,9 +361,12 @@ class AuditContentAccumulator {
     } else if ((!type || type === 'message') && Array.isArray(item.content)) {
       item.content.forEach((part, i) => this.responseContent(part, n, i))
     } else if (type === 'image_generation_call' && text(item.result)) {
-      const format = ['jpeg', 'webp'].includes(text(item.output_format))
-        ? text(item.output_format)
-        : 'png'
+      let format = text(item.output_format) || 'png'
+      if (!item.output_format) {
+        if (text(item.result).startsWith('UklGR')) format = 'webp'
+        else if (text(item.result).startsWith('/9j/')) format = 'jpeg'
+      }
+      if (!['jpeg', 'webp', 'png'].includes(format)) format = 'png'
       this.responsePart(
         n,
         0,

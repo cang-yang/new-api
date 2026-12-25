@@ -25,12 +25,16 @@ type threadEvidence struct {
 	Client, Session, Previous, Response, Before, After string
 	InTail, OutTail                                    []string `json:",omitempty"`
 	ToolIn, ToolOut                                    string   `json:",omitempty"`
+	IDsIn, IDsOut                                      string   `json:",omitempty"`
+	ContextIn, ContextOut                              []string `json:",omitempty"`
+	Result                                             bool     `json:",omitempty"`
 }
 
 func historyEvidence(r historyRecord) threadEvidence {
-	wireOutput := r.Output
 	var in map[string]any
-	_ = common.UnmarshalJsonStr(r.Input, &in)
+	if !r.InputComplete || common.UnmarshalPreservingNumbers([]byte(r.Input), &in) != nil {
+		return threadEvidence{}
+	}
 	identifier := func(v any) string {
 		s, _ := v.(string)
 		if s == "" || len(s) > 512 {
@@ -49,62 +53,21 @@ func historyEvidence(r historyRecord) threadEvidence {
 		}
 	}
 	var out map[string]any
-	_ = common.UnmarshalJsonStr(r.Output, &out)
-	e.Response = identifier(out["id"])
-	if e.Response == "" {
-		e.Response = identifier(out["responseId"])
+	if common.UnmarshalPreservingNumbers([]byte(r.Output), &out) != nil {
+		out = nil
 	}
-	if e.Response == "" && r.Complete && strings.Contains(r.Output, "data:") {
-		for line := range strings.SplitSeq(r.Output, "\n") {
-			d, ok := strings.CutPrefix(line, "data:")
-			if !ok {
-				continue
-			}
-			var f struct {
-				ID         string `json:"id"`
-				ResponseID string `json:"responseId"`
-				Response   struct{ ID string }
-				Message    struct{ ID string }
-			}
-			if common.UnmarshalJsonStr(strings.TrimSpace(d), &f) != nil {
-				continue
-			}
-			for _, id := range []string{f.ID, f.ResponseID, f.Response.ID, f.Message.ID} {
-				if id != "" {
-					e.Response = identifier(id)
-					break
-				}
-			}
-			if e.Response != "" {
-				break
-			}
-		}
+	events := historyProtocol(r, in, out)
+	if !r.Complete || r.Failed {
+		events.Complete = false
 	}
-	// Native replies can exceed the transport preview limit. Read protocol IDs
-	// before compacting; don't hash the display excerpt as evidence.
-	r.indexing = true
-	compactHistoryRecord(&r, "")
-	if e.Response == "" {
-		var compact map[string]any
-		_ = common.UnmarshalJsonStr(r.Output, &compact)
-		e.Response = identifier(compact["id"])
+	e.addEvents(events)
+	if events.Complete {
+		e.Response = identifier(events.ResponseID)
 	}
+	// Preserve the strict transcript path for short, plain chat exchanges.
 	list, _ := in["messages"].([]any)
-	if !r.InputComplete || len(list) == 0 || len(list) > 1024 {
+	if len(list) == 0 || len(list) > 1024 {
 		return e
-	}
-	e.InTail, e.OutTail = historyExchangeTails(list, r)
-	e.ToolIn = historyToolContinuation(list)
-	if r.Complete && !r.Failed {
-		if choices, ok := out["choices"].([]any); ok && len(choices) == 1 {
-			ch, _ := choices[0].(map[string]any)
-			if ch["finish_reason"] == "tool_calls" {
-				m, _ := ch["message"].(map[string]any)
-				e.ToolOut, _ = historyToolSignature(m)
-			}
-		} else if out == nil && strings.Contains(wireOutput, `"tool_calls"`) {
-			e.ToolOut = historyStreamToolSignature(wireOutput)
-		}
 	}
 	var chain, lastRole, lastText string
 	for i, v := range list {
@@ -123,13 +86,10 @@ func historyEvidence(r historyRecord) threadEvidence {
 		chain = historyTextSignature(chain + role + ":" + historyTextSignature(text))
 		lastRole, lastText = role, text
 	}
-	if lastRole == "user" && r.Complete && !r.Failed && r.AnswerSignature != "" {
-		var preview struct {
-			Choices []struct{ Message struct{ Content string } }
-		}
-		_ = common.UnmarshalJsonStr(r.Output, &preview)
-		if len(preview.Choices) == 1 && strings.TrimSpace(preview.Choices[0].Message.Content) != "" && utf8.RuneCountInString(lastText+preview.Choices[0].Message.Content) >= 24 {
-			e.After = historyTextSignature(chain + r.AnswerSignature)
+	if lastRole == "user" && events.Complete && len(events.Reply) == 1 {
+		reply := events.Reply[0]
+		if reply.Role == "assistant" && reply.Media == "" && strings.TrimSpace(reply.Text) != "" && utf8.RuneCountInString(lastText+reply.Text) >= 24 {
+			e.After = historyTextSignature(chain + "assistant:" + historyTextSignature(reply.Text))
 		}
 	}
 	return e
@@ -203,14 +163,16 @@ func indexHistoryBatch(ctx context.Context, size int) (int, error) {
 }
 
 type historyNode struct {
-	ID       string   `json:"id" gorm:"column:request_id"`
-	Time     int64    `json:"time" gorm:"column:created_at"`
-	Scope    int      `json:"scope" gorm:"column:token_id"`
-	Model    string   `json:"model" gorm:"column:request_model"`
-	Proof    string   `json:"-" gorm:"column:history_index"`
-	Override *string  `json:"-" gorm:"column:history_parent_override"`
-	Parent   string   `json:"parent,omitempty" gorm:"-"`
-	Possible []string `json:"-" gorm:"-"`
+	ID        string   `json:"id" gorm:"column:request_id"`
+	Time      int64    `json:"time" gorm:"column:created_at"`
+	Scope     int      `json:"scope" gorm:"column:token_id"`
+	Model     string   `json:"model" gorm:"column:request_model"`
+	Proof     string   `json:"-" gorm:"column:history_index"`
+	Override  *string  `json:"-" gorm:"column:history_parent_override"`
+	Parent    string   `json:"parent,omitempty" gorm:"-"`
+	Possible  []string `json:"-" gorm:"-"`
+	Continued bool     `gorm:"-"`
+	LinkedBy  string   `gorm:"-"`
 }
 type historyIdentity struct {
 	scope         int
@@ -244,6 +206,7 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 	endings := make(map[historyIdentity][]int)
 	recent := make(map[historyIdentity][]int)
 	tools := make(map[historyIdentity][]int)
+	callIDs := make(map[historyIdentity][]int)
 	byID := make(map[string]int)
 	roots := make([]int, len(nodes))
 	labels := make([]string, len(nodes))
@@ -263,9 +226,12 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 		if n.Scope <= 0 {
 			continue
 		}
+		if e.Session != "" {
+			labels[i] = e.Session
+		}
 		if e.Session != "" && n.Override == nil {
 			k := historyIdentity{n.Scope, e.Client, e.Session}
-			labels[i] = e.Session
+			nodes[i].LinkedBy = "session"
 			if j, ok := keys[k]; ok {
 				roots[i] = j
 			} else {
@@ -287,6 +253,10 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 		if useContinuity && e.ToolOut != "" {
 			k := historyIdentity{n.Scope, e.Client, e.ToolOut}
 			tools[k] = append(tools[k], i)
+			if e.IDsOut != "" {
+				k.value = e.IDsOut
+				callIDs[k] = append(callIDs[k], i)
+			}
 		}
 	}
 	for i, n := range nodes {
@@ -295,19 +265,27 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 		}
 		e := ev[i]
 		var c []int
+		reason := "history"
 		switch {
 		case n.Override != nil:
+			reason = "manual"
 			if j, ok := byID[*n.Override]; ok {
 				c = []int{j}
 			}
 		case e.Previous != "":
+			reason = "response"
 			c = responses[historyIdentity{n.Scope, e.Client, e.Previous}]
 		case useContinuity && e.ToolIn != "":
+			reason = "tool"
 			c = tools[historyIdentity{n.Scope, e.Client, e.ToolIn}]
+		case useContinuity && e.IDsIn != "":
+			reason = "tool"
+			c = callIDs[historyIdentity{n.Scope, e.Client, e.IDsIn}]
 		case e.Before != "":
 			c = endings[historyIdentity{n.Scope, e.Client, e.Before}]
 		}
-		if len(c) == 0 && useContinuity && n.Override == nil && e.Previous == "" && e.ToolIn == "" && len(e.InTail) >= 2 {
+		if len(c) == 0 && useContinuity && n.Override == nil && e.Previous == "" && !e.Result && len(e.InTail) >= 2 {
+			reason = "exchange"
 			bucket := recent[historyIdentity{n.Scope, e.Client, e.InTail[0] + e.InTail[1]}]
 			// A widespread template is not evidence; bound work per node.
 			if len(bucket) <= 32 {
@@ -336,6 +314,12 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 			continue
 		}
 		p := c[0]
+		if reason == "tool" {
+			commonLen := min(len(e.ContextIn), len(ev[p].ContextOut))
+			if !slices.Equal(e.ContextIn[:commonLen], ev[p].ContextOut[:commonLen]) {
+				continue
+			}
+		}
 		a, b := root(p), root(i)
 		if labels[a] != "" && labels[b] != "" && labels[a] != labels[b] {
 			continue
@@ -347,6 +331,8 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 			}
 		}
 		nodes[i].Parent = nodes[p].ID
+		nodes[i].LinkedBy = reason
+		nodes[i].Continued = e.Result && (reason == "tool" || reason == "response")
 	}
 	components := map[int][]historyNode{}
 	for i, n := range nodes {
@@ -446,6 +432,8 @@ func addHistoryThread(rows []historyRecord, positions map[string]int, group []hi
 		}
 		rows[i].Thread = group[0].ID
 		rows[i].Parent = n.Parent
+		rows[i].LinkedBy = n.LinkedBy
+		rows[i].Continued = n.Continued
 		rows[i].Possible = n.Possible
 		rows[i].Corrected = n.Override != nil
 	}
@@ -630,7 +618,7 @@ func SetOwnHistoryParent(c *gin.Context) {
 		var a, b threadEvidence
 		_ = common.UnmarshalJsonStr(*p.HistoryIndex, &a)
 		_ = common.UnmarshalJsonStr(*t.HistoryIndex, &b)
-		if a.Client != b.Client {
+		if a.Client != b.Client || a.Session != "" && b.Session != "" && a.Session != b.Session {
 			c.Status(400)
 			return
 		}

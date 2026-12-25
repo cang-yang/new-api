@@ -24,9 +24,8 @@ import (
 // Even an administrator uses their own identity here. Re-use log retention
 // and do not create another permanent store of message bodies.
 type historyRecord struct {
-	// Indexer only: retain complete decoded content until evidence is derived.
-	indexing        bool
-	deliveredText   string
+	Continued       bool     `json:"continued,omitempty"`
+	LinkedBy        string   `json:"linked_by,omitempty"`
 	ID              string   `json:"id"`
 	Time            int64    `json:"time"`
 	Model           string   `json:"model"`
@@ -112,7 +111,7 @@ func compactHistoryRecord(r *historyRecord, q string) {
 			lastPrompt := -1
 			for i, item := range list {
 				m, _ := item.(map[string]any)
-				if m["role"] == "user" || m["role"] == "tool" || m["type"] == "function_call_output" {
+				if m["role"] == "user" || m["role"] == "tool" || m["type"] == "function_call_output" || m["type"] == "custom_tool_call_output" {
 					lastPrompt = i
 				}
 			}
@@ -120,6 +119,9 @@ func compactHistoryRecord(r *historyRecord, q string) {
 				m, _ := item.(map[string]any)
 				text, ok := m["content"].(string)
 				role, _ := m["role"].(string)
+				if m["images"] != nil && i == lastPrompt {
+					r.PromptExcerpt = true
+				}
 				if !ok || (role != "system" && role != "developer" && role != "assistant" && role != "user") || m["tool_calls"] != nil || m["function_call"] != nil {
 					plain = false
 				}
@@ -170,7 +172,7 @@ func compactHistoryRecord(r *historyRecord, q string) {
 					}
 				}
 				encoded, _ := common.Marshal(item)
-				if len(encoded) <= 512 {
+				if len(encoded) <= 512 && !strings.Contains(string(encoded), "base64") && !strings.Contains(string(encoded), `"inlineData"`) && !strings.Contains(string(encoded), `"inline_data"`) {
 					preview = append(preview, item)
 				} else {
 					preview = append(preview, map[string]any{"role": role, "content": "[…]"})
@@ -182,6 +184,12 @@ func compactHistoryRecord(r *historyRecord, q string) {
 			input[key] = preview
 		}
 		compact := map[string]any{}
+		if s, ok := input["prompt"].(string); ok {
+			compact["prompt"] = historyReadingText(s, q, &r.PromptExcerpt)
+		}
+		if input["image"] != nil || input["images"] != nil || input["mask"] != nil {
+			r.PromptExcerpt = true
+		}
 		for _, key := range []string{"messages", "contents", "input"} {
 			if v, ok := input[key]; ok {
 				compact[key] = v
@@ -213,10 +221,7 @@ func compactHistoryRecord(r *historyRecord, q string) {
 		if len(choices) == 1 {
 			c, _ := choices[0].(map[string]any)
 			m, _ := c["message"].(map[string]any)
-			if s, ok := m["content"].(string); ok && m["tool_calls"] == nil && m["function_call"] == nil && c["finish_reason"] == "stop" {
-				if r.indexing {
-					r.deliveredText = s
-				}
+			if s, ok := m["content"].(string); ok && m["images"] == nil && m["tool_calls"] == nil && m["function_call"] == nil && c["finish_reason"] == "stop" {
 				r.AnswerSignature = "assistant:" + historyTextSignature(strings.ReplaceAll(s, "\r\n", "\n"))
 				body, _ := common.Marshal(map[string]any{"id": output["id"], "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 				r.Output = string(body)
@@ -254,7 +259,8 @@ func compactHistoryRecord(r *historyRecord, q string) {
 				id = f.ID
 			}
 			for _, c := range f.Choices {
-				if c.Index != 0 || c.Delta["tool_calls"] != nil || c.Delta["function_call"] != nil || c.Delta["refusal"] != nil {
+				_, multipart := c.Delta["content"].([]any)
+				if c.Index != 0 || multipart || c.Delta["images"] != nil || c.Delta["tool_calls"] != nil || c.Delta["function_call"] != nil || c.Delta["refusal"] != nil {
 					plain = false
 					break
 				}
@@ -268,15 +274,12 @@ func compactHistoryRecord(r *historyRecord, q string) {
 		}
 		if plain && done && stop && text.Len() > 0 {
 			s := text.String()
-			if r.indexing {
-				r.deliveredText = s
-			}
 			r.AnswerSignature = "assistant:" + historyTextSignature(strings.ReplaceAll(s, "\r\n", "\n"))
 			b, _ := common.Marshal(map[string]any{"id": id, "choices": []any{map[string]any{"finish_reason": "stop", "message": map[string]any{"role": "assistant", "content": historyReadingText(s, q, &r.AnswerExcerpt)}}}})
 			r.Output = string(b)
 		}
 	}
-	if len(r.Output) > 32768 {
+	if len(r.Output) > 32768 || strings.Contains(r.Output, "base64,") || strings.Contains(r.Output, `"b64_json"`) || strings.Contains(r.Output, `"image_generation_call"`) || strings.Contains(r.Output, `"inlineData"`) || strings.Contains(r.Output, `"inline_data"`) || strings.Contains(r.Output, `"base64"`) {
 		r.Output = ""
 		r.AnswerExcerpt = true // transport preview limit, not a failed capture
 		// Keep searchable *visible* native text even when a large structured

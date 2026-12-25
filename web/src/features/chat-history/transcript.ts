@@ -1,3 +1,16 @@
+import { readAuditStream } from '@/features/usage-logs/lib/body-audit-content'
+
+import {
+  content,
+  imagePart,
+  list,
+  obj,
+  project,
+  str,
+  type MessagePart,
+  type Obj,
+} from './media-content'
+
 export type RecordMeta = {
   id: string
   time: number
@@ -13,6 +26,8 @@ export type RecordMeta = {
   possible?: string[]
   context_only?: boolean
   corrected?: boolean
+  continued?: boolean
+  linked_by?: string
 }
 export type Capture = RecordMeta & {
   input?: string
@@ -26,10 +41,16 @@ export type Capture = RecordMeta & {
   prompt_excerpt?: boolean
   history_count?: number
 }
-export type Message = { role: string; text: string; key?: string }
+export type Message = {
+  role: string
+  text: string
+  key?: string
+  parts?: MessagePart[]
+}
 export type Turn = RecordMeta & {
   messages: Message[]
   answer: string
+  answerParts?: MessagePart[]
   complete: boolean
   inputComplete: boolean
   responseId: string
@@ -45,11 +66,6 @@ export type Turn = RecordMeta & {
   promptExcerpt?: boolean
   historyCount?: number
 }
-type Obj = Record<string, unknown>
-const obj = (v: unknown): Obj =>
-  v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {}
-const str = (v: unknown) => (typeof v === 'string' ? v : '')
-const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 function json(v: string): Obj {
   try {
     return obj(JSON.parse(v))
@@ -57,75 +73,78 @@ function json(v: string): Obj {
     return {}
   }
 }
-function content(v: unknown): string {
-  if (typeof v === 'string') return v
-  return list(v)
-    .map((item) => {
-      const p = obj(item)
-      if (
-        p.thought === true ||
-        p.type === 'thinking' ||
-        p.type === 'redacted_thinking'
-      ) {
-        return ''
-      }
-      if (p.functionCall || p.functionResponse) {
-        return JSON.stringify(p.functionCall ?? p.functionResponse)
-      }
-      if (typeof p.text === 'string') return p.text
-      if (p.type === 'tool_result') return content(p.content)
-      if (p.type === 'tool_use') {
-        return JSON.stringify({ name: p.name, input: p.input })
-      }
-      // Do not render remote resources or inline large binary attachments.
-      return `[${str(p.type) || 'attachment'}]`
-    })
-    .filter(Boolean)
-    .join('\n')
+function messageParts(item: unknown): MessagePart[] {
+  const m = obj(item)
+  if (m.type === 'image_generation_call' || m.type === 'output_image') {
+    return [imagePart(m)]
+  }
+  const parts = content(m.content ?? m.parts)
+  if (!parts.length && m.refusal) parts.push(str(m.refusal))
+  for (const img of list(m.images)) parts.push(imagePart(img))
+  if (m.tool_calls) parts.push(JSON.stringify(m.tool_calls))
+  if (m.function_call) parts.push(JSON.stringify(m.function_call))
+  if (m.type === 'function_call' || m.type === 'custom_tool_call') {
+    parts.push(
+      JSON.stringify({ name: m.name, arguments: m.arguments ?? m.input })
+    )
+  }
+  if (
+    m.type === 'function_call_output' ||
+    m.type === 'custom_tool_call_output'
+  ) {
+    parts.push(...content(m.output))
+  }
+  return parts
 }
 function readMessage(item: unknown): Message {
   const m = obj(item)
   const role = str(m.role) || str(m.type)
-  const parts = [content(m.content ?? m.parts)]
-  if (m.tool_calls) parts.push(JSON.stringify(m.tool_calls))
-  if (m.function_call) parts.push(JSON.stringify(m.function_call))
-  if (m.type === 'function_call') {
-    parts.push(JSON.stringify({ name: m.name, arguments: m.arguments }))
-  }
-  if (m.type === 'function_call_output') parts.push(str(m.output))
   return {
     role: role === 'model' ? 'assistant' : role,
-    text: parts.filter(Boolean).join('\n'),
+    ...project(messageParts(m)),
   }
 }
-function outputMessage(frame: Obj): string {
-  if (frame.error) return str(obj(frame.error).message) || str(frame.error)
+function outputMessage(frame: Obj): MessagePart[] {
+  if (frame.error) return [str(obj(frame.error).message) || str(frame.error)]
   const first = obj(list(frame.choices)[0])
-  if (first.message) {
-    return readMessage(first.message).text || str(obj(first.message).refusal)
-  }
+  if (first.message) return messageParts(first.message)
   if (frame.output) {
     return list(frame.output)
       .filter((v) => obj(v).type !== 'reasoning')
-      .map(readMessage)
-      .map((m) => m.text)
-      .filter(Boolean)
-      .join('\n')
+      .flatMap(messageParts)
   }
   if (frame.candidates) {
-    return readMessage(obj(list(frame.candidates)[0]).content).text
+    return messageParts(obj(list(frame.candidates)[0]).content)
   }
-  return content(frame.content)
+  if (Array.isArray(frame.data)) {
+    return frame.data
+      .filter((item) => 'b64_json' in obj(item) || 'url' in obj(item))
+      .map((item) => imagePart(item, str(frame.output_format)))
+  }
+  return content(frame.content ?? frame.output_text)
 }
 function streamAnswer(raw: string) {
-  let text = '',
-    id = '',
+  let id = '',
     done = false
+  let parts: MessagePart[] = []
+  let responses = false
+  const errors: string[] = []
+  function append(delta: MessagePart[]) {
+    for (const part of delta) {
+      const last = parts.at(-1)
+      if (typeof part === 'string' && typeof last === 'string') {
+        parts[parts.length - 1] = last + part
+      } else if (part) parts.push(part)
+    }
+  }
   let plain = true,
     stopped = false,
     interrupted = false
   const tools = new Map<number, { name: string; arguments: string }>()
+  let eventName = ''
   for (const line of raw.split(/\r?\n/)) {
+    if (line.startsWith('event:')) eventName = line.slice(6).trim()
+    if (!line) eventName = ''
     if (!line.startsWith('data:')) continue
     const data = line.slice(5).trim()
     if (data === '[DONE]') {
@@ -133,10 +152,11 @@ function streamAnswer(raw: string) {
       continue
     }
     const f = json(data)
+    f.type ??= eventName
     if (f.candidates) {
       plain = false
       const candidate = obj(list(f.candidates)[0])
-      text += readMessage(candidate.content).text
+      append(messageParts(candidate.content))
       id ||= str(f.responseId)
       if (candidate.finishReason) done = true
     }
@@ -147,9 +167,23 @@ function streamAnswer(raw: string) {
     if (choice) {
       if (list(f.choices).length > 1) plain = false
       const d = obj(choice.delta)
-      if (d.tool_calls || d.function_call || d.refusal) plain = false
+      if (
+        d.tool_calls ||
+        d.function_call ||
+        d.refusal ||
+        d.images ||
+        Array.isArray(d.content)
+      ) {
+        plain = false
+      }
       if (choice.finish_reason === 'stop') stopped = true
-      text += str(d.content) || str(d.refusal)
+      append(
+        messageParts({
+          content: d.content,
+          refusal: d.refusal,
+          images: d.images,
+        })
+      )
       for (const item of list(d.tool_calls)) {
         const call = obj(item),
           fn = obj(call.function),
@@ -160,35 +194,66 @@ function streamAnswer(raw: string) {
         tools.set(index, tool)
       }
     }
-    if (f.type === 'response.output_text.delta') {
-      text += str(f.delta)
-    }
-    if (f.type === 'response.completed') {
-      done = true
-      text = outputMessage(obj(f.response)) || text
-    }
-    if (f.type === 'content_block_delta') {
-      text += str(obj(f.delta).text) || str(obj(f.delta).partial_json)
+    if (str(f.type).startsWith('response.')) {
+      responses = true
+      plain = false
+      if (f.type === 'response.completed' || f.type === 'response.done') {
+        done = true
+      }
     }
     if (
-      f.type === 'content_block_start' &&
-      obj(f.content_block).type === 'tool_use'
+      f.type === 'image_generation.completed' ||
+      f.type === 'image_edit.completed'
     ) {
-      text += `${str(obj(f.content_block).name)}\n`
+      parts.push(imagePart(f))
+      done = true
+      plain = false
+    }
+    if (f.type === 'content_block_delta') {
+      append([str(obj(f.delta).text) || str(obj(f.delta).partial_json)])
+    }
+    if (f.type === 'content_block_start') {
+      const block = obj(f.content_block)
+      if (block.type === 'tool_use') append([`${str(block.name)}\n`])
+      else append(content([block]))
     }
     if (f.type === 'message_stop') done = true
     if (
       f.error ||
+      f.type === 'error' ||
       f.type === 'response.failed' ||
       f.type === 'response.incomplete'
     ) {
-      text += `\n${outputMessage(f)}`
+      const error = f.error ?? obj(f.response).error
+      errors.push(str(obj(error).message) || str(error) || str(f.message))
       interrupted = true
     }
   }
-  if (tools.size) text += `\n${JSON.stringify([...tools.values()])}`
+  if (responses) {
+    // Reuse the audit accumulator to reconcile interleaved deltas, item.done
+    // and the final snapshot by protocol index, never by matching text.
+    parts = readAuditStream(
+      `${raw.trimEnd()}\n\n`
+    ).responseParts.flatMap<MessagePart>((part) => {
+      if (part.kind === 'image') return imagePart(part.value)
+      if (part.kind === 'answer') return str(part.value)
+      if (part.kind === 'tool') {
+        return JSON.stringify({ name: part.name, arguments: part.value })
+      }
+      if (part.kind === 'result') return content(part.value)
+      if (
+        part.kind === 'data' &&
+        ['image', 'image_url', 'output_image'].includes(part.type)
+      ) {
+        return imagePart(part.value)
+      }
+      return []
+    })
+  }
+  if (tools.size) parts.push(JSON.stringify([...tools.values()]))
+  parts.push(...errors.filter(Boolean))
   return {
-    text,
+    ...project(parts),
     id,
     done: done && !interrupted,
     interrupted,
@@ -200,21 +265,31 @@ export function transcript(c: Capture): Turn {
     raw = c.output ?? '',
     output = json(raw)
   const items = input.messages ?? input.input ?? input.contents
-  const messages =
+  const messages: Message[] =
     typeof items === 'string'
-      ? [{ role: 'user', text: items }]
+      ? [{ role: 'user', ...project([items]) }]
       : list(items).map(readMessage)
+  if (!items && (input.prompt || input.image || input.images)) {
+    const images = input.image ?? input.images
+    const attachments = Array.isArray(images) ? images : [images]
+    const parts = content(input.prompt)
+    for (const item of [...attachments, input.mask]) {
+      if (item) parts.push(imagePart(item))
+    }
+    messages.push({ role: 'user', ...project(parts) })
+  }
   const stream = /^data:/m.test(raw)
   const s = stream ? streamAnswer(raw) : undefined
-  const answer = s?.text ?? outputMessage(output)
+  const answer = s ?? project(outputMessage(output))
   // Lossy projections (media, tools, alternative choices) are fine to read,
   // but never evidence of identical conversational history.
   const plainMessages =
     Array.isArray(items) &&
-    items.every((v) => {
+    items.every((v, index) => {
       const m = obj(v)
       return (
         typeof m.content === 'string' &&
+        !messages[index].parts &&
         !m.tool_calls &&
         !m.function_call &&
         ['user', 'assistant', 'system', 'developer'].includes(str(m.role))
@@ -224,6 +299,7 @@ export function transcript(c: Capture): Turn {
     assistant = obj(choice.message)
   const proof =
     plainMessages &&
+    !answer.parts &&
     (s
       ? s.plain
       : list(output.choices).length === 1 &&
@@ -237,7 +313,11 @@ export function transcript(c: Capture): Turn {
     group: c.group,
     time: c.time,
     model: c.model,
-    failed: c.failed || !!s?.interrupted,
+    failed:
+      c.failed ||
+      !!s?.interrupted ||
+      !!output.error ||
+      ['failed', 'incomplete', 'cancelled'].includes(str(output.status)),
     background: c.background,
     not_sent: c.not_sent,
     thread: c.thread,
@@ -245,10 +325,16 @@ export function transcript(c: Capture): Turn {
     possible: c.possible,
     context_only: c.context_only,
     corrected: c.corrected,
+    continued: c.continued,
+    linked_by: c.linked_by,
     plainInput: plainMessages,
     messages: messages.map((m, i) => ({ ...m, key: `${c.id}:${i}` })),
-    answer,
-    complete: c.complete && (!s || s.done),
+    answer: answer.text,
+    answerParts: answer.parts,
+    complete:
+      c.complete &&
+      (!s || s.done) &&
+      !['failed', 'incomplete', 'cancelled'].includes(str(output.status)),
     inputComplete: c.input_complete,
     conversation: str(input.conversation) || str(obj(input.conversation).id),
     previous: str(input.previous_response_id),
@@ -283,7 +369,8 @@ export function prompt(t: Turn) {
         (m) =>
           m.role === 'user' ||
           m.role === 'tool' ||
-          m.role === 'function_call_output'
+          m.role === 'function_call_output' ||
+          m.role === 'custom_tool_call_output'
       )?.text ?? ''
   )
 }

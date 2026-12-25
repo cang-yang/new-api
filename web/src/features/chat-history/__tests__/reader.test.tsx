@@ -20,6 +20,73 @@ afterEach(() => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+it('shows the question and final answer together without fetching every tool step', async () => {
+  const base = {
+    scope: 1,
+    time: 1,
+    model: 'demo',
+    failed: false,
+    input_complete: true,
+    complete: true,
+  }
+  const turns = [
+    transcript({
+      ...base,
+      id: 'a',
+      input: '{"input":"Read the map"}',
+      output:
+        '{"output":[{"type":"function_call","name":"loadMap","arguments":"{}"}]}',
+    }),
+    transcript({
+      ...base,
+      id: 'b',
+      continued: true,
+      parent: 'a',
+      input:
+        '{"input":[{"type":"function_call_output","output":"intermediate tool value"}]}',
+      output:
+        '{"output":[{"type":"function_call","name":"checkMap","arguments":"{}"}]}',
+    }),
+    transcript({
+      ...base,
+      id: 'c',
+      continued: true,
+      parent: 'b',
+      input:
+        '{"input":[{"type":"function_call_output","output":"private tool value"}]}',
+      output:
+        '{"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Head north."}]}]}',
+    }),
+  ]
+  render(
+    <HistoryReader
+      turns={turns}
+      active='c'
+      query=''
+      parents={
+        new Map([
+          ['b', 'a'],
+          ['c', 'b'],
+        ])
+      }
+      onDetails={() => {}}
+      onPick={() => {}}
+    />
+  )
+  expect(screen.getByText('Read the map')).toBeVisible()
+  expect(screen.getByText('Head north.')).toBeVisible()
+  expect(screen.queryByText('intermediate tool value')).not.toBeInTheDocument()
+  expect(screen.queryByText('private tool value')).not.toBeInTheDocument()
+  await userEvent.click(screen.getByRole('button', { name: /Execution steps/ }))
+  expect(screen.getByText('intermediate tool value')).toBeVisible()
+  expect(screen.getByText('private tool value')).toBeVisible()
+  expect(
+    screen.getAllByRole('button', { name: 'Request details' })
+  ).toHaveLength(3)
+  const anchor = screen.getByText('Read the map').closest('[data-round]')
+  expect(anchor).toHaveAttribute('data-round', 'a')
+  expect(anchor).toContainElement(screen.getByText('Head north.'))
+})
 it('identifies speakers for assistive technology without printing names above the bubbles', () => {
   const turn = transcript({
     id: 'read',

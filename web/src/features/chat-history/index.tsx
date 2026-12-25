@@ -21,6 +21,8 @@ import {
 } from '@/components/ui/select'
 import { AuditReplayDialog } from '@/features/usage-logs/components/dialogs/audit-replay-dialog'
 import { useMediaQuery } from '@/hooks'
+import { toIntlLocale } from '@/i18n/languages'
+import { formatNumber } from '@/lib/format'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -33,7 +35,9 @@ import {
 import { bounds, emptyFilters, matchesTurn } from './filter-values'
 import { HistoryFilterBar } from './filters'
 import { HistoryList } from './history-list'
+import { hasImages } from './media-content'
 import { HistoryReader } from './reader'
+import { readingRounds } from './rounds'
 import {
   groupTurns,
   hasPriorContext,
@@ -53,7 +57,16 @@ const kinds = [
   'Failed',
 ] as const
 export default function ChatHistory() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
+  const locale = toIntlLocale(i18n.resolvedLanguage ?? i18n.language)
+  const reasons: Record<string, string> = {
+    manual: t('Manually linked'),
+    tool: t('Linked by tool result'),
+    response: t('Linked by response ID'),
+    session: t('Same conversation ID'),
+    history: t('Matching chat history'),
+    exchange: t('Matching recent exchange'),
+  }
   const user = useAuthStore((s) => s.auth.user?.id)
   const canReplay = useAuthStore((s) => (s.auth.user?.role ?? 0) >= ROLE.ADMIN)
   const [replayTurn, setReplayTurn] = useState<Turn>()
@@ -166,7 +179,15 @@ export default function ChatHistory() {
       all.set(
         v.id,
         old && v.context_only
-          ? { ...old, thread: v.thread, parent: v.parent, possible: v.possible }
+          ? {
+              ...old,
+              thread: v.thread,
+              parent: v.parent,
+              possible: v.possible,
+              continued: v.continued,
+              linked_by: v.linked_by,
+              corrected: v.corrected,
+            }
           : v
       )
     }
@@ -177,6 +198,8 @@ export default function ChatHistory() {
         thread: previous?.thread ?? capture.data.id,
         parent: previous?.parent,
         possible: previous?.possible,
+        continued: previous?.continued,
+        linked_by: previous?.linked_by,
       })
     }
     return [...all.values()].sort(
@@ -274,7 +297,16 @@ export default function ChatHistory() {
     setReading(true)
     setDetails('')
   }
-  const label = (v: Turn) => prompt(v).trim().slice(0, 110) || v.model || v.id
+  const label = (v: Turn) =>
+    prompt(v).trim().slice(0, 110) ||
+    (hasImages(v.messages.at(-1)?.parts) ? t('Image') : v.model || v.id)
+  const title = (group: Turn[]) =>
+    label(group.find((v) => !v.continued && v.messages.length > 0) ?? group[0])
+  const rounds = useMemo(
+    () => readingRounds(chosen?.group ?? []),
+    [chosen?.group]
+  )
+  const current = rounds.findIndex((r) => r.some((v) => v.id === active?.id))
   function backToList() {
     setReading(false)
     setFocus(false)
@@ -300,7 +332,7 @@ export default function ChatHistory() {
             .map((m) => m.text),
         ].find((s) => s.toLowerCase().includes(words))
       : v.answer
-    if (!text) return v.model
+    if (!text) return hasImages(v.answerParts) ? t('Image') : v.model
     const start = words
       ? Math.max(0, text.toLowerCase().indexOf(words) - 24)
       : 0
@@ -479,19 +511,33 @@ export default function ChatHistory() {
                         >
                           <span className='grid w-full min-w-0 gap-1'>
                             <span className='truncate font-medium'>
-                              {label(group[0])}
+                              {title(group)}
                             </span>
                             <span className='text-muted-foreground truncate text-xs'>
                               {preview(target)}
                             </span>
-                            <span className='text-muted-foreground text-xs'>
+                            <span className='text-muted-foreground text-xs whitespace-normal'>
                               {group.length === 1 &&
                               hasPriorContext(group[0]) &&
                               !group[0].background
                                 ? t('Previous turn not confirmed')
                                 : t(turnKind(group))}{' '}
-                              · {group.length} ·{' '}
-                              {new Date(last.time * 1000).toLocaleString()}
+                              {group.length > 1 && (
+                                <>
+                                  ·{' '}
+                                  {formatNumber(
+                                    readingRounds(group).length,
+                                    locale
+                                  )}{' '}
+                                  {t('Chat turns')} · {t('Requests')}{' '}
+                                  {formatNumber(group.length, locale)}
+                                </>
+                              )}
+                              <span className='block'>
+                                {new Date(last.time * 1000).toLocaleString(
+                                  locale
+                                )}
+                              </span>
                             </span>
                           </span>
                         </Button>
@@ -546,7 +592,7 @@ export default function ChatHistory() {
                   )}
                 </div>
               )}
-              {active && chosen && (
+              {active && chosen && (wide || reading) && (
                 <>
                   {exact &&
                     (kind !== 'All' ||
@@ -565,12 +611,10 @@ export default function ChatHistory() {
                     >
                       {t(details ? 'Back to chat' : 'Back to records')}
                     </Button>
-                    <strong className='truncate'>
-                      {label(chosen.group[0])}
-                    </strong>
-                    {chosen.group.length > 1 && !details && (
+                    <strong className='truncate'>{title(chosen.group)}</strong>
+                    {rounds.length > 1 && !details && (
                       <Select
-                        value={active.id}
+                        value={rounds[current]?.at(-1)?.id}
                         onValueChange={(id) => {
                           if (id) pick(id)
                         }}
@@ -581,16 +625,18 @@ export default function ChatHistory() {
                         >
                           <span>
                             {t('Jump to turn')} ·{' '}
-                            {chosen.group.findIndex((v) => v.id === active.id) +
-                              1}
-                            /{chosen.group.length}
+                            {formatNumber(current + 1, locale)}/
+                            {formatNumber(rounds.length, locale)}
                           </span>
                         </SelectTrigger>
                         <SelectContent>
                           <SelectGroup>
-                            {chosen.group.map((v, i) => (
-                              <SelectItem key={v.id} value={v.id}>
-                                {i + 1}. {label(v)}
+                            {rounds.map((row, i) => (
+                              <SelectItem
+                                key={row[0].id}
+                                value={row.at(-1)?.id ?? row[0].id}
+                              >
+                                {formatNumber(i + 1, locale)}. {label(row[0])}
                               </SelectItem>
                             ))}
                           </SelectGroup>
@@ -615,7 +661,12 @@ export default function ChatHistory() {
                       >
                         {t('Back to chat')}
                       </Button>
-                      <p className='my-3 select-all'>{details}</p>
+                      <p className='my-3 wrap-anywhere select-all'>{details}</p>
+                      {edited?.linked_by && (
+                        <p className='text-muted-foreground text-sm'>
+                          {reasons[edited.linked_by]}
+                        </p>
+                      )}
                       {raw.isPending && <p>{t('Loading...')}</p>}
                       {raw.isError && (
                         <p role='alert'>{t('Could not load records')}</p>
