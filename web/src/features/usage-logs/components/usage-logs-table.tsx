@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
-import { useCallback } from 'react'
+import { Fragment, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -27,6 +27,8 @@ import {
   DataTableRow,
   useDataTable,
 } from '@/components/data-table'
+import { TableCell, TableRow } from '@/components/ui/table'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   getAdminPlans,
   getSelfSubscriptionFull,
@@ -52,6 +54,7 @@ import type { LogCategory } from '../types'
 import { CommonLogsFilterBar } from './common-logs-filter-bar'
 import { RecoverySummary } from './common-logs-stats'
 import { DetailsDialog } from './dialogs/details-dialog'
+import { RetryTimeline } from './retry-timeline'
 import { TaskLogsFilterBar } from './task-logs-filter-bar'
 import { UsageLogsMobileList } from './usage-logs-mobile-card'
 import { useLogsViewScope, type LogsViewAccess } from './usage-logs-provider'
@@ -102,6 +105,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
 }
 
 function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
+  const [groupRequests, setGroupRequests] = useState(logCategory === 'common')
   const [detail, openDetails, dialog] = useDialogState<UsageLog>()
   const { t } = useTranslation()
   const getColumnClassName = useCallback(
@@ -188,10 +192,13 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
       columnFilters,
       searchParams,
       t,
+      userId,
+      groupRequests,
     ],
     queryFn: async () => {
       const result = await fetchLogsByCategory({
         logCategory,
+        groupRequests,
         isAdmin,
         page: pagination.pageIndex + 1,
         pageSize: pagination.pageSize,
@@ -208,7 +215,9 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
     placeholderData: (previousData, previousQuery) => {
       if (
         previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
+        previousQuery.queryKey[2] === viewAccess &&
+        previousQuery.queryKey.at(-2) === userId &&
+        previousQuery.queryKey.at(-1) === groupRequests
       ) {
         return previousData
       }
@@ -228,6 +237,14 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
 
   const { table } = useDataTable({
     data: logs as Record<string, unknown>[],
+    getRowId: (row, index) =>
+      JSON.stringify([
+        row.user_id,
+        row.token_id,
+        row.request_id,
+        row.id,
+        index,
+      ]),
     columns: columns as ColumnDef<Record<string, unknown>>[],
     columnFilters,
     columnVisibilityStorageKey: getColumnVisibilityStorageKey(
@@ -273,6 +290,7 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
       skeletonKeyPrefix='usage-log-skeleton'
       applyHeaderSize
       tableClassName={cn(
+        isCommon && '@container',
         '[&_[data-slot=table]]:text-[13px] [&_[data-slot=table]_td]:text-[13px] [&_[data-slot=table]_td_*]:text-[13px] [&_[data-slot=table]_th]:text-[13px] [&_[data-slot=table]_th_*]:text-[13px]'
       )}
       mobile={
@@ -286,9 +304,28 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
         isCommon ? (
           <div className='flex min-w-0 flex-col gap-2'>
             <CommonLogsFilterBar table={table} />
-            {isAdmin && !isFetching && (
-              <RecoverySummary logs={logs as UsageLog[]} />
-            )}
+            <div className='flex flex-wrap items-center gap-3'>
+              <ToggleGroup
+                aria-label={t('View mode')}
+                variant='outline'
+                size='sm'
+                value={[groupRequests ? 'request' : 'raw']}
+                onValueChange={([mode]) => {
+                  if (!mode) return
+                  table.resetExpanded(true)
+                  table.setPageIndex(0)
+                  setGroupRequests(mode === 'request')
+                }}
+              >
+                <ToggleGroupItem value='request'>
+                  {t('By request')}
+                </ToggleGroupItem>
+                <ToggleGroupItem value='raw'>{t('Raw logs')}</ToggleGroupItem>
+              </ToggleGroup>
+              {isAdmin && groupRequests && !isFetching && (
+                <RecoverySummary logs={logs as UsageLog[]} compact={isMobile} />
+              )}
+            </div>
           </div>
         ) : (
           <TaskLogsFilterBar table={table} logCategory={logCategory} />
@@ -300,6 +337,13 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
           | undefined
         let tintClass =
           isCommon && logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        const log = row.original as UsageLog
+        const result = isCommon && log.attempts?.at(-1)?.result
+        if (result) {
+          tintClass =
+            result === 'failed' ? logTypeRowTint[LOG_TYPE_ENUM.ERROR] : ''
+        }
+        const expanded = isCommon && row.getIsExpanded()
         if (isCommon && isAdmin) {
           const other = parseLogOther(
             ((row.original as Record<string, unknown>).other as string) ?? ''
@@ -310,13 +354,30 @@ function ScopedLogsTable({ logCategory }: UsageLogsTableProps) {
         }
 
         return (
-          <DataTableRow
-            key={row.id}
-            row={row}
-            className={cn('transition-colors', tintClass)}
-            getColumnClassName={getColumnClassName}
-            cellRenderColumns={table.options.columns}
-          />
+          <Fragment key={row.id}>
+            <DataTableRow
+              row={row}
+              className={cn(
+                'transition-colors',
+                tintClass,
+                expanded && 'border-b-0'
+              )}
+              getColumnClassName={getColumnClassName}
+              cellRenderColumns={table.options.columns}
+            />
+            {expanded && (
+              <TableRow>
+                <TableCell
+                  colSpan={row.getVisibleCells().length}
+                  className='pt-0'
+                >
+                  <div className='sticky left-2 w-[calc(100cqw-1.5rem)] max-w-full'>
+                    <RetryTimeline log={log} />
+                  </div>
+                </TableCell>
+              </TableRow>
+            )}
+          </Fragment>
         )
       }}
     />

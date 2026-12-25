@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,6 +24,11 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestRelayFailureCategoryCanceledRequest(t *testing.T) {
+	err := types.NewErrorWithStatusCode(fmt.Errorf("reading stream: %w", context.Canceled), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	assert.Equal(t, "client_disconnected", RelayFailureCategory(err, nil))
+}
 
 func TestShouldRetryRelayErrorHonorsChannelPinOnChannelError(t *testing.T) {
 	err := types.NewError(errors.New("channel failed"), types.ErrorCodeChannelNoAvailableKey)

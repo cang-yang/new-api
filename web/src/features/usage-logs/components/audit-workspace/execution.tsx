@@ -42,6 +42,7 @@ import {
   reviewAttemptLabel,
   reviewAttemptReason,
 } from '../../lib/audit-workspace'
+import { failureLabel } from '../../lib/failure-label'
 import { diffJsonText } from '../../lib/json-diff'
 import type { BodyAudit, PreparationFailure, ReviewHistory } from '../../types'
 import { AuditReplayDialog } from '../dialogs/audit-replay-dialog'
@@ -190,9 +191,9 @@ export function AuditExecution(props: {
         const badge = step ? `${step.stage === 'draft' ? 'A' : 'B'} · ` : ''
         const channel = `#${item.channel_id}`
         const http = item.http_status > 0 ? ` · HTTP ${item.http_status}` : ''
-        const outcome = step
-          ? reviewAttemptLabel(t, step, props.workflow?.outcome)
-          : ''
+        let outcome =
+          item.retry_action && item.outcome ? failureLabel(t, item.outcome) : ''
+        if (step) outcome = reviewAttemptLabel(t, step, props.workflow?.outcome)
         const active = !showLocal && selected?.id === item.id
         return (
           <Button
@@ -219,7 +220,7 @@ export function AuditExecution(props: {
               {channel}
               {http}
             </span>
-            {step && <span className='text-xs'>{outcome}</span>}
+            {outcome && <span className='text-xs'>{outcome}</span>}
           </Button>
         )
       })}
@@ -261,14 +262,22 @@ export function AuditExecution(props: {
     succeeded: t('Success'),
     failed: t('Failed'),
   }
+  const outcome =
+    selected.retry_action && selected.outcome
+      ? failureLabel(t, selected.outcome)
+      : selected.outcome || undefined
   let capture: AuditCapture = {
     body: JSON.stringify({
       [t('Channel')]: `${selected.channel_name} #${selected.channel_id}`,
       HTTP: selected.http_status,
-      [t('Status')]: states[selected.state] ?? selected.state,
+      [t('Upstream response')]: states[selected.state] ?? selected.state,
       [t('Outcome')]: attempt
         ? reviewAttemptLabel(t, attempt, props.workflow?.outcome)
-        : selected.outcome || undefined,
+        : outcome,
+      [t('Received events')]: selected.received_event_count || undefined,
+      [t('Delivery already started')]: selected.downstream_started
+        ? t('Yes')
+        : undefined,
       [t('Response Time')]:
         duration === undefined ? undefined : `${duration} ms`,
       [t('Request Model')]: selected.request_model,

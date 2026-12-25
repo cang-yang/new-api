@@ -139,12 +139,18 @@ func RecordPolicyFailure(c *gin.Context, channelID int, err *types.NewAPIError, 
 	if source == "local" {
 		event.Decision.Reason = "local_rejection"
 	}
+	// Keep the routing policy unchanged. This diagnostic is about delivery,
+	// not a provider rejection, even if the synthetic gateway status is 502.
+	disconnected := err.StatusCode == 499 || isClientGoneChannelError(nil, err)
+	if disconnected {
+		event.Decision.Reason, event.Decision.Source, event.ErrorSource = "client_canceled", "client", "client"
+	}
 	state.AddEvent(event)
 	event.Decision, event.Health = decision, "unchanged"
 	if decision.Rule != "" {
 		event.Rule = decision.Rule
 	}
-	if AuditReplayChannel(c) == 0 && err.GetErrorCode() != ContentMatch && err.GetErrorCode() != ContentUnavailable && c.GetBool("auto_ban") && ShouldDisableChannel(err) {
+	if !disconnected && AuditReplayChannel(c) == 0 && err.GetErrorCode() != ContentMatch && err.GetErrorCode() != ContentUnavailable && c.GetBool("auto_ban") && ShouldDisableChannel(err) {
 		event.Health = "channel_disable_requested"
 		if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {
 			event.Health = "key_disable_requested"

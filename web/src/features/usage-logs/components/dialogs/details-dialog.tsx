@@ -121,6 +121,7 @@ import {
   RequestPluginAdminSteps,
   RequestPluginRecord,
 } from '../request-plugin-record'
+import { RetrySummary, RetryTimeline } from '../retry-timeline'
 import { AuditReplayDialog } from './audit-replay-dialog'
 import { BodyAuditSection } from './body-audit-section'
 import { DetailRow, DetailSection } from './log-detail-layout'
@@ -759,12 +760,16 @@ export function DetailsDialog(props: DetailsDialogProps) {
             </Button>
           )}
           {auditActive ? t('Body Audit') : t('Log Details')}
-          <StatusBadge
-            label={t(typeConfig.label)}
-            variant={typeConfig.color as StatusBadgeProps['variant']}
-            size='sm'
-            copyable={false}
-          />
+          {props.log.attempts?.length ? (
+            <RetrySummary log={props.log} />
+          ) : (
+            <StatusBadge
+              label={t(typeConfig.label)}
+              variant={typeConfig.color as StatusBadgeProps['variant']}
+              size='sm'
+              copyable={false}
+            />
+          )}
         </>
       }
       description={t('View the complete details for this log entry')}
@@ -972,6 +977,14 @@ export function DetailsDialog(props: DetailsDialogProps) {
           )}
         </div>
 
+        {!!props.log.attempts?.length &&
+          !adminInfo?.draft_review &&
+          (props.log.attempts.length > 1 ||
+            props.log.attempts[0].result !== 'success') && (
+            <DetailSection label={t('Execution details')}>
+              <RetryTimeline log={props.log} />
+            </DetailSection>
+          )}
         {props.isAdmin && adminInfo?.preparation_failure && (
           <DetailSection label={t('Preparation failed')} variant='danger'>
             <p className='text-sm [overflow-wrap:anywhere]'>

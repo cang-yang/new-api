@@ -39,6 +39,7 @@ import {
   isTimingLogType,
 } from '../lib/utils'
 import { ModelBadge, ResponseModelDetails } from './model-badge'
+import { RetrySummary, RetryTimeline } from './retry-timeline'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -65,6 +66,7 @@ export function CommonLogMobileCard<TData>(props: {
   const { t } = useTranslation()
   const context = useUsageLogsContext()
   const [selectedField, setSelectedField] = useState<FieldName | null>(null)
+  const [expanded, setExpanded] = useState(false)
   const log = props.log
   const other = parseLogOther(log.other)
   const displayable = isDisplayableLogType(log.type)
@@ -167,13 +169,21 @@ export function CommonLogMobileCard<TData>(props: {
       >
         {fields.time.visible && (
           <div className='flex min-w-0 flex-col items-start justify-between gap-1'>
-            <StatusBadge
-              label={t(config.label)}
-              variant={config.color as StatusVariant}
-              copyable={false}
-              showDot
-              className='h-5 px-0 text-xs'
-            />
+            {log.attempts?.length ? (
+              <RetrySummary
+                log={log}
+                expanded={expanded}
+                toggle={() => setExpanded(!expanded)}
+              />
+            ) : (
+              <StatusBadge
+                label={t(config.label)}
+                variant={config.color as StatusVariant}
+                copyable={false}
+                showDot
+                className='h-5 px-0 text-xs'
+              />
+            )}
             <Button
               variant='ghost'
               aria-label={`${t('Time')}: ${fields.time.value}`}
@@ -314,6 +324,7 @@ export function CommonLogMobileCard<TData>(props: {
           )}
         </div>
       )}
+      {expanded && <RetryTimeline log={log} />}
       {contentCell && (
         <div className='relative min-w-0 border-t pt-2 [&_button]:min-h-8 [&_button]:w-full [&_button]:max-w-full [&_button]:pr-5 [&_button]:text-sm [&_button>span]:line-clamp-2 [&_button>span]:[overflow-wrap:anywhere] [&_button>span]:whitespace-normal'>
           {flexRender(

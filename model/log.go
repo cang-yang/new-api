@@ -56,27 +56,28 @@ func sanitizeClickHouseLikePattern(input string) (string, error) {
 }
 
 type Log struct {
-	Id                int    `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
-	UserId            int    `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
-	CreatedAt         int64  `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
-	Type              int    `json:"type" gorm:"index:idx_created_at_type"`
-	Content           string `json:"content"`
-	Username          string `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
-	TokenName         string `json:"token_name" gorm:"index;default:''"`
-	ModelName         string `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
-	Quota             int    `json:"quota" gorm:"default:0"`
-	PromptTokens      int    `json:"prompt_tokens" gorm:"default:0"`
-	CompletionTokens  int    `json:"completion_tokens" gorm:"default:0"`
-	UseTime           int    `json:"use_time" gorm:"default:0"`
-	IsStream          bool   `json:"is_stream"`
-	ChannelId         int    `json:"channel" gorm:"index"`
-	ChannelName       string `json:"channel_name" gorm:"->"`
-	TokenId           int    `json:"token_id" gorm:"default:0;index"`
-	Group             string `json:"group" gorm:"index"`
-	Ip                string `json:"ip" gorm:"index;default:''"`
-	RequestId         string `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
-	UpstreamRequestId string `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
-	Other             string `json:"other"`
+	Attempts          []LogAttempt `gorm:"-" json:"attempts,omitempty"`
+	Id                int          `json:"id" gorm:"index:idx_created_at_id,priority:2;index:idx_user_id_id,priority:2"`
+	UserId            int          `json:"user_id" gorm:"index;index:idx_user_id_id,priority:1"`
+	CreatedAt         int64        `json:"created_at" gorm:"bigint;index:idx_created_at_id,priority:1;index:idx_created_at_type"`
+	Type              int          `json:"type" gorm:"index:idx_created_at_type"`
+	Content           string       `json:"content"`
+	Username          string       `json:"username" gorm:"index;index:index_username_model_name,priority:2;default:''"`
+	TokenName         string       `json:"token_name" gorm:"index;default:''"`
+	ModelName         string       `json:"model_name" gorm:"index;index:index_username_model_name,priority:1;default:''"`
+	Quota             int          `json:"quota" gorm:"default:0"`
+	PromptTokens      int          `json:"prompt_tokens" gorm:"default:0"`
+	CompletionTokens  int          `json:"completion_tokens" gorm:"default:0"`
+	UseTime           int          `json:"use_time" gorm:"default:0"`
+	IsStream          bool         `json:"is_stream"`
+	ChannelId         int          `json:"channel" gorm:"index"`
+	ChannelName       string       `json:"channel_name" gorm:"->"`
+	TokenId           int          `json:"token_id" gorm:"default:0;index"`
+	Group             string       `json:"group" gorm:"index"`
+	Ip                string       `json:"ip" gorm:"index;default:''"`
+	RequestId         string       `json:"request_id,omitempty" gorm:"type:varchar(64);index:idx_logs_request_id;default:''"`
+	UpstreamRequestId string       `json:"upstream_request_id,omitempty" gorm:"type:varchar(128);index:idx_logs_upstream_request_id;default:''"`
+	Other             string       `json:"other"`
 }
 
 // don't use iota, avoid change log type value
@@ -484,6 +485,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 // LogFilter is the usage-log search shared by the log list and the log export.
 // Username and Channel are administrator filters.
 type LogFilter struct {
+	GroupRequests     bool
 	TokenIDs          []int
 	Type              int
 	StartTimestamp    int64
@@ -540,6 +542,7 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 	if err != nil {
 		return nil, 0, err
 	}
+	tx = filter.requestRows(tx)
 	err = tx.Model(&Log{}).Count(&total).Error
 	if err != nil {
 		return nil, 0, err
@@ -556,6 +559,11 @@ func GetAllLogs(filter LogFilter, startIdx int, num int) (logs []*Log, total int
 		assignDisplayLogIds(logs, startIdx)
 	}
 
+	if filter.GroupRequests {
+		if err = attachLogAttempts(logs, true); err != nil {
+			return nil, 0, err
+		}
+	}
 	channelIds := types.NewSet[int]()
 	for _, log := range logs {
 		if log.ChannelId != 0 {
@@ -606,6 +614,7 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 	if err != nil {
 		return nil, 0, err
 	}
+	tx = filter.requestRows(tx)
 	err = tx.Model(&Log{}).Limit(logSearchCountLimit).Count(&total).Error
 	if err != nil {
 		common.SysError(common.LogText("failed to count user logs: %s", err.Error()))
@@ -621,6 +630,11 @@ func GetUserLogs(userId int, filter LogFilter, startIdx int, num int) (logs []*L
 		return nil, 0, common.NewMessage("Failed to query logs")
 	}
 
+	if filter.GroupRequests {
+		if err = attachLogAttempts(logs, false); err != nil {
+			return nil, 0, common.NewMessage("Failed to query logs")
+		}
+	}
 	formatUserLogs(logs, startIdx)
 	return logs, total, err
 }

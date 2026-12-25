@@ -51,7 +51,9 @@ describe('request decision outcome labels', () => {
     )
 
     expect(screen.getByText('Upstream response received')).toBeVisible()
-    expect(screen.getByText('Request failed · HTTP 500')).toBeVisible()
+    expect(screen.getByText('Request failed')).toBeVisible()
+    expect(screen.getByText(/Gateway status 500/)).toBeVisible()
+    expect(screen.queryByText(/HTTP 500/)).not.toBeInTheDocument()
     expect(screen.queryByText('Request completed')).not.toBeInTheDocument()
   })
 

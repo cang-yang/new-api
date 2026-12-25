@@ -121,6 +121,17 @@ func RecordRelayFailure(c *gin.Context, err *types.NewAPIError, info *relaycommo
 	}
 }
 
+func RelayFailureCategory(err *types.NewAPIError, info *relaycommon.RelayInfo) string {
+	if isClientGoneChannelError(nil, err) {
+		return "client_disconnected"
+	}
+	outcome := ""
+	if info != nil && info.StreamStatus != nil {
+		outcome = string(info.StreamStatus.Outcome(info.ReceivedResponseCount))
+	}
+	return model.ClassifyRelayFailure(string(err.GetErrorCode()), err.StatusCode, outcome, err.Error())
+}
+
 func recordRelayError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo, aggregate bool) {
 	upstreamURLs := common.UpstreamAddresses(c)
 
@@ -146,6 +157,11 @@ func recordRelayError(c *gin.Context, channelError types.ChannelError, err *type
 			other.SetPublic("input_token_rejection", rejection)
 		}
 		other.SetPublic("status_code", err.StatusCode)
+		other.SetPublic("error_category", RelayFailureCategory(err, relayInfo))
+		if relayInfo != nil && relayInfo.StreamStatus != nil {
+			ss := relayInfo.StreamStatus
+			other.SetPublic("stream_status", map[string]any{"status": "error", "outcome": ss.Outcome(relayInfo.ReceivedResponseCount), "end_reason": ss.EndReason, "received_event_count": relayInfo.ReceivedResponseCount})
+		}
 		other.SetPublic("channel_id", channelError.ChannelId)
 		other.SetPublic("channel_name", c.GetString("channel_name"))
 		other.SetPublic("channel_type", c.GetInt("channel_type"))

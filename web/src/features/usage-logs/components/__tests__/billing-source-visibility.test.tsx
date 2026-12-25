@@ -56,6 +56,7 @@ async function renderLogs(props: {
   role: number
   enabledPlans: boolean[]
   activeSubscription: boolean
+  withRetries?: boolean
 }) {
   useAuthStore
     .getState()
@@ -86,7 +87,25 @@ async function renderLogs(props: {
       url.startsWith('/api/log?') ||
       url.startsWith('/api/log/self?')
     ) {
-      data = { items: records, total: records.length }
+      const items =
+        props.withRetries && url.includes('group_requests=true')
+          ? [
+              {
+                ...records[0],
+                request_id: 'test',
+                attempts: [
+                  {
+                    result: 'failed',
+                    channel: 12,
+                    status: 429,
+                    category: 'rate_limit',
+                  },
+                  { result: 'success', channel: 14 },
+                ],
+              },
+            ]
+          : records
+      data = { items, total: items.length }
     } else if (url === '/api/group/') {
       data = []
     } else if (url === '/api/user/self/groups') {
@@ -126,6 +145,34 @@ afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState(), true)
   useSystemConfigStore.setState(useSystemConfigStore.getInitialState(), true)
   localStorage.clear()
+})
+
+test('grouped mode expands a recovered request inline and raw mode drops the grouping parameter', async () => {
+  const user = userEvent.setup()
+  await renderLogs({
+    role: ROLE.ADMIN,
+    enabledPlans: [],
+    activeSubscription: false,
+    withRetries: true,
+  })
+  const toggle = screen.getByRole('button', {
+    name: /Recovered on retry/,
+    expanded: false,
+  })
+  await user.click(toggle)
+  expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(
+    screen.getByRole('list', { name: 'Execution details' }).parentElement
+  ).toHaveClass('sticky', 'max-w-full')
+  expect(screen.getByText(/Gateway status 429/)).toBeVisible()
+  await user.keyboard('{Enter}')
+  expect(toggle).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByText(/Gateway status 429/)).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Raw logs' }))
+  await waitFor(() => expect(screen.getAllByText('$0.01')).toHaveLength(2))
+  expect(
+    screen.queryByRole('button', { name: /Recovered on retry/ })
+  ).toBeNull()
 })
 
 test('a log remains open across a mobile layout switch but closes on loss of admin access', async () => {

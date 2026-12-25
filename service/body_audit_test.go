@@ -488,6 +488,9 @@ func TestBodyAuditTracePreservesFailedAndSuccessfulAttempts(t *testing.T) {
 	}
 
 	runAttempt(3, 0, http.StatusInternalServerError, `{"attempt":0}`, `{"error":"temporary"}`, "application/json")
+	first := context.MustGet(bodyAuditCaptureKey).(*bodyAuditCapture)
+	first.info.ReceivedResponseCount = 13
+	RecordAuditDecision(context, first.info, "bad_response_body", "retry", "incomplete_stream")
 	runAttempt(8, 1, http.StatusOK, `{"attempt":1}`, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n", "text/event-stream")
 	_, err = context.Writer.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
 	require.NoError(t, err)
@@ -500,6 +503,9 @@ func TestBodyAuditTracePreservesFailedAndSuccessfulAttempts(t *testing.T) {
 	require.Len(t, attempts, 2)
 	assert.Equal(t, 0, attempts[0].AttemptNo)
 	assert.Equal(t, 3, attempts[0].ChannelId)
+	assert.Equal(t, 13, attempts[0].ReceivedEventCount)
+	assert.Equal(t, "retry", attempts[0].RetryAction)
+	assert.Equal(t, "incomplete_stream", attempts[0].Outcome)
 	assert.Equal(t, "failed", attempts[0].State)
 	assert.Equal(t, 1, attempts[1].AttemptNo)
 	assert.Equal(t, 8, attempts[1].ChannelId)

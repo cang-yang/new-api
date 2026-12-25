@@ -55,6 +55,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
+import { failureLabel } from '../../lib/failure-label'
 import {
   formatModelName,
   decodeBillingExprB64,
@@ -77,6 +78,7 @@ import { DetailsDialog } from '../dialogs/details-dialog'
 import { LogCostDisplay } from '../log-cost-display'
 import { ModelBadge } from '../model-badge'
 import { RequestPluginLogMarker } from '../request-plugin-record'
+import { RetrySummary } from '../retry-timeline'
 import { TimingMetricsCell, StreamTpsCell } from '../timing-metrics-cell'
 import { useUsageLogsContext } from '../usage-logs-provider'
 
@@ -376,13 +378,21 @@ export function useCommonLogsColumns(
               <span className='truncate font-mono text-xs tabular-nums'>
                 {formatTimestampToDate(timestamp)}
               </span>
-              <StatusBadge
-                label={t(config.label)}
-                variant={config.color as StatusBadgeProps['variant']}
-                size='sm'
-                copyable={false}
-                className='-ml-1.5 !text-xs [&_span]:!text-xs'
-              />
+              {log.attempts?.length ? (
+                <RetrySummary
+                  log={log}
+                  expanded={row.getIsExpanded()}
+                  toggle={() => row.toggleExpanded()}
+                />
+              ) : (
+                <StatusBadge
+                  label={t(config.label)}
+                  variant={config.color as StatusBadgeProps['variant']}
+                  size='sm'
+                  copyable={false}
+                  className='-ml-1.5 !text-xs [&_span]:!text-xs'
+                />
+              )}
             </div>
           )
         },
@@ -865,6 +875,13 @@ export function useCommonLogsColumns(
                 {t(`review_outcome_${workflow.outcome}`)}
                 {typeof workflow.dispatches === 'number' &&
                   ` · ${workflow.dispatches}`}
+              </span>
+            )
+          } else if (log.type === 5 && log.attempts?.length) {
+            const last = log.attempts.at(-1)
+            detailPreview = (
+              <span className='truncate'>
+                {last?.category ? failureLabel(t, last.category) : t('View')}
               </span>
             )
           } else if (primary) {

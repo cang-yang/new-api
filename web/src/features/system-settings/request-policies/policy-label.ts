@@ -27,6 +27,8 @@ export function policyLabel(
       return t('Delivery already started')
     case 'client_canceled':
       return t('Client disconnected')
+    case 'client':
+      return t('Client')
     case 'no_eligible_backup':
       return t('No eligible backup channel')
     case 'stream_not_checked':

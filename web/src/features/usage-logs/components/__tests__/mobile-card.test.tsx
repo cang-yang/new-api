@@ -97,6 +97,27 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
   )
 }
 
+it('shows both failures when expanding a failed mobile retry', async () => {
+  const user = userEvent.setup()
+  renderLogs({
+    logs: [
+      {
+        ...log,
+        type: 5,
+        attempts: [
+          { result: 'failed', status: 429, category: 'rate_limit' },
+          { result: 'failed', status: 504, category: 'timeout' },
+        ],
+      },
+    ],
+  })
+  await user.click(
+    screen.getByRole('button', { name: /Retry failed/, expanded: false })
+  )
+  expect(screen.getByText(/Gateway status 429/)).toBeVisible()
+  expect(screen.getByText(/Gateway status 504/)).toBeVisible()
+})
+
 it('shows model mismatch evidence when tapping the mobile model badge', async () => {
   const user = userEvent.setup()
   renderLogs({

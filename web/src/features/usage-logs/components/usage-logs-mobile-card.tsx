@@ -287,7 +287,11 @@ export function UsageLogsMobileList<TData>({
         const logType = (row.original as Record<string, unknown>).type as
           | number
           | undefined
-        const tintClass = logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        let tintClass = logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        const result =
+          logCategory === 'common' &&
+          (row.original as UsageLog).attempts?.at(-1)?.result
+        if (result) tintClass = result === 'failed' ? logTypeRowTint[5] : ''
 
         return (
           <div

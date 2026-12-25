@@ -224,6 +224,7 @@ interface PreparationRuleReport {
 }
 
 export interface LogOtherData {
+  error_category?: string
   input_token_rejection?: { estimated: number; limit: number }
   error_code?: string
   status_code?: number
@@ -577,6 +578,7 @@ export interface TaskArtifactsResponse {
 // ============================================================================
 
 export interface GetLogsParams {
+  group_requests?: boolean
   p?: number
   page_size?: number
   type?: number
@@ -673,6 +675,8 @@ export interface AuditAttempt {
   terminal_kind: string
   complete: boolean
   duration_ms: number
+  received_event_count?: number
+  downstream_started?: boolean
   request_body: string
   request_body_encoding: 'utf-8' | 'base64'
   request_body_size: number
@@ -808,6 +812,7 @@ export interface GetTaskLogsParams {
  * Configuration for fetching logs by category
  */
 export interface FetchLogsConfig {
+  groupRequests?: boolean
   logCategory: LogCategory
   isAdmin: boolean
   page: number

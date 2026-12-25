@@ -286,6 +286,16 @@ func UpdateAuditAttemptCapture(attemptId, requestBlobId, responseBlobId int64, s
 	return nil
 }
 
+func UpdateAuditDecision(id, duration int64, events int, started bool, code, action, outcome string) error {
+	if chars := []rune(code); len(chars) > 128 {
+		code = string(chars[:128])
+	}
+	return DB.Model(&AuditAttempt{}).Where("id = ?", id).Updates(map[string]any{
+		"updated_at": nowMillis(), "duration_ms": duration, "received_event_count": events,
+		"downstream_started": started, "error_code": code, "retry_action": action, "outcome": outcome,
+	}).Error
+}
+
 func UpdateAuditAttemptOutcome(attemptId int64, durationMs int64, outcome string) error {
 	result := DB.Model(&AuditAttempt{}).Where("id = ?", attemptId).Updates(map[string]any{
 		"updated_at": nowMillis(), "duration_ms": durationMs, "outcome": outcome,

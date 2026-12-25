@@ -87,6 +87,8 @@ type auditAttemptDetail struct {
 	TerminalKind          string                     `json:"terminal_kind"`
 	Complete              bool                       `json:"complete"`
 	DurationMs            int64                      `json:"duration_ms"`
+	ReceivedEvents        int                        `json:"received_event_count,omitempty"`
+	DownstreamStarted     bool                       `json:"downstream_started,omitempty"`
 	RequestBody           string                     `json:"request_body"`
 	RequestBodyEncoding   string                     `json:"request_body_encoding"`
 	RequestBodySize       int64                      `json:"request_body_size"`
@@ -223,6 +225,10 @@ func GetBodyAudit(c *gin.Context) {
 				HTTPStatus: attempt.HTTPStatus, ErrorCode: attempt.ErrorCode, ErrorMessage: attempt.ErrorMessage,
 				RetryAction: attempt.RetryAction, TerminalKind: attempt.TerminalKind,
 				Complete: attempt.Complete, DurationMs: attempt.DurationMs,
+				ReceivedEvents: attempt.ReceivedEventCount, DownstreamStarted: attempt.DownstreamStarted,
+			}
+			if attemptDetail.DurationMs == 0 && attempt.StartedAt > 0 && attempt.CompletedAt > attempt.StartedAt {
+				attemptDetail.DurationMs = attempt.CompletedAt - attempt.StartedAt
 			}
 			if includeAttemptBodies {
 				requestBlob := blobs[attempt.RequestBlobId]
@@ -287,7 +293,9 @@ func limitLogTimeRange(startTimestamp int64, endTimestamp int64) (int64, error) 
 
 func GetAllLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	logs, total, err := model.GetAllLogs(logFilterFromQuery(c, true), pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	filter := logFilterFromQuery(c, true)
+	filter.GroupRequests = c.Query("group_requests") == "true"
+	logs, total, err := model.GetAllLogs(filter, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -306,6 +314,7 @@ func GetAllLogs(c *gin.Context) {
 func GetUserLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	filter := logFilterFromQuery(c, false)
+	filter.GroupRequests = c.Query("group_requests") == "true"
 	if c.GetInt("role") < common.RoleAdminUser {
 		startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
 		if err != nil {

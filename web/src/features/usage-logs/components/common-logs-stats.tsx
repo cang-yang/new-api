@@ -51,18 +51,29 @@ function StatBadge(props: {
   )
 }
 
-export function RecoverySummary(props: { logs: UsageLog[] }) {
+export function RecoverySummary(props: {
+  logs: UsageLog[]
+  compact?: boolean
+}) {
   const { t, i18n } = useTranslation()
   const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
   const stats = summarizeRecovery(props.logs)
-  if (!stats.failed && !stats.blocked && !stats.recovered && !stats.pending) {
+  if (
+    !stats.failed &&
+    !stats.blocked &&
+    !stats.recovered &&
+    !stats.pending &&
+    !stats.disconnected
+  ) {
     return null
   }
-  return (
+  const badges = (
     <div className='flex min-w-0 flex-wrap items-center gap-2 text-xs'>
-      <span className='text-muted-foreground'>
-        {t('Request outcomes on this page')}
-      </span>
+      {!props.compact && (
+        <span className='text-muted-foreground'>
+          {t('Request outcomes on this page')}
+        </span>
+      )}
       <StatBadge
         label={t('Completed')}
         value={formatNumber(stats.success, locale)}
@@ -101,14 +112,30 @@ export function RecoverySummary(props: { logs: UsageLog[] }) {
           accent='bg-warning'
         />
       )}
+      {stats.disconnected > 0 && (
+        <StatBadge
+          label={t('Client disconnected')}
+          value={formatNumber(stats.disconnected, locale)}
+          accent='bg-muted-foreground'
+        />
+      )}
       {stats.pending > 0 && (
         <StatBadge
-          label={t('Unresolved retries')}
+          label={t('Retry outcome unknown')}
           value={formatNumber(stats.pending, locale)}
           accent='bg-muted-foreground'
         />
       )}
     </div>
+  )
+  if (!props.compact) return badges
+  return (
+    <details className='min-w-0 text-xs open:w-full'>
+      <summary className='text-muted-foreground cursor-pointer py-2'>
+        {t('Request outcomes on this page')}
+      </summary>
+      {badges}
+    </details>
   )
 }
 

@@ -1,6 +1,43 @@
 import { expect, test } from 'vitest'
 
-import { summarizeRecovery, recoveryLabel } from '../recovery'
+import { summarizeRecovery, recoveryLabel, requestOutcome } from '../recovery'
+
+test('distinguishes delivery, scheduled retries, failed retries and two-stage reviews', () => {
+  const review = {
+    ...row(4, 'd', 2, 'success'),
+    attempts: [{ result: 'success' as const }],
+    other: JSON.stringify({
+      admin_info: {
+        draft_review: {
+          outcome: 'reviewed',
+          attempts: [
+            { stage: 'draft', attempt: 1 },
+            { stage: 'review', attempt: 1 },
+          ],
+        },
+      },
+    }),
+  }
+  expect(requestOutcome(review).retries).toBe(0)
+  expect(
+    summarizeRecovery([
+      { ...row(1, 'a', 5, 'stop'), attempts: [{ result: 'disconnected' }] },
+      { ...row(2, 'b', 5, 'retry'), attempts: [{ result: 'scheduled' }] },
+      {
+        ...row(3, 'c', 5, 'stop'),
+        attempts: [{ result: 'failed' }, { result: 'failed' }],
+      },
+      review,
+    ])
+  ).toMatchObject({
+    success: 1,
+    recovered: 0,
+    disconnected: 1,
+    pending: 1,
+    failed: 1,
+    retryFailed: 1,
+  })
+})
 
 function row(
   id: number,

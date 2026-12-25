@@ -2,7 +2,18 @@ import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
 import { parseLogOther } from './format'
 
-type Row = Pick<UsageLog, 'id' | 'type' | 'request_id' | 'other'>
+type Row = Pick<UsageLog, 'id' | 'type' | 'request_id' | 'other' | 'attempts'> &
+  Partial<Pick<UsageLog, 'user_id' | 'token_id'>>
+
+export function requestOutcome(row: Row) {
+  const steps = row.attempts ?? []
+  const last = steps.at(-1)
+  const workflow = parseLogOther(row.other)?.admin_info?.draft_review
+  const retries =
+    workflow?.attempts?.filter((a) => a.attempt > 1).length ??
+    Math.max(0, steps.length - 1, (last?.number ?? 1) - 1)
+  return { last, retries, workflow }
+}
 
 function lastEvent(other?: LogOtherData | null) {
   const events = other?.admin_info?.request_policy
@@ -68,16 +79,35 @@ export function summarizeRecovery(rows: Row[]) {
     retryFailed: 0,
     blocked: 0,
     pending: 0,
+    disconnected: 0,
     started: 0,
   }
   const requests = new Map<string, Row>()
   for (const row of rows) {
     if (row.type !== 2 && row.type !== 5) continue
-    const key = row.request_id || `row:${row.id}`
+    const key = row.request_id
+      ? `${row.user_id}:${row.token_id}:${row.request_id}`
+      : `row:${row.id}`
     const previous = requests.get(key)
     if (!previous || previous.id < row.id) requests.set(key, row)
   }
   for (const row of requests.values()) {
+    const { last, retries, workflow } = requestOutcome(row)
+    if (last) {
+      if (last.result === 'scheduled') totals.pending++
+      else if (last.result === 'disconnected') totals.disconnected++
+      else if (last.result === 'success' && workflow?.outcome !== 'failed') {
+        totals.success++
+        if (retries && workflow?.outcome !== 'fallback') totals.recovered++
+      } else if (last.code === 'LOCAL_INTERCEPT_INPUT_TOO_LARGE') {
+        totals.blocked++
+      } else {
+        totals.failed++
+        if (retries) totals.retryFailed++
+        if (last.reason === 'downstream_started') totals.started++
+      }
+      continue
+    }
     const other = parseLogOther(row.other)
     const event = lastEvent(other)
     const action = event?.decision?.action

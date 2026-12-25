@@ -445,6 +445,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			service.MarkRequestPolicySuccess(c, relayInfo.StreamStatus)
+			result := "success"
+			if !service.RequestPolicy(c).Successful {
+				result = "incomplete_stream"
+				outcome := relayInfo.StreamStatus.Outcome(relayInfo.ReceivedResponseCount)
+				if category := model.ClassifyRelayFailure("", 0, string(outcome), ""); category != "unknown" {
+					result = category
+				}
+			}
+			service.RecordAuditDecision(c, relayInfo, "", "stop", result)
 			relayInfo.LastError = nil
 			return
 		}
@@ -462,6 +471,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			activeAttempt.PrepareToolRetry(c, newAPIError, decision)
 		}
 		service.RecordPolicyFailure(c, channel.Id, newAPIError, decision)
+		service.RecordAuditDecision(c, relayInfo, string(newAPIError.GetErrorCode()), decision.Action, service.RelayFailureCategory(newAPIError, relayInfo))
 		if newAPIError.GetErrorCode() == service.ContentMatch || newAPIError.GetErrorCode() == service.ContentUnavailable {
 			service.RecordRelayErrorLog(c, channel.Id, newAPIError, relayInfo)
 			if recovery == nil && decision.Action == "retry" {

@@ -16,6 +16,64 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestRelayFailureClassification(t *testing.T) {
+	for _, tc := range []struct {
+		code                  string
+		status                int
+		outcome, detail, want string
+	}{
+		{"bad_response", 502, "client_gone", "", "client_disconnected"},
+		{"bad_response", 502, "timeout", "", "stream_timeout"},
+		{"bad_response", 502, "parse_error", "", "invalid_response"},
+		{"bad_response", 502, "incomplete", "", "incomplete_stream"},
+		{"bad_response", 502, "empty", "", "empty_response"},
+		{"upstream_error", 502, "", "AI Studio ended generation for content policy", "safety"},
+		{"upstream_error", 502, "", "上游违反单次工具调用约束", "tool_call"},
+		{"invalid_request", 400, "", "preset script failed", "adaptation"},
+		{"insufficient_quota", 429, "", "", "quota"},
+		{"content_rule_matched", 200, "", "", "response_rule"},
+		{"channel:no_available_key", 503, "", "", "routing"},
+		{"channel:invalid_key", 401, "", "", "channel_config"},
+		{"do_request_failed", 502, "", "", "transport"},
+		{"do_request_failed", 502, "", "context deadline exceeded", "timeout"},
+		{"", 502, "", "", "service_error"},
+		{"", 0, "", "", "unknown"},
+	} {
+		assert.Equal(t, tc.want, ClassifyRelayFailure(tc.code, tc.status, tc.outcome, tc.detail), "%+v", tc)
+	}
+}
+
+func TestLogAttemptsFromPolicy(t *testing.T) {
+	success := Log{Type: LogTypeConsume, ChannelId: 12, Other: `{"admin_info":{"upstream_status":200,"request_policy":[{"attempt":1,"elapsed_ms":2,"decision":{"action":"attempt"}},{"attempt":1,"elapsed_ms":80,"status":429,"channel_id":11,"decision":{"action":"retry","rule":"private","wait_ms":260}},{"attempt":2,"elapsed_ms":340,"decision":{"action":"attempt"}},{"attempt":2,"elapsed_ms":360,"decision":{"action":"success"}}]}}`}
+	steps := success.appendAttempts(nil, true)
+	require.Len(t, steps, 2)
+	assert.Equal(t, "rate_limit", steps[0].Category)
+	assert.EqualValues(t, 78, steps[0].Duration)
+	assert.EqualValues(t, 260, steps[0].Wait)
+	assert.EqualValues(t, 20, steps[1].Duration)
+	assert.Equal(t, 200, steps[1].Upstream)
+	self := success.appendAttempts(nil, false)
+	assert.Empty(t, self[0].Rule)
+	assert.Zero(t, self[0].Channel)
+	assert.Zero(t, self[1].Upstream)
+	stop := Log{Type: LogTypeError, Other: `{"status_code":503,"admin_info":{"request_policy":[{"attempt":1,"decision":{"action":"stop","reason":"no_eligible_backup"}}]}}`}
+	steps[0].Result = "scheduled"
+	stopped := stop.appendAttempts(steps[:1], true)
+	require.Len(t, stopped, 1)
+	assert.Equal(t, "failed", stopped[0].Result)
+	assert.Equal(t, 429, stopped[0].Status)
+	assert.Equal(t, "no_eligible_backup", stopped[0].Reason)
+}
+
+func TestLogAttemptsBillingIsNotEvidenceOfRecovery(t *testing.T) {
+	billing := Log{Type: LogTypeConsume, Other: `{"admin_info":{"request_policy":[{"attempt":1,"decision":{"action":"success"}}]}}`}
+	for _, result := range []string{"scheduled", "disconnected", "failed"} {
+		steps := billing.appendAttempts([]LogAttempt{{Number: 1, Result: result}}, true)
+		require.Len(t, steps, 1)
+		assert.Equal(t, result, steps[0].Result)
+	}
+}
+
 func TestAuditStorageDatabases(t *testing.T) {
 	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
 		t.Run(dialect, func(t *testing.T) {
@@ -58,6 +116,58 @@ func TestAuditStorageDatabases(t *testing.T) {
 			var version string
 			require.NoError(t, db.Raw(versionSQL).Scan(&version).Error)
 			t.Log(version)
+			func() {
+				prior := LOG_DB
+				LOG_DB = db
+				defer func() { LOG_DB = prior }()
+				require.NoError(t, db.AutoMigrate(&Log{}))
+				defer db.Migrator().DropTable(&Log{})
+				rows := []Log{
+					{UserId: 7, TokenId: 4, RequestId: "shared", Type: 5, CreatedAt: 10, ChannelId: 12, Other: `{"status_code":429,"admin_info":{"request_policy":[{"attempt":1,"decision":{"action":"retry","reason":"retry_status_matched"}}]}}`},
+					{UserId: 8, TokenId: 4, RequestId: "shared", Type: 5, CreatedAt: 11, Other: `{"status_code":401}`},
+					{UserId: 7, TokenId: 4, RequestId: "shared", Type: 2, CreatedAt: 12, ChannelId: 13},
+					{UserId: 7, TokenId: 4, RequestId: "end", Type: 5, CreatedAt: 13, Content: "status_code=502, upstream stream ended with outcome client_gone", Other: `{"status_code":502}`},
+				}
+				require.NoError(t, db.Create(&rows).Error)
+				filter := LogFilter{GroupRequests: true}
+				logs, total, err := GetUserLogs(7, filter, 1, 1)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, total)
+				require.Len(t, logs, 1)
+				require.Equal(t, "shared", logs[0].RequestId)
+				require.Len(t, logs[0].Attempts, 2)
+				require.Equal(t, "rate_limit", logs[0].Attempts[0].Category)
+				require.Zero(t, logs[0].Attempts[0].Channel)
+				require.Empty(t, logs[0].Attempts[0].Reason)
+				require.Equal(t, "success", logs[0].Attempts[1].Result)
+				filter.Type = 5
+				logs, total, err = GetUserLogs(7, filter, 0, 10)
+				require.NoError(t, err)
+				require.EqualValues(t, 2, total)
+				require.Equal(t, "client_disconnected", logs[0].Attempts[0].Category)
+				require.Len(t, logs[1].Attempts, 2)
+				require.Equal(t, "success", logs[1].Attempts[1].Result)
+				plain, total, err := GetUserLogs(7, LogFilter{}, 0, 10)
+				require.NoError(t, err)
+				require.EqualValues(t, 3, total)
+				require.Empty(t, plain[0].Attempts)
+				// Exercise the admin query and its channel join without creating
+				// the full application schema in a dedicated log database.
+				type channelName struct {
+					Id   int
+					Name string
+				}
+				require.NoError(t, db.Table("channels").AutoMigrate(&channelName{}))
+				defer db.Migrator().DropTable("channels")
+				all, total, err := GetAllLogs(LogFilter{GroupRequests: true}, 0, 10)
+				require.NoError(t, err)
+				require.EqualValues(t, 3, total)
+				require.Len(t, all, 3)
+				require.Len(t, all[1].Attempts, 2)
+				assert.Equal(t, 12, all[1].Attempts[0].Channel)
+				assert.Equal(t, 13, all[1].Attempts[1].Channel)
+				assert.Equal(t, "retry_status_matched", all[1].Attempts[0].Reason)
+			}()
 			for range 2 {
 				require.NoError(t, db.AutoMigrate(tables...))
 			}
@@ -112,7 +222,15 @@ func TestAuditStorageDatabases(t *testing.T) {
 			assert.Equal(t, "edited", string(delivery.ClientResponseBody))
 			trace := &AuditTrace{RequestId: "fresh", CreatedAt: 100000, ClientResponseBlobId: client.Id}
 			require.NoError(t, CreateAuditTrace(trace))
-			require.NoError(t, CreateAuditAttempt(&AuditAttempt{TraceId: trace.Id, ResponseBlobId: wire.Id, RequestBlobId: legacy.Id}))
+			attempt := &AuditAttempt{TraceId: trace.Id, ResponseBlobId: wire.Id, RequestBlobId: legacy.Id, HTTPStatus: 200}
+			require.NoError(t, CreateAuditAttempt(attempt))
+			require.NoError(t, UpdateAuditDecision(attempt.Id, 600000, 17953, true, "bad_response", "stop", "client_disconnected"))
+			stored, err := GetAuditAttemptById(attempt.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 200, stored.HTTPStatus)
+			assert.Equal(t, "client_disconnected", stored.Outcome)
+			assert.Equal(t, 17953, stored.ReceivedEventCount)
+			assert.True(t, stored.DownstreamStarted)
 			require.NoError(t, CreateAuditTrace(&AuditTrace{RequestId: "newer", CreatedAt: 200000}))
 			retained, err := GetAuditTraceByRequestId("newer")
 			require.NoError(t, err)

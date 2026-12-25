@@ -24,6 +24,24 @@ import { z } from 'zod'
 
 // Usage log schema
 export const usageLogSchema = z.object({
+  attempts: z
+    .array(
+      z.object({
+        result: z.enum(['success', 'failed', 'scheduled', 'disconnected']),
+        category: z.string().optional(),
+        code: z.string().optional(),
+        channel: z.number().optional(),
+        status: z.number().optional(),
+        upstream: z.number().optional(),
+        number: z.number().optional(),
+        reason: z.string().optional(),
+        rule: z.string().optional(),
+        wait_ms: z.number().optional(),
+        duration_ms: z.number().optional(),
+        events: z.number().optional(),
+      })
+    )
+    .optional(),
   id: z.number(),
   user_id: z.number(),
   created_at: z.number(),

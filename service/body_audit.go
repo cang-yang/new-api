@@ -90,6 +90,8 @@ type bodyAuditCapture struct {
 	responseBlob       *model.AuditBlob
 	clientBlob         *model.AuditBlob
 	attemptId          int64
+	policyAttempt      int
+	startedAt          time.Time
 	attemptPersistOnce sync.Once
 	clientPersistOnce  sync.Once
 	info               *relaycommon.RelayInfo
@@ -286,13 +288,15 @@ func BeginBodyAudit(c *gin.Context, req *http.Request, info *relaycommon.RelayIn
 
 	limit := int64(constant.BodyAuditMaxBodyMB) * 1024 * 1024
 	capture := &bodyAuditCapture{
-		requestId: requestId,
-		userId:    c.GetInt("id"),
-		channelId: c.GetInt("channel_id"),
-		modelName: info.UpstreamModelName,
-		request:   newLimitedAuditBuffer(limit),
-		response:  newLimitedAuditBuffer(limit),
-		info:      info,
+		requestId:     requestId,
+		userId:        c.GetInt("id"),
+		channelId:     c.GetInt("channel_id"),
+		modelName:     info.UpstreamModelName,
+		request:       newLimitedAuditBuffer(limit),
+		response:      newLimitedAuditBuffer(limit),
+		info:          info,
+		policyAttempt: RequestPolicy(c).Attempts,
+		startedAt:     time.Now(),
 	}
 	c.Set(bodyAuditCaptureKey, capture)
 	capture.beginTrace(c, req, info)
@@ -323,6 +327,19 @@ func WrapBodyAuditResponse(capture *bodyAuditCapture, resp *http.Response) {
 		reader:  io.TeeReader(resp.Body, capture.response),
 		closer:  resp.Body,
 		capture: capture,
+	}
+}
+
+// Transport completion can precede the last stream callback or a content
+// rejection. Record the application result separately, after those decisions.
+func RecordAuditDecision(c *gin.Context, info *relaycommon.RelayInfo, code, action, outcome string) {
+	value, _ := c.Get(bodyAuditCaptureKey)
+	a, _ := value.(*bodyAuditCapture)
+	if a == nil || a.attemptId == 0 || a.info != info || a.policyAttempt != RequestPolicy(c).Attempts || a.startedAt.IsZero() {
+		return
+	}
+	if err := model.UpdateAuditDecision(a.attemptId, time.Since(a.startedAt).Milliseconds(), info.ReceivedResponseCount, c.Writer.Written(), code, action, outcome); err != nil {
+		logger.LogError(c, "failed to save audit decision: "+err.Error())
 	}
 }
 

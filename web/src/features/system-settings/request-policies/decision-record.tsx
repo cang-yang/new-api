@@ -36,16 +36,13 @@ export function PolicyDecisionRecord(props: {
             {event.channel_id
               ? ` · ${props.channelNames?.[event.channel_id] ?? `#${event.channel_id}`}`
               : ''}
-            {event.status && event.decision.action === 'failure'
-              ? ` · HTTP ${event.status}`
-              : ''}
           </p>
           <p className='text-muted-foreground text-xs break-words'>
             {event.attempt > 0 ? `${t('Attempt')} ${event.attempt} · ` : ''}
             {event.elapsed_ms} ms
             {event.group ? ` · ${event.group}` : ''}
             {event.rule ? ` · ${event.rule}` : ''}
-            {event.status ? ` · HTTP ${event.status}` : ''}
+            {event.status ? ` · ${t('Gateway status')} ${event.status}` : ''}
           </p>
           <p className='text-muted-foreground text-xs'>
             {t('Source')}: {policyLabel(t, event.decision.source)}

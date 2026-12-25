@@ -275,6 +275,7 @@ export async function fetchLogsByCategory(
       columnFilters,
       isAdmin,
     })
+    if (config.groupRequests) params.group_requests = true
     return isAdmin ? await getAllLogs(params) : await getUserLogs(params)
   }
 
