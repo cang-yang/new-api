@@ -2,6 +2,7 @@ import { readAuditStream } from '@/features/usage-logs/lib/body-audit-content'
 
 import {
   content,
+  filePart,
   imagePart,
   list,
   obj,
@@ -75,6 +76,8 @@ function json(v: string): Obj {
 }
 function messageParts(item: unknown): MessagePart[] {
   const m = obj(item)
+  const file = filePart(m)
+  if (file) return [file]
   if (m.type === 'image_generation_call' || m.type === 'output_image') {
     return [imagePart(m)]
   }

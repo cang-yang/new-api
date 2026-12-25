@@ -9,11 +9,146 @@ import {
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it } from 'vitest'
 
+import { blocks, pages, displaySummary } from '../attachments'
+import { chatLabel } from '../labels'
 import { MessageParts } from '../media'
 import { HistoryReader } from '../reader'
 import { transcript } from '../transcript'
 
 afterEach(cleanup)
+
+it('recognizes multiple file formats without swallowing a trailing question or an unfinished tag', () => {
+  const input = [
+    '```',
+    '<file path="C:\\dir\\book.md">',
+    '# Book',
+    '```',
+    '```markdown title="notes.md"',
+    'text',
+    '```',
+    '<attachment filename="other.txt">notes</attachment>',
+    'What changed?',
+  ].join('\r\n')
+  expect(blocks(input).map((b) => [b.file, b.body])).toEqual([
+    ['book.md', '# Book'],
+    ['notes.md', 'text'],
+    ['other.txt', 'notes'],
+  ])
+  expect(displaySummary(input)).toBe('What changed?')
+  expect(displaySummary(input.slice(0, 45))).toBe('book.md')
+  expect(blocks('<file name="example.md">\nThis is not closed')).toEqual([])
+})
+
+it('paginates long single lines without losing Unicode and opens the matching page', async () => {
+  const body = `${'a'.repeat(23999)}🚀${'b'.repeat(1000)}needle`
+  expect(pages(body)).toEqual([0, 23999])
+  render(
+    <MessageParts
+      text={`<file name="long.md">${body}</file>`}
+      query='needle'
+      formatted
+    />
+  )
+  await userEvent.click(screen.getByRole('button', { name: /long.md/ }))
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('needle', { selector: 'mark' })).toBeVisible()
+  const second = dialog.querySelector('pre')?.textContent
+  await userEvent.click(
+    within(dialog).getByRole('button', { name: 'Previous page' })
+  )
+  expect([dialog.querySelector('pre')?.textContent, second].join('')).toBe(body)
+})
+
+it('keeps wrapped Markdown out of chat, preserves surrounding text and opens a safe preview', async () => {
+  const body =
+    '# Notes\n\n**Important**\n\n![secret](https://invalid.example/private)\n\n```js\nx()\n```'
+  const file = [
+    '```',
+    '<file name="Notes.md" path="/private/uuid.md">',
+    body,
+    '</file>',
+    '```',
+  ].join('\n')
+  const input = `${file}\nRead this`
+  const turn = capture({ input }, {})
+  const message = turn.messages[0]
+  render(<MessageParts {...message} query='' formatted />)
+  expect(screen.queryByText('Important')).not.toBeInTheDocument()
+  expect(screen.getByText('Read this')).toBeVisible()
+  expect(message.text).toBe(input)
+  expect(chatLabel(turn, 'Image')).toBe('Read this')
+  expect(chatLabel(capture({ input: file }, {}), 'Image')).toBe('Notes.md')
+  await userEvent.click(screen.getByRole('button', { name: /Notes.md/ }))
+  const modal = within(await screen.findByRole('dialog'))
+  expect(modal.getByText('Important', { selector: 'strong' })).toBeVisible()
+  expect(document.querySelector('img')).toBeNull()
+  await userEvent.click(modal.getByRole('button', { name: 'Original text' }))
+  expect(modal.getByText(/\*\*Important\*\*/)).toBeVisible()
+  await userEvent.keyboard('{Escape}')
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+})
+
+it('shows assistant text files without fetching remote references or rendering binary bytes', async () => {
+  const turn = capture(
+    {},
+    {
+      output: [
+        {
+          type: 'message',
+          content: [
+            {
+              type: 'output_file',
+              filename: 'out.md',
+              file_data: 'data:text/markdown;base64,IyBIZWxsbw==',
+            },
+            {
+              type: 'file',
+              file: {
+                filename: 'binary.pdf',
+                file_data: 'data:application/pdf;base64,JVBERg==',
+              },
+            },
+            {
+              type: 'input_file',
+              filename: 'remote.txt',
+              file_url: 'https://invalid.example/key',
+            },
+          ],
+        },
+      ],
+    }
+  )
+  render(
+    <MessageParts
+      text={turn.answer}
+      parts={turn.answerParts}
+      query=''
+      formatted
+    />
+  )
+  expect(screen.getByText('binary.pdf')).toBeVisible()
+  expect(screen.getByText('remote.txt')).toBeVisible()
+  expect(document.body.textContent).not.toMatch(/JVBERg|invalid.example|Hello/)
+  await userEvent.click(screen.getByRole('button', { name: /out.md/ }))
+  expect(await screen.findByRole('heading', { name: 'Hello' })).toBeVisible()
+})
+
+it('bounds tall unmarked messages but leaves normal code examples in the timeline', async () => {
+  render(
+    <>
+      <MessageParts
+        text={`${'line\n'.repeat(500)}last line`}
+        query=''
+        formatted
+      />
+      <MessageParts text={'```js\nconst value = 1\n```'} query='' formatted />
+    </>
+  )
+  expect(screen.queryByText(/last line/)).not.toBeInTheDocument()
+  expect(document.querySelector('code')?.textContent).toContain('const value')
+  await userEvent.click(screen.getByRole('button', { name: /Message/ }))
+  expect((await screen.findByRole('dialog')).textContent).toContain('last line')
+})
 
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNI+Q8AAcoBZBs5rIYAAAAASUVORK5CYII='

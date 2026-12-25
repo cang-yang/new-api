@@ -1,4 +1,7 @@
-export type MessagePart = string | { source: string; host?: string }
+import { basename, blocks, type Attachment } from './attachments'
+
+export type ImagePart = { source: string; host?: string }
+export type MessagePart = string | ImagePart | Attachment
 export type Obj = Record<string, unknown>
 export const obj = (v: unknown): Obj =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {}
@@ -6,12 +9,14 @@ export const str = (v: unknown) => (typeof v === 'string' ? v : '')
 export const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 
 export function hasImages(parts?: MessagePart[]): boolean {
-  return parts?.some((part) => typeof part !== 'string') ?? false
+  return (
+    parts?.some((part) => typeof part !== 'string' && 'source' in part) ?? false
+  )
 }
 
 // Only pass recognized raster bytes to the browser. A declared MIME type
 // alone is untrusted; links need a separate, explicit action in the reader.
-function image(source: string, mime = ''): Exclude<MessagePart, string> {
+function image(source: string, mime = ''): ImagePart {
   const unavailable = { source: '' }
   if (/^https?:\/\//i.test(source)) {
     try {
@@ -74,6 +79,57 @@ export function imagePart(item: unknown, format = ''): MessagePart {
   )
 }
 
+export function filePart(item: Obj): Attachment | undefined {
+  const p = item.file && typeof item.file === 'object' ? obj(item.file) : item
+  const data = obj(
+    p.source ?? p.inlineData ?? p.inline_data ?? p.fileData ?? p.file_data
+  )
+  const mime = str(
+    data.mimeType ?? data.mime_type ?? data.media_type ?? p.mime_type
+  )
+  if (mime.startsWith('image/')) return
+  if (
+    !['file', 'input_file', 'output_file', 'document'].includes(
+      str(item.type)
+    ) &&
+    !(mime && (p.inlineData || p.inline_data || p.fileData || p.file_data))
+  ) {
+    return
+  }
+  const file = basename(
+    str(
+      p.filename ?? p.name ?? p.title ?? data.displayName ?? data.display_name
+    )
+  )
+  if (typeof p.text === 'string') {
+    return { file, body: p.text, originalText: str(item.text) || undefined }
+  }
+  if (data.type === 'text' && typeof data.data === 'string') {
+    return { file, body: data.data }
+  }
+  const encoded = str(p.file_data) || str(data.data)
+  const header = /^data:([^;,]+)(?:;charset=[\w-]+)?;base64,/i.exec(encoded)
+  const type = header?.[1] || mime
+  if (
+    !encoded ||
+    !(
+      /^(?:text\/|application\/(?:json|xml|yaml|javascript)$)/i.test(type) ||
+      (!type && /\.(?:md|markdown|txt|csv|json|xml|ya?ml|log)$/i.test(file))
+    )
+  ) {
+    return { file }
+  }
+  try {
+    const bytes = atob(encoded.slice(header?.[0].length ?? 0))
+    const buffer = new Uint8Array(bytes.length)
+    for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i)
+    const body = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    return body.includes('\0') ? { file } : { file, body }
+  } catch {
+    return { file }
+  }
+}
+
 export function content(value: unknown, depth = 0): MessagePart[] {
   if (typeof value === 'string') return value ? [value] : []
   if (depth > 12) return []
@@ -94,6 +150,8 @@ export function content(value: unknown, depth = 0): MessagePart[] {
       if (p.type === 'tool_use') {
         return JSON.stringify({ name: p.name, input: p.input })
       }
+      const file = filePart(p)
+      if (file) return file
       if (typeof p.text === 'string') return p.text
       if (typeof p.refusal === 'string') return p.refusal
       const data = obj(
@@ -119,11 +177,16 @@ export function content(value: unknown, depth = 0): MessagePart[] {
 
 // Parse after joining deltas: a data URI or Markdown image may span events.
 function inlineImages(text: string): MessagePart[] {
+  if (!/!\[|data:image\/|\/images\/preview\?/i.test(text)) return [text]
+  const files = blocks(text)
+  let file = 0
   const parts: MessagePart[] = []
   let start = 0
   for (const m of text.matchAll(
     /!\[[^\]\r\n]{0,256}\]\(([^)\s]+)\)|data:image\/[\w+.-]+;base64,[a-z0-9+/]+={0,2}|^https:\/\/[^\s]+\/images\/preview\?[^\s]+$/gim
   )) {
+    while (files[file] && files[file].end <= m.index) file++
+    if (files[file]?.start <= m.index) continue
     const before = text.slice(start, m.index)
     if (before.trim()) parts.push(before)
     parts.push(image(m[1] ?? m[0]))
@@ -142,7 +205,12 @@ export function project(parts: MessagePart[]): {
     typeof part === 'string' ? inlineImages(part) : [part]
   )
   return {
-    text: expanded.filter((p) => typeof p === 'string').join('\n'),
-    parts: hasImages(expanded) ? expanded : undefined,
+    text: expanded
+      .flatMap((p) => {
+        if (typeof p === 'string') return p
+        return 'file' in p ? `[${p.file || 'file'}]` : []
+      })
+      .join('\n'),
+    parts: expanded.some((p) => typeof p !== 'string') ? expanded : undefined,
   }
 }

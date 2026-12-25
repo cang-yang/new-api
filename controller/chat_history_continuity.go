@@ -8,7 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-const historyEvidenceVersion = 4
+const historyEvidenceVersion = 5
 
 // A complete, contiguous tool batch. Never infer a call from its name, order,
 // or a partial argument stream. Keep the id-only path for clients which send
@@ -79,6 +79,57 @@ func historyToolContext(events []historyEvent) []string {
 		break
 	}
 	return nil
+}
+
+// Some clients append the next batch to the previous assistant.tool_calls
+// and then echo all results together. Match the entire accumulated call list
+// AND every already-known result, not just the new suffix or the last ID.
+// Called only after historyCalls validated a complete, unique call/result set.
+func (e *threadEvidence) accumulatedCalls(list, reply []historyEvent) {
+	if len(e.ContextIn) == 0 {
+		return
+	}
+	results := make(map[string]historyEvent)
+	i := len(list)
+	for i > 0 && list[i-1].Role == "result" {
+		i--
+		results[list[i].ID] = list[i]
+	}
+	if len(results) == 0 || i < len(results) {
+		return
+	}
+	calls := list[i-len(results) : i]
+	seen := make(map[string]bool)
+	var order, prefix string
+	var prior []string
+	for _, call := range calls {
+		if strings.HasPrefix(call.ID, historyUnnamedCall) {
+			return
+		}
+		seen[call.ID] = true
+		order = historyEventChain(order, call)
+		// Results may arrive in a different order than the calls.
+		prefix = historyEventChain(prefix, results[call.ID])
+		prior = append(prior, prefix)
+	}
+	for _, known := range prior[:len(prior)-1] {
+		e.FoldIn = append(e.FoldIn, historyTextSignature(order+known))
+	}
+	if !e.Result || e.ToolOut == "" || len(calls)+len(reply) > 64 {
+		return
+	}
+	for _, call := range reply {
+		if call.Role != "call" || seen[call.ID] || strings.HasPrefix(call.ID, historyUnnamedCall) {
+			return
+		}
+		order = historyEventChain(order, call)
+	}
+	e.FoldOut = historyTextSignature(order + prefix)
+}
+
+func historyEventChain(previous string, event historyEvent) string {
+	data, _ := common.Marshal([]string{event.Role, event.ID, event.Name, event.Args, event.Text, event.Media})
+	return historyTextSignature(previous + string(data))
 }
 
 // Compare the most recent exchange, then require all shared older evidence to
@@ -158,19 +209,23 @@ func (e *threadEvidence) addEvents(events historyEvents) {
 		}
 		e.ContextIn = historyToolContext(list[:i+1])
 	}
-	if !events.Complete || len(events.Reply) == 0 {
-		return
-	}
 	if last.Role != "user" && last.Role != "result" {
 		return
 	}
-	combined := append(list, events.Reply...)
-	e.ToolOut, e.IDsOut = historyCalls(combined, false)
-	if e.ToolOut != "" {
-		e.ContextOut = historyToolContext(list)
+	if events.Complete && len(events.Reply) != 0 {
+		combined := append(list, events.Reply...)
+		e.ToolOut, e.IDsOut = historyCalls(combined, false)
+		if e.ToolOut != "" {
+			e.ContextOut = historyToolContext(list)
+		}
+		if last.Role != "result" || e.ToolIn != "" || e.IDsIn != "" {
+			e.OutTail = historyTail(combined)
+		}
 	}
-	if last.Role == "result" && e.ToolIn == "" && e.IDsIn == "" {
-		return
+	if e.ToolIn != "" {
+		if last.Role == "user" {
+			list = list[:len(list)-1]
+		}
+		e.accumulatedCalls(list, events.Reply)
 	}
-	e.OutTail = historyTail(combined)
 }

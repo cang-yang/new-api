@@ -211,6 +211,68 @@ func TestHistoryEvidenceToolContinuations(t *testing.T) {
 	require.Empty(t, historyEvidence(parent).ToolOut)
 }
 
+func TestHistoryAccumulatedCalls(t *testing.T) {
+	const question = `{"role":"user","content":"Compare the available travel options for the trip"}`
+	calls := func(start, end int) string {
+		var batch []string
+		for i := start; i <= end; i++ {
+			batch = append(batch, fmt.Sprintf(`{"id":"c%d","type":"function","function":{"name":"lookup","arguments":"{\"n\":%d}"}}`, i, i))
+		}
+		return `{"role":"assistant","tool_calls":[` + strings.Join(batch, ",") + `]}`
+	}
+	results := func(n int) string {
+		var items []string
+		for i := n; i > 0; i-- {
+			items = append(items, fmt.Sprintf(`{"role":"tool","tool_call_id":"c%d","content":"result%d"}`, i, i))
+		}
+		return strings.Join(items, ",")
+	}
+	input := func(n int) string { return question + "," + calls(1, n) + "," + results(n) }
+	node := func(id, messages, answer string) historyNode {
+		out := `{"choices":[{"finish_reason":"tool_calls","message":` + answer + `}]}`
+		if answer == "" {
+			out = `{"choices":[{"finish_reason":"stop","message":{"content":"The direct flight is the quickest option."}}]}`
+		}
+		b, _ := common.Marshal(historyEvidence(historyRecord{InputComplete: true, Complete: true, Input: `{"messages":[` + messages + `]}`, Output: out}))
+		return historyNode{ID: id, Scope: 48, Proof: string(b)}
+	}
+	nodes := []historyNode{
+		node("first", question, calls(1, 4)), node("other", `{"role":"user","content":"Other topic"}`, ""),
+		node("second", input(4), calls(5, 7)), node("third", input(7), calls(8, 8)),
+		node("final", input(8), ""),
+		node("next", input(8)+`,{"role":"assistant","content":"The direct flight is the quickest option."},{"role":"user","content":"And the price?"}`, ""),
+	}
+	g := historyComponents(nodes)
+	require.Len(t, g, 1)
+	require.Len(t, g[0], 5)
+	for j, id := range []string{"first", "second", "third", "final"} {
+		require.Equal(t, id, nodes[j+2].Parent)
+		require.Equal(t, j < 3, nodes[j+2].Continued)
+	}
+	for _, bad := range []string{
+		strings.Replace(input(7), "result1", "altered", 1),
+		strings.Replace(input(7), "lookup", "other", 1),
+		strings.Replace(input(7), "travel", "hotel", 1),
+		strings.ReplaceAll(input(7), "c6", "c8"),
+		input(6),
+	} {
+		require.Empty(t, historyComponents([]historyNode{node("a", input(4), calls(5, 7)), node("b", bad, "")}))
+	}
+	require.Empty(t, historyComponents([]historyNode{node("a", input(4), calls(5, 7)), node("b", input(4), calls(5, 7)), node("c", input(7), "")}))
+	competing := []historyNode{node("direct", question, calls(1, 7)), node("folded", input(4), calls(5, 7)), node("child", input(7), "")}
+	require.Empty(t, historyComponents(competing))
+	require.ElementsMatch(t, []string{"folded", "direct"}, competing[2].Possible)
+	// A real follow-up after the results is a new round in the same chat.
+	followUp := []historyNode{node("previous", input(4), calls(5, 7)), node("next", input(7)+`,{"role":"user","content":"Compare the prices."}`, "")}
+	require.Len(t, historyComponents(followUp), 1)
+	require.False(t, followUp[1].Continued)
+	separate := []historyNode{node("a", input(4), calls(5, 7)), node("b", input(7), "")}
+	separate[1].Scope++
+	require.Empty(t, historyComponents(separate))
+	separate[1].Scope--
+	require.Empty(t, historyComponentsWithContinuity(separate, false))
+}
+
 // Run only against dedicated, empty acceptance databases. Never touch real
 // installation tables. An old trace fixture exercises upgrade and second boot.
 func TestHistoryCatalogDatabases(t *testing.T) {

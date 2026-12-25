@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { toIntlLocale } from '@/i18n/languages'
 import { formatNumber } from '@/lib/format'
 
+import { displaySummary } from './attachments'
 import { conversationTitle } from './labels'
 import { hasImages } from './media-content'
 import { readingRounds } from './rounds'
@@ -20,7 +21,7 @@ function excerpt(turn: Turn, words: string, image: string) {
           .filter((m) => !['system', 'developer'].includes(m.role))
           .map((m) => m.text),
       ].find((s) => s.toLowerCase().includes(words))
-    : turn.answer
+    : displaySummary(turn.answer)
   if (!text) return hasImages(turn.answerParts) ? image : turn.model
   const start = words ? Math.max(0, text.toLowerCase().indexOf(words) - 24) : 0
   return text

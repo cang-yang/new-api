@@ -1,9 +1,10 @@
+import { displaySummary } from './attachments'
 import { hasImages } from './media-content'
 import { prompt, type Turn } from './transcript'
 
 // Display only. Never normalize the text used for grouping, replay or copying.
 export function chatLabel(turn: Turn, image: string) {
-  const raw = prompt(turn).slice(0, 16384)
+  const raw = displaySummary(prompt(turn)).slice(0, 16384)
   const input =
     /<(user_input|user_message|current_input)>\s*([\s\S]+?)<\/\1>/i.exec(
       raw

@@ -27,6 +27,8 @@ type threadEvidence struct {
 	ToolIn, ToolOut                                    string   `json:",omitempty"`
 	IDsIn, IDsOut                                      string   `json:",omitempty"`
 	ContextIn, ContextOut                              []string `json:",omitempty"`
+	FoldIn                                             []string `json:",omitempty"`
+	FoldOut                                            string   `json:",omitempty"`
 	Result                                             bool     `json:",omitempty"`
 }
 
@@ -206,6 +208,7 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 	endings := make(map[historyIdentity][]int)
 	recent := make(map[historyIdentity][]int)
 	tools := make(map[historyIdentity][]int)
+	folded := make(map[historyIdentity][]int)
 	callIDs := make(map[historyIdentity][]int)
 	byID := make(map[string]int)
 	roots := make([]int, len(nodes))
@@ -251,6 +254,10 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 			recent[k] = append(recent[k], i)
 		}
 		if useContinuity && e.ToolOut != "" {
+			if e.FoldOut != "" {
+				k := historyIdentity{n.Scope, e.Client, e.FoldOut}
+				folded[k] = append(folded[k], i)
+			}
 			k := historyIdentity{n.Scope, e.Client, e.ToolOut}
 			tools[k] = append(tools[k], i)
 			if e.IDsOut != "" {
@@ -288,6 +295,21 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 		// never a parent, nor should it make a previous link ambiguous.
 		before, _ := slices.BinarySearch(c, i)
 		c = c[:before]
+		direct := len(c)
+		if reason == "tool" && direct <= 32 && len(e.FoldIn) > 0 {
+			// A one-shot batch and a folded history can compete. Resolve
+			// uniqueness across both; never append into the shared bucket.
+			c = slices.Clip(c)
+			for _, key := range e.FoldIn {
+				bucket := folded[historyIdentity{n.Scope, e.Client, key}]
+				limit, _ := slices.BinarySearch(bucket, i)
+				if len(c)+limit > 32 {
+					c = nil
+					break
+				}
+				c = append(c, bucket[:limit]...)
+			}
+		}
 		if len(c) == 0 && useContinuity && n.Override == nil && e.Previous == "" && !e.Result && len(e.InTail) >= 2 {
 			reason = "exchange"
 			c = recent[historyIdentity{n.Scope, e.Client, e.InTail[0] + e.InTail[1]}]
@@ -302,7 +324,7 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 		var eligible [4]int
 		count := 0
 		b := root(i)
-		for _, j := range c {
+		for position, j := range c {
 			if nodes[j].Scope != n.Scope || ev[j].Client != e.Client {
 				continue
 			}
@@ -314,6 +336,9 @@ func historyComponentsWithContinuity(nodes []historyNode, useContinuity bool) []
 			switch reason {
 			case "tool":
 				in, out = e.ContextIn, ev[j].ContextOut
+				if position >= direct {
+					out = ev[j].ContextIn
+				}
 			case "exchange":
 				in, out = e.InTail, ev[j].OutTail
 			}

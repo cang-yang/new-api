@@ -29,6 +29,12 @@ function content(text: string, parts?: MessagePart[]) {
   if (!parts) return text ? [redactImages(text, text)] : []
   return parts.map((part) => {
     if (typeof part === 'string') return redactImages(part, text)
+    if ('file' in part) {
+      if (part.originalText) {
+        return redactImages(part.originalText, part.originalText)
+      }
+      return `[${part.file || 'file'}]`
+    }
     // Remote URLs can contain signed credentials. Never fetch or embed them.
     return {
       type: 'image',
