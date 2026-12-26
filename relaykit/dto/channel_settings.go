@@ -3,16 +3,19 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/MoeForge/moego/regexp"
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 type ChannelSettings struct {
+	StreamGuard               *StreamGuard      `json:"stream_guard,omitempty"`
 	Recovery                  *ChannelRecovery  `json:"recovery,omitempty"`
 	InputTokenLimits          *InputTokenLimits `json:"input_token_limits,omitempty"`
 	TaskPluginKey             string            `json:"task_plugin_key,omitempty"`
@@ -41,6 +44,26 @@ type ChannelSettings struct {
 	// RequestPlugins lists the request plugin instances the channel binds,
 	// by instance id, in run order.
 	RequestPlugins []string `json:"request_plugins,omitempty"`
+}
+
+const MaxRequestTokens = math.MaxInt32 / 2
+
+// StreamGuard is opt-in. Both times are relative to admission, not first byte.
+type StreamGuard struct {
+	TimeoutSeconds int    `json:"timeout_seconds"`
+	ReserveSeconds int    `json:"reserve_seconds"`
+	MaxTokens      uint   `json:"max_tokens,omitempty"`
+	Notice         string `json:"notice,omitempty"`
+}
+
+func (g *StreamGuard) Validate() error {
+	if g == nil {
+		return nil
+	}
+	if g.TimeoutSeconds < 10 || g.TimeoutSeconds > 86400 || g.ReserveSeconds < 1 || g.ReserveSeconds >= g.TimeoutSeconds || g.MaxTokens > MaxRequestTokens || utf8.RuneCountInString(g.Notice) > 500 {
+		return fmt.Errorf("Invalid stream protection settings")
+	}
+	return nil
 }
 
 // A missing override inherits Default. An explicit zero exempts the model.

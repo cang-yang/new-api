@@ -1201,6 +1201,9 @@ func (channel *Channel) ValidateSettings() error {
 	if err := channelParams.InputTokenLimits.Validate(); err != nil {
 		return err
 	}
+	if err := channelParams.StreamGuard.Validate(); err != nil {
+		return err
+	}
 	if _, err := channelpolicy.Compile(channelParams.Recovery, channel.Id); err != nil {
 		return err
 	}

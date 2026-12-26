@@ -116,6 +116,12 @@ export interface ChannelSettings {
   /** Request processing instance ids, in the order they run. */
   request_plugins?: string[]
   force_format?: boolean
+  stream_guard?: {
+    timeout_seconds: number
+    reserve_seconds: number
+    max_tokens?: number
+    notice?: string
+  }
   thinking_to_content?: boolean
   proxy?: string
   pass_through_body_enabled?: boolean

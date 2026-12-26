@@ -580,6 +580,9 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 
 	bodyAudit := service.BeginBodyAudit(c, req, info)
+	if info.StreamGuardContext != nil {
+		req = req.WithContext(info.StreamGuardContext)
+	}
 	common2.SetContextKey(c, appconstant.ContextKeyUpstreamRequestOrigin, req.URL.Scheme+"://"+req.URL.Host)
 	resp, err := relayClient.Do(req)
 	if err != nil {

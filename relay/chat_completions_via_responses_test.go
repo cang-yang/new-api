@@ -6,7 +6,9 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -16,11 +18,130 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChannelStreamGuardOutput(t *testing.T) {
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelSetting: dto.ChannelSettings{StreamGuard: &dto.StreamGuard{MaxTokens: 12000}}}}
+	for _, tt := range []struct{ input, want string }{
+		{`{"stream":true}`, `{"stream":true,"max_tokens":12000}`},
+		{`{"stream":true,"max_completion_tokens":30000}`, `{"stream":true,"max_completion_tokens":12000}`},
+		{`{"stream":true,"max_tokens":4000}`, `{"stream":true,"max_tokens":4000}`},
+		{`{"stream":true,"max_tokens":0}`, `{"stream":true,"max_tokens":0}`},
+		{`{"stream":false}`, ""},
+		{`{"stream":true,"tools":[{}]}`, ""},
+		{`{"stream":true,"response_format":{"type":"json_schema"}}`, ""},
+		{`{"stream":true,"n":2}`, ""},
+	} {
+		out, protected, err := guardChatOutput([]byte(tt.input), &dto.GeneralOpenAIRequest{}, info)
+		require.NoError(t, err)
+		assert.Equal(t, tt.want != "", protected)
+		if tt.want == "" {
+			assert.Equal(t, tt.input, string(out))
+		} else {
+			assert.JSONEq(t, tt.want, string(out))
+		}
+	}
+}
+
+func TestExpiredChannelStreamGuardPreventsDispatch(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-test")
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{StreamGuard: &dto.StreamGuard{TimeoutSeconds: 600, ReserveSeconds: 60}})
+	stream := true
+	info := &relaycommon.RelayInfo{StartTime: time.Now().Add(-541 * time.Second), RelayFormat: relaytypes.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, IsStream: true, OriginModelName: "gpt-test", Request: &dto.GeneralOpenAIRequest{Model: "gpt-test", Stream: &stream}}
+	failure := TextHelper(c, info)
+	require.NotNil(t, failure)
+	assert.Equal(t, 504, failure.StatusCode)
+	assert.True(t, relaytypes.IsSkipRetryError(failure))
+	assert.Equal(t, "local", service.RelayErrorSource(failure))
+	assert.NoError(t, c.Request.Context().Err())
+}
+
+func TestStreamGuardClosesStalledUpstreamAfterText(t *testing.T) {
+	t.Run("direct with output cap", func(t *testing.T) { checkProtectedChatStream(t, false) })
+	t.Run("advanced custom with passthrough and notice", func(t *testing.T) { checkProtectedChatStream(t, true) })
+}
+
+func checkProtectedChatStream(t *testing.T, passthrough bool) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	received := make(chan dto.GeneralOpenAIRequest, 1)
+	stopped := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request dto.GeneralOpenAIRequest
+		if err := common.DecodeJson(r.Body, &request); err != nil {
+			http.Error(w, "bad input", 400)
+			return
+		}
+		received <- request
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"partial\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"already generated\"}}]}\n\n: ping\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-r.Context().Done():
+			close(stopped)
+		case <-t.Context().Done():
+		}
+	}))
+	t.Cleanup(server.Close)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeOpenAI)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-test")
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{StreamGuard: &dto.StreamGuard{TimeoutSeconds: 600, ReserveSeconds: 60, MaxTokens: 12000}})
+	if passthrough {
+		c.Request.Body = io.NopCloser(strings.NewReader(`{"model":"gpt-test","stream":true,"max_tokens":30000,"messages":[{"role":"user","content":"hi"}]}`))
+		defer common.CleanupBodyStorage(c)
+		common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeAdvancedCustom)
+		common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, dto.ChannelOtherSettings{AdvancedCustom: &dto.AdvancedCustomConfig{
+			Routes: []dto.AdvancedCustomRoute{{IncomingPath: "/v1/chat/completions", UpstreamPath: "/v1/chat/completions", Converter: "none"}},
+		}})
+		common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: true, StreamGuard: &dto.StreamGuard{TimeoutSeconds: 600, ReserveSeconds: 10, Notice: "  公益站提示\n请分段生成  "}})
+	}
+	// Use the existing deferred settlement boundary; no real account is charged.
+	pending := service.HoldStageSettlement(c)
+	defer pending.Complete(c, false)
+	stream, limit := true, uint(30000)
+	request := &dto.GeneralOpenAIRequest{Model: "gpt-test", Stream: &stream, MaxTokens: &limit, Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+	info := &relaycommon.RelayInfo{StartTime: time.Now().Add(-538 * time.Second), RelayFormat: relaytypes.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, RequestURLPath: "/v1/chat/completions", IsStream: true, DisablePing: true, OriginModelName: "gpt-test", Request: request}
+	if passthrough {
+		info.StartTime = time.Now().Add(-588 * time.Second)
+	}
+	require.Nil(t, TextHelper(c, info))
+	wire := <-received
+	require.NotNil(t, wire.MaxTokens)
+	if passthrough {
+		assert.Equal(t, uint(30000), *wire.MaxTokens)
+		body := recorder.Body.String()
+		assert.Equal(t, 1, strings.Count(body, `\n\n公益站提示\n请分段生成`))
+		assert.Less(t, strings.Index(body, "already generated"), strings.Index(body, "公益站提示"))
+		assert.Less(t, strings.Index(body, "公益站提示"), strings.Index(body, `"finish_reason":"length"`))
+	} else {
+		assert.Equal(t, uint(12000), *wire.MaxTokens)
+	}
+	assert.Equal(t, uint(30000), *request.MaxTokens)
+	assert.NoError(t, c.Request.Context().Err())
+	assert.Equal(t, relaycommon.StreamEndReasonProtected, info.StreamStatus.EndReason)
+	assert.Contains(t, recorder.Body.String(), "already generated")
+	assert.Contains(t, recorder.Body.String(), `"finish_reason":"length"`)
+	assert.Equal(t, 1, strings.Count(recorder.Body.String(), "[DONE]"))
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream request still active after downstream terminal")
+	}
+}
 
 func TestPrepareResponsesRequestRetainsConvertedAdaptor(t *testing.T) {
 	type capturedRequest struct {

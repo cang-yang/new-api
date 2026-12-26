@@ -245,6 +245,7 @@ import { AdaptationConfigTransfer } from '../adaptation-config-transfer'
 import { ChannelInputLimits } from '../channel-input-limits'
 import { ChannelPluginExtensions } from '../channel-plugin-extensions'
 import { ChannelQuickOptions } from '../channel-quick-options'
+import { ChannelStreamGuard } from '../channel-stream-guard'
 import { ChannelTypeLogo } from '../channel-type-badge'
 import { useChannels } from '../channels-provider'
 import { ConfigurationExportButton } from '../configuration-export-button'
@@ -384,6 +385,7 @@ const SENSITIVE_FORM_FIELDS = [
   'aws_api_type',
   'azure_responses_version',
   'force_format',
+  'stream_guard',
   'thinking_to_content',
   'proxy',
   'http_protocol',
@@ -6121,6 +6123,12 @@ export function ChannelMutateDrawer({
               groups={formValues.group}
               name={formValues.name}
               id={channelId}
+              disabled={sensitiveLocked || isSubmitting}
+            />
+            <ChannelStreamGuard
+              className={channelConfigurationBlockClassName(
+                configuration.blocks.streamGuard
+              )}
               disabled={sensitiveLocked || isSubmitting}
             />
             <ChannelInputLimits

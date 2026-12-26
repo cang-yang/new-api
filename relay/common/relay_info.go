@@ -1,6 +1,7 @@
 package common
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,9 @@ type ResponsesUsageInfo struct {
 }
 
 type ChannelMeta struct {
+	// Only the upstream transport and scanner observe this attempt's deadline.
+	// The downstream context must remain writable for the final SSE events.
+	StreamGuardContext   context.Context `json:"-"`
 	ChannelType          int
 	ChannelId            int
 	ChannelIsMultiKey    bool

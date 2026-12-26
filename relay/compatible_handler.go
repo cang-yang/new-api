@@ -1,10 +1,14 @@
 package relay
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -19,6 +23,8 @@ import (
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -104,6 +110,21 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 
 	var requestBody io.Reader
+	guard := info.ChannelSetting.StreamGuard
+	_, buffered := c.Writer.(*service.ResponseTextFilterWriter)
+	directChat := info.ApiType == constant.APITypeOpenAI || info.ApiType == constant.APITypeOpenRouter ||
+		info.ApiType == constant.APITypeXinference || info.ApiType == constant.APITypeNewAPI
+	if guard != nil && info.ApiType == constant.APITypeAdvancedCustom {
+		route, matched := info.ChannelOtherSettings.AdvancedCustom.MatchPathForModel(c.Request.URL.Path, info.OriginModelName)
+		directChat = matched && route.IsNative()
+	}
+	protect := guard != nil && guard.Validate() == nil && !buffered && generationGuard == nil &&
+		!c.GetBool("composite_stage_log") && !service.HoldsChatStream(c) && info.IsStream && !info.StartTime.IsZero() &&
+		info.RelayMode == relayconstant.RelayModeChatCompletions && info.RelayFormat == types.RelayFormatOpenAI &&
+		directChat &&
+		len(textReq.Tools) == 0 && textReq.ToolChoice == nil && len(textReq.Functions) == 0 && len(textReq.FunctionCall) == 0 &&
+		len(textReq.Audio) == 0 && len(textReq.Modalities) == 0 && lo.FromPtrOr(textReq.N, 1) == 1 &&
+		(textReq.ResponseFormat == nil || textReq.ResponseFormat.Type == "text")
 
 	if passThroughGlobal || info.ChannelSetting.PassThroughBodyEnabled {
 		if generationGuard != nil {
@@ -154,6 +175,12 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 				return newAPIErrorFromParamOverride(err)
 			}
 		}
+		if protect {
+			jsonData, protect, err = guardChatOutput(jsonData, textReq, info)
+			if err != nil {
+				return newConvertRequestFailedError(c, info, err)
+			}
+		}
 		if newAPIError = requestplugin.Egress(c, info, jsonData); newAPIError != nil {
 			return newAPIError
 		}
@@ -173,8 +200,22 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 
 	var httpResp *http.Response
+	if protect {
+		// Spending time in admission, routing or a previous attempt must not
+		// give an upstream a fresh downstream connection budget.
+		deadline := info.StartTime.Add(time.Duration(guard.TimeoutSeconds-guard.ReserveSeconds) * time.Second)
+		var cancel context.CancelFunc
+		info.StreamGuardContext, cancel = context.WithDeadlineCause(c.Request.Context(), deadline, relaycommon.ErrStreamDeadline)
+		defer cancel()
+		if errors.Is(context.Cause(info.StreamGuardContext), relaycommon.ErrStreamDeadline) {
+			return relaycommon.StreamDeadlineError()
+		}
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
+		if protect && errors.Is(context.Cause(info.StreamGuardContext), relaycommon.ErrStreamDeadline) && c.Request.Context().Err() == nil {
+			return relaycommon.StreamDeadlineError()
+		}
 		return types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError)
 	}
 
@@ -198,6 +239,9 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 	}
 	usage, newApiErr := adaptor.DoResponse(c, httpResp, info)
 	if newApiErr != nil {
+		if errors.Is(newApiErr, relaycommon.ErrStreamDeadline) {
+			return newApiErr
+		}
 		// reset status code 重置状态码
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return newApiErr
@@ -212,4 +256,56 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
 	}
 	return nil
+}
+
+// Recheck the actual wire contract after plugins and overrides. Never inject a
+// second spelling of the token budget or increase an explicit client limit.
+func guardChatOutput(body []byte, original *dto.GeneralOpenAIRequest, info *relaycommon.RelayInfo) ([]byte, bool, error) {
+	fields := gjson.ParseBytes(body).Map()
+	if !fields["stream"].Bool() || fields["n"].Exists() && fields["n"].Int() != 1 ||
+		fields["response_format"].Exists() && fields["response_format"].Get("type").String() != "text" {
+		return body, false, nil
+	}
+	for _, key := range []string{"tools", "tool_choice", "functions", "function_call", "modalities", "audio"} {
+		if fields[key].Exists() {
+			return body, false, nil
+		}
+	}
+	limit := info.ChannelSetting.StreamGuard.MaxTokens
+	if limit == 0 {
+		return body, true, nil
+	}
+	for _, v := range []*uint{original.MaxTokens, original.MaxCompletionTokens} {
+		if v != nil {
+			limit = min(limit, *v)
+		}
+	}
+	var keys []string
+	for _, key := range []string{"max_tokens", "max_completion_tokens"} {
+		if v := fields[key]; v.Exists() {
+			n, err := strconv.ParseUint(v.Raw, 10, 64)
+			if err != nil {
+				return nil, false, fmt.Errorf("invalid %s", key)
+			}
+			if n < uint64(limit) {
+				limit = uint(n)
+			}
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		key := "max_tokens"
+		if dto.GetOpenAIChatCapabilities(info.UpstreamModelName, info.ReasoningEffort).UseMaxCompletionTokens {
+			key = "max_completion_tokens"
+		}
+		keys = append(keys, key)
+	}
+	for _, key := range keys {
+		var err error
+		body, err = sjson.SetBytes(body, key, limit)
+		if err != nil {
+			return nil, false, err
+		}
+	}
+	return body, true, nil
 }

@@ -2,6 +2,7 @@ package dto
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -735,6 +736,22 @@ func TestChannelInputTokenLimits(t *testing.T) {
 		{Models: []ModelInputLimit{{"a", 0}, {"a", 1}}},
 	} {
 		require.Error(t, limit.Validate())
+	}
+}
+
+func TestChannelStreamGuardBounds(t *testing.T) {
+	require.NoError(t, (*StreamGuard)(nil).Validate())
+	require.NoError(t, (&StreamGuard{TimeoutSeconds: 600, ReserveSeconds: 60}).Validate())
+	require.NoError(t, (&StreamGuard{TimeoutSeconds: 600, ReserveSeconds: 10, Notice: strings.Repeat("字", 500)}).Validate())
+	for _, bad := range []StreamGuard{
+		{TimeoutSeconds: 600, ReserveSeconds: 10, Notice: strings.Repeat("字", 501)},
+		{TimeoutSeconds: 9, ReserveSeconds: 1},
+		{TimeoutSeconds: 86401, ReserveSeconds: 60},
+		{TimeoutSeconds: 600},
+		{TimeoutSeconds: 600, ReserveSeconds: 600},
+		{TimeoutSeconds: 600, ReserveSeconds: 60, MaxTokens: MaxRequestTokens + 1},
+	} {
+		assert.Error(t, bad.Validate())
 	}
 }
 

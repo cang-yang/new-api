@@ -131,6 +131,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	var guard context.Context
+	var guardDone <-chan struct{}
+	if info.ChannelMeta != nil && info.StreamGuardContext != nil {
+		guard = info.StreamGuardContext
+		guardDone = guard.Done()
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -285,6 +291,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		}()
 
 		for scanner.Scan() {
+			// ScanLines may return the torn tail of an interrupted HTTP read.
+			if guard != nil && scanner.Err() != nil && guard.Err() != nil {
+				break
+			}
 			// 检查是否需要停止
 			select {
 			case <-stopChan:
@@ -329,6 +339,14 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		if ctx.Err() != nil {
 			return
 		}
+		if guard != nil && guard.Err() != nil {
+			if c.Request.Context().Err() != nil {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, c.Request.Context().Err())
+			} else if errors.Is(context.Cause(guard), relaycommon.ErrStreamDeadline) {
+				info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDeadline, nil)
+			}
+			return
+		}
 		if err := scanner.Err(); err != nil {
 			if err != io.EOF {
 				logger.LogError(c, common.LogText("scanner error: %s", err.Error()))
@@ -340,6 +358,12 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 
 	// 主循环等待完成或超时
 	select {
+	case <-guardDone:
+		if err := c.Request.Context().Err(); err != nil {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, err)
+		} else {
+			info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonDeadline, nil)
+		}
 	case <-ticker.C:
 		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonTimeout, nil)
 	case <-stopChan:
@@ -360,7 +384,10 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 		info.StreamStatus.EndReason = relaycommon.StreamEndReasonDone
 		info.StreamStatus.EndError = nil
 	}
-	if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
+	if info.StreamStatus.EndReason == relaycommon.StreamEndReasonDeadline {
+		// Only the protocol handler can decide whether a safe terminal is possible.
+		logger.LogDebug(c, "channel stream deadline reached")
+	} else if info.StreamStatus.IsNormalEnd() && !info.StreamStatus.HasErrors() {
 		logger.LogInfo(c, common.LogText("stream ended: %s", info.StreamStatus.Summary()))
 	} else {
 		logger.LogError(c, common.LogText("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))

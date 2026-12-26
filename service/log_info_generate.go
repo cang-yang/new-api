@@ -190,6 +190,12 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	if outcome := ss.ResponseOutcome(); outcome != "" {
 		streamInfo["response_status"] = outcome
 	}
+	if ss.EndReason == relaycommon.StreamEndReasonProtected && relayInfo.ChannelMeta != nil {
+		if guard := relayInfo.ChannelSetting.StreamGuard; guard != nil {
+			streamInfo["protected_after_seconds"] = guard.TimeoutSeconds - guard.ReserveSeconds
+			streamInfo["finish_reason"] = "length"
+		}
+	}
 	if ss.EndError != nil {
 		streamInfo["end_error"] = ss.EndError.Error()
 	}

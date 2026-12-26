@@ -22,6 +22,7 @@ import (
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, forceFormat bool, thinkToContent bool) error {
@@ -126,6 +127,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var envelopeErr *types.NewAPIError
+	var hasText, unsafeTail bool
+	initialErrors := len(c.Errors)
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if strings.Contains(data, `"error"`) {
@@ -147,7 +150,16 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 
 			lastStreamData = data
-			observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+			frame := observeStreamChoices(info, data, seenStreamToolCalls, &streamFunctionCallNames)
+			if info.StreamGuardContext != nil {
+				unsafeTail = unsafeTail || len(frame.Choices) > 1
+				for _, choice := range frame.Choices {
+					hasText = hasText || strings.TrimSpace(choice.Delta.GetContentString()) != ""
+					unsafeTail = unsafeTail || choice.Index != 0 || len(choice.Delta.ToolCalls) > 0 ||
+						strings.Contains(data, `"function_call"`) && gjson.Get(data, "choices.0.delta.function_call").Exists() ||
+						strings.Contains(data, `"audio"`) && gjson.Get(data, "choices.0.delta.audio").Exists()
+				}
+			}
 			if err := processTokenData(info, data, &responseTextBuilder, &toolCount); err != nil {
 				logger.LogError(c, common.LogText("error processing stream token data: %s", err.Error()))
 				sr.Error(err)
@@ -159,7 +171,17 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 	streamOutcome := info.StreamStatus.Outcome(info.ReceivedResponseCount)
 	replyStopped := errors.Is(context.Cause(c.Request.Context()), relaycommon.ErrReplyPluginStopped)
-	if streamOutcome != relaycommon.StreamResultComplete && !replyStopped {
+	truncate := info.StreamStatus.EndReason == relaycommon.StreamEndReasonDeadline && streamOutcome == relaycommon.StreamResultTimeout && !replyStopped
+	if truncate && c.Request.Context().Err() != nil {
+		return nil, protectedStreamWriteError(info, c.Request.Context().Err())
+	}
+	if truncate && len(c.Errors) > initialErrors {
+		return nil, protectedStreamWriteError(info, c.Errors.Last().Err)
+	}
+	if truncate && (!hasText || unsafeTail || info.StreamStatus.HasErrors()) {
+		return nil, relaycommon.StreamDeadlineError()
+	}
+	if streamOutcome != relaycommon.StreamResultComplete && !replyStopped && !truncate {
 		if streamOutcome == relaycommon.StreamResultUpstreamFailed && info.GetChannelType() == constant.ChannelTypeTaskPlugin && lastStreamData != "" {
 			// The converter produced a valid chunk before the transport failed.
 			// Release it, but do not report a successful terminal response.
@@ -207,7 +229,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	if info.RelayFormat == types.RelayFormatOpenAI && !replyStopped {
 		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			if err := sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil && truncate {
+				return nil, protectedStreamWriteError(info, err)
+			}
 		}
 	}
 
@@ -222,19 +246,54 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	if !replyStopped {
+	if truncate {
+		// The channel notice is a downstream-only delta, not model output for billing.
+		if guard := info.ChannelSetting.StreamGuard; guard != nil && strings.TrimSpace(guard.Notice) != "" {
+			notice := helper.GenerateStartEmptyResponse(responseId, createAt, model, nil)
+			notice.Choices[0].Delta.Role = ""
+			notice.Choices[0].Delta.SetContentString("\n\n" + strings.TrimSpace(guard.Notice))
+			if err := helper.ObjectData(c, notice); err != nil {
+				return nil, protectedStreamWriteError(info, err)
+			}
+		}
+		// The final buffered delta belongs to the client, not to the stop event.
+		// Only mark a protocol terminal once every downstream write succeeded.
+		if err := helper.ObjectData(c, helper.GenerateStopResponse(responseId, createAt, model, "length")); err != nil {
+			return nil, protectedStreamWriteError(info, err)
+		}
+		if info.ShouldIncludeUsage && !containStreamUsage {
+			if err := helper.ObjectData(c, helper.GenerateFinalUsageResponse(responseId, createAt, model, *usage)); err != nil {
+				return nil, protectedStreamWriteError(info, err)
+			}
+		}
+		if err := helper.StringData(c, "[DONE]"); err != nil {
+			return nil, protectedStreamWriteError(info, err)
+		}
+		// Gin records Render failures on the context even if Flush succeeded.
+		if len(c.Errors) > initialErrors {
+			return nil, protectedStreamWriteError(info, c.Errors.Last().Err)
+		}
+		info.StreamStatus.EndReason = relaycommon.StreamEndReasonProtected
+		info.StreamStatus.MarkCompleted()
+	} else if !replyStopped {
 		HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
 	}
 
 	return usage, nil
 }
 
+func protectedStreamWriteError(info *relaycommon.RelayInfo, err error) *types.NewAPIError {
+	info.StreamStatus.EndReason = relaycommon.StreamEndReasonClientGone
+	info.StreamStatus.EndError = err
+	return types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+}
+
 // observeStreamChoices collects billable function call names and records the
 // finish reason facts used by health sampling from one parsed chunk.
-func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) {
+func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[string]struct{}, names *[]string) dto.ChatCompletionsStreamResponse {
 	var streamResponse dto.ChatCompletionsStreamResponse
 	if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
-		return
+		return streamResponse
 	}
 	for _, choice := range streamResponse.Choices {
 		if choice.FinishReason != nil && *choice.FinishReason != "" {
@@ -279,6 +338,7 @@ func observeStreamChoices(info *relaycommon.RelayInfo, data string, seen map[str
 			*names = append(*names, name)
 		}
 	}
+	return streamResponse
 }
 
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

@@ -234,6 +234,58 @@ function addRequiredIssue(
   })
 }
 
+export const STREAM_GUARD_TYPES = new Set([
+  1,
+  3,
+  8,
+  20,
+  47,
+  CHANNEL_TYPE_ADVANCED_CUSTOM,
+  CHANNEL_TYPE_NEW_API,
+])
+export const defaultStreamGuard = {
+  enabled: false,
+  timeout: '600',
+  reserve: '60',
+  tokens: '',
+  notice: '',
+}
+
+export function streamGuardError(value: typeof defaultStreamGuard) {
+  if (!value.enabled) return
+  if (
+    !/^\d+$/.test(value.timeout) ||
+    Number(value.timeout) < 10 ||
+    Number(value.timeout) > 86400
+  ) {
+    return {
+      field: 'timeout',
+      message: 'Enter a whole number from 10 to 86400.',
+    }
+  }
+  if (
+    !/^\d+$/.test(value.reserve) ||
+    Number(value.reserve) < 1 ||
+    Number(value.reserve) >= Number(value.timeout)
+  ) {
+    return {
+      field: 'reserve',
+      message: 'Reserve at least 1 second and less than the connection limit.',
+    }
+  }
+  if (
+    value.tokens &&
+    (!/^\d+$/.test(value.tokens) ||
+      Number(value.tokens) < 1 ||
+      Number(value.tokens) > 1073741823)
+  ) {
+    return {
+      field: 'tokens',
+      message: 'Enter 1 to 1073741823 tokens or leave blank.',
+    }
+  }
+}
+
 export const inputTokenLimitValue = z
   .string()
   .refine(
@@ -389,6 +441,15 @@ export const channelFormSchema = z
     key_mode: z.enum(['append', 'replace']).optional(), // For editing multi-key channels
     // Channel extra settings (stored in setting JSON, not sent directly)
     force_format: z.boolean().optional(),
+    stream_guard: z
+      .object({
+        enabled: z.boolean(),
+        timeout: z.string(),
+        reserve: z.string(),
+        tokens: z.string(),
+        notice: z.string(),
+      })
+      .optional(),
     thinking_to_content: z.boolean().optional(),
     proxy: z
       .string()
@@ -453,6 +514,10 @@ export const channelFormSchema = z
       .optional(),
   })
   .superRefine((data, ctx) => {
+    if (data.stream_guard && STREAM_GUARD_TYPES.has(data.type)) {
+      const error = streamGuardError(data.stream_guard)
+      if (error) addRequiredIssue(ctx, 'stream_guard', error.message)
+    }
     if (
       [
         3,
@@ -628,6 +693,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   key_mode: 'append',
   // Channel extra settings
   force_format: false,
+  stream_guard: defaultStreamGuard,
   thinking_to_content: false,
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
@@ -686,6 +752,7 @@ export function transformChannelToFormDefaults(
     task_extend_plugin_keys: [] as string[],
     request_plugins: [] as string[],
     force_format: false,
+    stream_guard: defaultStreamGuard,
     thinking_to_content: false,
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
@@ -723,6 +790,15 @@ export function transformChannelToFormDefaults(
             )
           : [],
         force_format: parsed.force_format || false,
+        stream_guard: parsed.stream_guard
+          ? {
+              enabled: true,
+              timeout: String(parsed.stream_guard.timeout_seconds),
+              reserve: String(parsed.stream_guard.reserve_seconds),
+              tokens: String(parsed.stream_guard.max_tokens || ''),
+              notice: parsed.stream_guard.notice ?? '',
+            }
+          : defaultStreamGuard,
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
         http_protocol: protocol,
@@ -962,6 +1038,15 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   const limits = formData.input_token_limits
   const settingObj: Record<string, unknown> = {
     recovery: formData.recovery,
+    stream_guard:
+      formData.stream_guard?.enabled && STREAM_GUARD_TYPES.has(formData.type)
+        ? {
+            timeout_seconds: Number(formData.stream_guard.timeout),
+            reserve_seconds: Number(formData.stream_guard.reserve),
+            max_tokens: Number(formData.stream_guard.tokens) || undefined,
+            notice: formData.stream_guard.notice.trim() || undefined,
+          }
+        : undefined,
     input_token_limits:
       limits && (Number(limits.default) || limits.models.length)
         ? {

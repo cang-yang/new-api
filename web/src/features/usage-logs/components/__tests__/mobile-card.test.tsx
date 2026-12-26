@@ -97,6 +97,25 @@ function renderLogs(props: Parameters<typeof Fixture>[0] = {}) {
   )
 }
 
+it('labels a protected text cutoff separately from a normal stream', () => {
+  renderLogs({
+    logs: [
+      {
+        ...log,
+        is_stream: true,
+        other: JSON.stringify({
+          stream_status: {
+            status: 'ok',
+            end_reason: 'channel_deadline_length',
+            protected_after_seconds: 540,
+          },
+        }),
+      },
+    ],
+  })
+  expect(screen.getByText('Stream truncated early')).toBeVisible()
+})
+
 it('shows both failures when expanding a failed mobile retry', async () => {
   const user = userEvent.setup()
   renderLogs({

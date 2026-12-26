@@ -3,12 +3,20 @@ package common
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
 var ErrReplyPluginStopped = errors.New("reply plugin stopped the stream")
+var ErrStreamDeadline = errors.New("channel stream deadline reached")
+
+func StreamDeadlineError() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(ErrStreamDeadline, types.ErrorCode("channel_stream_deadline"), http.StatusGatewayTimeout, types.ErrOptionWithSkipRetry())
+}
 
 type StreamEndReason string
 
@@ -27,6 +35,8 @@ const (
 const (
 	StreamEndReasonNone           StreamEndReason = ""
 	StreamEndReasonDone           StreamEndReason = "done"
+	StreamEndReasonDeadline       StreamEndReason = "channel_deadline"
+	StreamEndReasonProtected      StreamEndReason = "channel_deadline_length"
 	StreamEndReasonTimeout        StreamEndReason = "timeout"
 	StreamEndReasonClientGone     StreamEndReason = "client_gone"
 	StreamEndReasonScannerErr     StreamEndReason = "scanner_error"
@@ -324,7 +334,7 @@ func (s *StreamStatus) Outcome(receivedEventCount int) StreamResultOutcome {
 		return StreamResultIncomplete
 	case StreamEndReasonClientGone:
 		return StreamResultClientGone
-	case StreamEndReasonTimeout:
+	case StreamEndReasonTimeout, StreamEndReasonDeadline:
 		return StreamResultTimeout
 	case StreamEndReasonScannerErr, StreamEndReasonPanic, StreamEndReasonPingFail, StreamEndReasonUpstreamFailed:
 		return StreamResultUpstreamFailed

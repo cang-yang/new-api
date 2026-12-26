@@ -83,7 +83,7 @@ func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	if err == nil {
 		return
 	}
-	if AuditReplayChannel(c) != 0 {
+	if AuditReplayChannel(c) != 0 || errors.Is(err, relaycommon.ErrStreamDeadline) {
 		RecordRelayErrorLog(c, channelError.ChannelId, err, relayInfo)
 		return
 	}

@@ -1371,6 +1371,73 @@ test('quick options and detailed settings share changes across tabs and save the
   })
 })
 
+test('stream protection previews the cutoff, blocks invalid margins and saves only this channel', async () => {
+  editingChannel = {
+    ...editingChannel,
+    type: 58,
+    settings: JSON.stringify({
+      advanced_custom: {
+        advanced_routes: [
+          {
+            incoming_path: '/v1/chat/completions',
+            upstream_path: '/v1/chat/completions',
+            converter: 'none',
+          },
+        ],
+      },
+    }),
+  }
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValue({ data: { success: true } })
+  const user = userEvent.setup()
+  render(<ConfigurationHarness currentRow={editingChannel} />)
+  await screen.findByDisplayValue('Existing channel')
+  await user.click(screen.getByRole('tab', { name: /Request & Response/ }))
+  const toggle = screen.getByRole('switch', {
+    name: 'Downstream timeout protection',
+  })
+  expect(toggle).not.toBeChecked()
+  expect(screen.queryByLabelText('Safety margin (seconds)')).toBeNull()
+  toggle.focus()
+  await user.keyboard(' ')
+  expect(toggle).toBeChecked()
+  expect(screen.getByText(/At 540 s/)).toBeVisible()
+  const reserve = screen.getByLabelText('Safety margin (seconds)')
+  fireEvent.change(reserve, { target: { value: '600' } })
+  expect(reserve).toHaveAttribute('aria-invalid', 'true')
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  expect(put).not.toHaveBeenCalled()
+  fireEvent.change(reserve, { target: { value: '10' } })
+  fireEvent.change(screen.getByLabelText('Early stop message (optional)'), {
+    target: { value: '  请分段生成  ' },
+  })
+  fireEvent.change(screen.getByLabelText('Output token cap (optional)'), {
+    target: { value: '12000' },
+  })
+  expect(screen.getByText(/At 590 s/)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+  await waitFor(() => expect(put).toHaveBeenCalledTimes(1))
+  const { setting } = put.mock.calls[0][1] as { setting: string }
+  expect(JSON.parse(setting).stream_guard).toEqual({
+    timeout_seconds: 600,
+    reserve_seconds: 10,
+    notice: '请分段生成',
+    max_tokens: 12000,
+  })
+  const saved = transformChannelToFormDefaults({ ...editingChannel, setting })
+  expect(saved.stream_guard).toEqual({
+    enabled: true,
+    timeout: '600',
+    reserve: '10',
+    notice: '请分段生成',
+    tokens: '12000',
+  })
+  expect(
+    transformChannelToFormDefaults(editingChannel).stream_guard?.enabled
+  ).toBe(false)
+})
+
 test('channel regex rules save directly with the channel settings', async () => {
   editingChannel.settings = JSON.stringify({
     upstream_model_update_check_enabled: true,

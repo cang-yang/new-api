@@ -398,6 +398,7 @@ export interface LogOtherData {
   billing_source?: string
   group?: string
   stream_status?: {
+    protected_after_seconds?: number
     status?: string
     outcome?: string
     end_reason?: string

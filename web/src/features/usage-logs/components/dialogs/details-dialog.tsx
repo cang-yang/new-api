@@ -1591,6 +1591,22 @@ export function DetailsDialog(props: DetailsDialogProps) {
           )}
 
         {/* Stream status details */}
+        {other?.stream_status?.end_reason === 'channel_deadline_length' && (
+          <DetailSection label={t('Downstream timeout protection')}>
+            <DetailRow
+              label={t('Stream truncated early')}
+              value={t(
+                'Partial text returned at {{seconds}} s (finish_reason=length).',
+                {
+                  seconds: formatNumber(
+                    other.stream_status.protected_after_seconds,
+                    locale
+                  ),
+                }
+              )}
+            />
+          </DetailSection>
+        )}
         {other?.stream_status && other.stream_status.status !== 'ok' && (
           <DetailSection label={t('Stream Status')}>
             <DetailRow

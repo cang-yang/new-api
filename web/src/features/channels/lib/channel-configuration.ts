@@ -27,7 +27,11 @@ import {
   OPENAI_FIELD_PASSTHROUGH_TYPES,
 } from '../constants'
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from './advanced-custom'
-import { channelFormSchema, type ChannelFormValues } from './channel-form'
+import {
+  channelFormSchema,
+  STREAM_GUARD_TYPES,
+  type ChannelFormValues,
+} from './channel-form'
 import { supportsResponsesWebSocket } from './responses-websocket'
 
 export type ChannelProviderTarget =
@@ -55,6 +59,7 @@ const CONFIGURATION_BLOCKS = {
     fields: ['priority', 'weight', 'test_model', 'auto_ban'],
   },
   inputLimits: { section: 'request', fields: ['input_token_limits'] },
+  streamGuard: { section: 'request', fields: ['stream_guard'] },
   recovery: { section: 'request', fields: ['recovery'] },
   overrideRules: {
     section: 'request',
@@ -183,6 +188,9 @@ export function getChannelConfigurationState(
       Number(values.input_token_limits?.default) ||
       values.input_token_limits?.models.length
     ),
+    streamGuard:
+      STREAM_GUARD_TYPES.has(values.type) &&
+      Boolean(values.stream_guard?.enabled),
     recovery: Boolean(values.recovery && values.recovery.mode !== 'inherit'),
     overrideRules:
       hasConfiguredJson(values.status_code_mapping) ||

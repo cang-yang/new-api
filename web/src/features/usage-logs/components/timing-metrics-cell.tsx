@@ -177,6 +177,13 @@ export function StreamTpsCell(props: StreamTpsCellProps) {
       ? `${Math.round(props.tokensPerSecond)} t/s`
       : '—'
   let streamLabel = props.isStream ? t('Stream') : t('Non-stream')
+  if (
+    props.isStream &&
+    props.streamStatus?.end_reason === 'channel_deadline_length' &&
+    !showStreamError
+  ) {
+    streamLabel = t('Stream truncated early')
+  }
   if (props.isTask) {
     streamLabel = props.isSyncTask ? t('Sync') : t('Async')
   }

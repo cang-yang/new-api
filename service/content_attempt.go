@@ -132,6 +132,13 @@ func getContentAttempt(c *gin.Context) *ContentAttempt {
 	a, _ := v.(*ContentAttempt)
 	return a
 }
+
+// A withheld response has not passed its content checks yet. Closing it with
+// a local length terminal could otherwise trigger a new upstream attempt.
+func HoldsChatStream(c *gin.Context) bool {
+	a := getContentAttempt(c)
+	return a != nil && a.hold && a.BufferStream
+}
 func CaptureContentUpstream(c *gin.Context, r *http.Response) {
 	if r != nil && c.GetBool("channel_recovery_active") {
 		c.Set("recovery_status", r.StatusCode)
